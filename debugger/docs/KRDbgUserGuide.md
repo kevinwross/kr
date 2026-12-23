@@ -120,6 +120,11 @@ counts and log points are not supported** anywhere; DAP reports those unverified
 Address breakpoints are UI-only (`--break-line` is the only CLI breakpoint;
 `--break <addr>` is a `vm` option `dbg` ignores).
 
+RUN TO LINE on a line with no executable address does not run the instruction
+guard: the program stays where it is and the status line reports `not resolved:
+no executable address for <file>:<line>`. A temporary breakpoint is never left
+behind.
+
 Headless, `--break-line` only arms the breakpoint; the first frame still stops at
 `main`/entry. Add `--run N` to execute into it:
 

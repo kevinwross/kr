@@ -227,6 +227,9 @@ public:
                                            bool write) const;
 
     // Physical accesses bypass translation; used for page-table setup/debug.
+    // The device-register window accepts only an aligned 32-bit access: the
+    // narrow helpers and unaligned word helpers return false there, before any
+    // device side effect. The VRAM aperture stays byte-addressable.
     [[nodiscard]] bool read_physical8(std::uint32_t address, std::uint8_t& value) const;
     [[nodiscard]] bool write_physical8(std::uint32_t address, std::uint8_t value);
     [[nodiscard]] bool read_physical16(std::uint32_t address, std::uint16_t& value) const;

@@ -157,7 +157,7 @@ elseif(KRDBG_PLATFORM STREQUAL "sdl2")
     target_include_directories(krdbg_platform_sdl2
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../include")
     target_link_libraries(krdbg_platform_sdl2
-        PUBLIC krdbg_ui PRIVATE krdbg_warnings ${KRDBG_SDL2_TARGET})
+        PUBLIC krdbg_ui ${KRDBG_SDL2_TARGET} PRIVATE krdbg_warnings)
     set(KRDBG_PLATFORM_TARGET krdbg_platform_sdl2)
 else()
     set(KRDBG_PLATFORM_TARGET krdbg_platform_null)

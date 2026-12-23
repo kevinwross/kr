@@ -45,6 +45,43 @@ public:
     std::vector<std::uint8_t> bytes;
 };
 
+// A DisplayMemory that records read() calls. Its read() also enforces the documented
+// contract, but the flags let a test prove the service's own guard rejected a bad
+// prefill address before read() was reached (FlatMemory's read() would mask that).
+class SpyMemory final : public DisplayMemory {
+public:
+    explicit SpyMemory(std::uint32_t size) : bytes_(size, 0) {}
+    [[nodiscard]] std::uint32_t size() const override {
+        return static_cast<std::uint32_t>(bytes_.size());
+    }
+    [[nodiscard]] bool valid_range(std::uint32_t address,
+                                   std::uint32_t length) const override {
+        return address <= size() && length <= size() - address;
+    }
+    bool read(std::uint32_t address, std::uint8_t* destination,
+              std::uint32_t length) override {
+        ++reads;
+        if (address > size() || length > size() - address) {
+            read_past_end = true;
+            return false;
+        }
+        std::memcpy(destination, bytes_.data() + address, length);
+        return true;
+    }
+    bool write(std::uint32_t address, const std::uint8_t* source,
+               std::uint32_t length) override {
+        if (!valid_range(address, length)) return false;
+        std::memcpy(bytes_.data() + address, source, length);
+        return true;
+    }
+
+    std::uint32_t reads = 0;
+    bool read_past_end = false;
+
+private:
+    std::vector<std::uint8_t> bytes_;
+};
+
 struct Fixture {
     TextDisplay display;
     FlatMemory memory{0x1000};
@@ -72,6 +109,7 @@ TEST_CASE("the canonical word counts are fixed") {
     CHECK(DisplayService::required_words(Command::ClearCells) == 1);
     CHECK(DisplayService::required_words(Command::ClearToEol) == 0);
     CHECK(DisplayService::required_words(Command::GetCursor) == 3);
+    CHECK(DisplayService::required_words(Command::ReadLinePrefill) == 3);
     CHECK(DisplayService::required_words(Command::SetViewport) == 4);
     CHECK(DisplayService::required_words(Command::GetViewport) == 4);
     CHECK(DisplayService::required_words(Command::ResetViewport) == 0);
@@ -80,6 +118,10 @@ TEST_CASE("the canonical word counts are fixed") {
 TEST_CASE("an unknown command or a wrong block size is a status") {
     Fixture fixture;
     CHECK(fixture.call(static_cast<Command>(18), 0) == kStatusUnknownCommand);
+    // An unknown command is -3 whatever word count the direct caller supplies.
+    CHECK(fixture.call(static_cast<Command>(18), 2) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(18), 4) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(0xFFFF), 1) == kStatusUnknownCommand);
     CHECK(fixture.call(Command::Info, 3) == kStatusBadArgument);
     CHECK(fixture.call(Command::Clear, 1) == kStatusBadArgument);
     CHECK(fixture.call(Command::GetKey, 1) == kStatusBadArgument);
@@ -340,6 +382,45 @@ TEST_CASE("READ_LINE_PREFILL rejects a full buffer and malformed text") {
     CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
 }
 
+TEST_CASE("READ_LINE_PREFILL requires the prefill bytes inside guest memory") {
+    Fixture fixture;
+    fixture.block[0] = 0x300;
+    fixture.block[1] = 8;
+    // One past the last valid byte is bad-argument and arms nothing. FlatMemory's
+    // read() rejects it too; the SpyMemory case below proves the service guard
+    // itself never lets the read through.
+    fixture.block[2] = 0x1000;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
+    CHECK_FALSE(fixture.display.editor_active());
+
+    // The last valid byte is inside memory; it is a NUL here, so the editor arms empty.
+    fixture.block[2] = 0x0FFF;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusNotReady);
+    CHECK(fixture.display.editor_active());
+}
+
+TEST_CASE("READ_LINE_PREFILL rejects a past-the-end address before calling read") {
+    TextDisplay display;
+    SpyMemory memory(0x1000);
+    std::uint32_t block[krcm::display::kCanonicalWords] = {};
+    block[0] = 0x300;  // valid output buffer inside guest memory
+    block[1] = 8;
+    block[2] = memory.size();  // one past the last valid byte
+    CHECK(DisplayService::execute(display, memory, Command::ReadLinePrefill, block, 3) ==
+          kStatusBadArgument);
+    CHECK(memory.reads == 0);  // the guard fired before read() was reached
+    CHECK_FALSE(memory.read_past_end);
+    CHECK_FALSE(display.editor_active());
+
+    // The last valid byte is still read: the guard is a boundary, not an over-reject.
+    block[2] = memory.size() - 1;
+    CHECK(DisplayService::execute(display, memory, Command::ReadLinePrefill, block, 3) ==
+          kStatusNotReady);
+    CHECK(memory.reads == 1);
+    CHECK_FALSE(memory.read_past_end);
+    CHECK(display.editor_active());
+}
+
 TEST_CASE("READ_LINE arms, polls and copies the completed line") {
     Fixture fixture;
     fixture.block[0] = 0x300;
@@ -389,6 +470,21 @@ TEST_CASE("GET_KEY and GET_CLICK report an empty queue as not ready") {
     CHECK(fixture.block[1] == 4);
     CHECK(fixture.block[2] == kButtonLeft);
     CHECK(fixture.call(Command::GetClick, 3) == kStatusNotReady);
+}
+
+TEST_CASE("GET_KEY is not consumed by a code above the ABI key range") {
+    Fixture fixture;
+    // Out-of-range codes are refused at push time, so they cannot sit in the queue
+    // and burn a poll by being popped and discarded here.
+    fixture.display.push_key(static_cast<std::uint16_t>(krcm::display::kMaximumKeyCode + 1));
+    fixture.display.push_key(0xFFFF);
+    fixture.display.push_key('A');
+    CHECK(fixture.call(Command::GetKey, 0) == 'A');
+    CHECK(fixture.call(Command::GetKey, 0) == kStatusNotReady);
+
+    fixture.display.push_key(krcm::display::kMaximumKeyCode);
+    CHECK(fixture.call(Command::GetKey, 0) == krcm::display::kMaximumKeyCode);
+    CHECK(fixture.call(Command::GetKey, 0) == kStatusNotReady);
 }
 
 TEST_CASE("CLEAR uses the current colours") {

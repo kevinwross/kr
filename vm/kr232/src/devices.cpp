@@ -39,7 +39,7 @@ unsigned palette_index(std::uint32_t color, unsigned fallback) noexcept {
     return fallback;
 }
 
-// The eight populated pages and their `ID` words (kr232-devices.md §3–§10).
+// The nine populated pages and their `ID` words (kr232-devices.md §3–§10, §15).
 constexpr PageId kPageIds[] = {
     {1, 0x424C4B31u},   // BLK1
     {0, 0x544D5231u},   // TMR1
@@ -59,6 +59,14 @@ bool is_populated(unsigned page) noexcept {
         }
     }
     return false;
+}
+
+// True when a byte span starting at `base` stays inside the aperture. `base` is
+// an offset into the 32 MiB aperture, not an absolute guest address. Both values
+// are 64-bit because guest geometry is checked before any index reaches the VRAM
+// vector, and an offset/size sum can cross the 32-bit range.
+bool aperture_span_ok(std::uint64_t base, std::uint64_t bytes) noexcept {
+    return base <= Devices::kApertureSize && bytes <= Devices::kApertureSize - base;
 }
 
 }  // namespace
@@ -127,19 +135,6 @@ void Devices::run_graphics(const Memory& ram) {
                 static_cast<std::uint8_t>((colour >> (8 * byte)) & 0xFFu);
         }
     };
-    const auto get = [&](std::uint32_t x, std::uint32_t y) {
-        const std::uint64_t at = static_cast<std::uint64_t>(surface.offset) +
-                                 static_cast<std::uint64_t>(y) * surface.stride + x * 4u;
-        std::uint32_t colour = 0;
-        if (at + 4 <= kApertureSize) {
-            for (unsigned byte = 0; byte < 4; ++byte) {
-                colour |= static_cast<std::uint32_t>(memory[static_cast<std::size_t>(at) + byte])
-                          << (8 * byte);
-            }
-        }
-        return colour;
-    };
-
     switch (g_command_) {
         case 1: {  // SET_CLIP: intersect with the target
             const std::uint32_t x = std::max(g_args_[0], clip_x_);
@@ -164,20 +159,61 @@ void Devices::run_graphics(const Memory& ram) {
             }
             return;
         }
-        case 4: {  // COPY_RECT within the target
-            const std::uint32_t sx = g_args_[1];
-            const std::uint32_t sy = g_args_[2];
+        case 4: {  // COPY_RECT: aperture source rectangle to a clamped target rectangle
+            const std::uint32_t source = g_args_[0];
+            const std::uint32_t x = g_args_[1];
+            const std::uint32_t y = g_args_[2];
             const std::uint32_t w = g_args_[3];
             const std::uint32_t h = g_args_[4];
-            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w) * h, 0);
-            for (std::uint32_t y = 0; y < h; ++y) {
-                for (std::uint32_t x = 0; x < w; ++x) {
-                    pixels[static_cast<std::size_t>(y) * w + x] = get(sx + x, sy + y);
+            // A zero-area rectangle copies nothing; it is not a source range error.
+            if (w == 0 || h == 0) {
+                return;
+            }
+            // ARG0 is an absolute byte offset in the aperture to the source
+            // top-left. Source rows advance by the target's stride, so the full
+            // source span is validated before the first pixel is read or written.
+            const std::uint64_t source_span =
+                (static_cast<std::uint64_t>(h) - 1) * surface.stride +
+                static_cast<std::uint64_t>(w) * 4u;
+            if (!aperture_span_ok(source, source_span)) {
+                g_error_ = true;
+                return;
+            }
+            // Clamp the destination rectangle to the target and the clip the
+            // same way FILL_RECT does. Only the surviving pixels are read and
+            // written, and the scratch buffer is bounded by the clip.
+            const std::uint32_t left = std::max(x, clip_x_);
+            const std::uint32_t top = std::max(y, clip_y_);
+            const std::uint32_t right = std::min(x + w, clip_x_ + clip_w_);
+            const std::uint32_t bottom = std::min(y + h, clip_y_ + clip_h_);
+            if (left >= right || top >= bottom) {
+                return;
+            }
+            const std::uint32_t copy_w = right - left;
+            const std::uint32_t copy_h = bottom - top;
+            // Read every source pixel before any write so overlapping moves see
+            // the original pixels (scratch semantics, as for memmove).
+            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(copy_w) * copy_h, 0);
+            for (std::uint32_t row = top; row < bottom; ++row) {
+                for (std::uint32_t column = left; column < right; ++column) {
+                    const std::uint64_t at =
+                        static_cast<std::uint64_t>(source) +
+                        static_cast<std::uint64_t>(row - y) * surface.stride +
+                        static_cast<std::uint64_t>(column - x) * 4u;
+                    std::uint32_t colour = 0;
+                    for (unsigned byte = 0; byte < 4; ++byte) {
+                        colour |= static_cast<std::uint32_t>(
+                                      memory[static_cast<std::size_t>(at) + byte])
+                                  << (8 * byte);
+                    }
+                    pixels[static_cast<std::size_t>(row - top) * copy_w +
+                           (column - left)] = colour;
                 }
             }
-            for (std::uint32_t y = 0; y < h; ++y) {
-                for (std::uint32_t x = 0; x < w; ++x) {
-                    put(g_args_[1] + x, g_args_[2] + y, pixels[static_cast<std::size_t>(y) * w + x]);
+            for (std::uint32_t row = top; row < bottom; ++row) {
+                for (std::uint32_t column = left; column < right; ++column) {
+                    put(column, row,
+                        pixels[static_cast<std::size_t>(row - top) * copy_w + (column - left)]);
                 }
             }
             return;
@@ -243,13 +279,27 @@ void Devices::run_graphics(const Memory& ram) {
             const std::uint32_t source_stride = g_args_[1];
             const std::uint32_t w = g_args_[4];
             const std::uint32_t h = g_args_[5];
-            if (source_stride % 4u != 0 || source_stride < w * 4u ||
-                static_cast<std::uint64_t>(source) + static_cast<std::uint64_t>(h) * source_stride >
-                    kApertureSize) {
+            // Validate the whole source rectangle before the scratch vector is
+            // allocated or a byte is read. `w * 4` must be computed in 64 bits:
+            // it wraps in 32 bits for w >= 0x40000000. A source span inside the
+            // aperture also bounds w*h by the aperture's pixel count, so no
+            // guest-controlled width or height reaches the allocation unchecked.
+            const std::uint64_t w4 = static_cast<std::uint64_t>(w) * 4u;
+            bool ok = w != 0 && h != 0 && source_stride % 4u == 0 &&
+                      static_cast<std::uint64_t>(source_stride) >= w4;
+            std::uint64_t pixel_count = 0;
+            if (ok) {
+                const std::uint64_t source_span =
+                    (static_cast<std::uint64_t>(h) - 1) * source_stride + w4;
+                pixel_count = static_cast<std::uint64_t>(w) * h;
+                ok = aperture_span_ok(source, source_span) &&
+                     pixel_count <= kApertureSize / 4u;
+            }
+            if (!ok) {
                 g_error_ = true;
                 return;
             }
-            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w) * h, 0);
+            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(pixel_count), 0);
             for (std::uint32_t y = 0; y < h; ++y) {
                 for (std::uint32_t x = 0; x < w; ++x) {
                     const std::uint64_t at = static_cast<std::uint64_t>(source) +
@@ -283,9 +333,30 @@ void Devices::run_graphics(const Memory& ram) {
             // front buffer and the following FLIP presents an untouched frame.
             const std::uint64_t target_base =
                 static_cast<std::uint64_t>(surface.offset) + destination;
-            if (source_stride % 4u != 0 || source_stride < w * 4u ||
-                target_base + static_cast<std::uint64_t>(h) * surface.stride >
-                    kApertureSize) {
+            // Validate every span in 64 bits before the first pixel is read or
+            // written. `w * 4` wraps in 32 bits for w >= 0x40000000, and the row
+            // write adds x*4 with no stride limit, so the rectangle must sit
+            // inside the selected target surface's width *and* height as well as
+            // inside the aperture. A rejected command changes no pixels.
+            const std::uint64_t w4 = static_cast<std::uint64_t>(w) * 4u;
+            bool ok = w != 0 && h != 0 && source_stride % 4u == 0 &&
+                      static_cast<std::uint64_t>(source_stride) >= w4 &&
+                      surface.stride != 0 && w4 <= surface.stride;
+            if (ok) {
+                const std::uint64_t row = destination / surface.stride;
+                const std::uint64_t column = destination % surface.stride;
+                const std::uint64_t destination_span =
+                    (static_cast<std::uint64_t>(h) - 1) * surface.stride + w4;
+                const std::uint64_t source_span =
+                    (static_cast<std::uint64_t>(h) - 1) * source_stride + w4;
+                ok = column + w4 <= static_cast<std::uint64_t>(surface.width) * 4u &&
+                     row + h <= surface.height &&
+                     aperture_span_ok(target_base, destination_span) &&
+                     address >= Memory::kFirstRamByte &&
+                     static_cast<std::uint64_t>(address) + source_span <=
+                         static_cast<std::uint64_t>(ram.ram_bytes());
+            }
+            if (!ok) {
                 g_error_ = true;
                 return;
             }
@@ -294,7 +365,7 @@ void Devices::run_graphics(const Memory& ram) {
                     std::uint32_t colour = 0;
                     const std::uint32_t from = address + y * source_stride + x * 4u;
                     if (ram.read32(from, colour) != Access::Ok) {
-                        g_error_ = true;  // stop at the first row that leaves RAM
+                        g_error_ = true;  // the span was validated above; defensive only
                         return;
                     }
                     const std::uint64_t at = target_base +

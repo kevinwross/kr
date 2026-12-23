@@ -119,6 +119,8 @@ public:
     // Routes a key to the line editor while one is active and to the raw key queue
     // otherwise. While a line editor is active the editor consumes every key, so a key the
     // editor ignores is not queued for GET_KEY. Once close_input() has run, keys are ignored.
+    // A code above kMaximumKeyCode is not a guest-visible key and is ignored at push time,
+    // so the queue never holds a value GET_KEY would have to discard.
     void push_key(std::uint16_t code);
     // Queues each byte as a key. Line feeds act as Enter and carriage returns are dropped;
     // the bytes are otherwise queued or edited exactly as push_key() would.

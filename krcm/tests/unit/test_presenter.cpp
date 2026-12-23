@@ -4,10 +4,29 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(KRC_TEST_PRESENTER_SDL2)
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED
+#endif
+#include <SDL.h>
+#endif
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include "window_internal.h"
+#endif
 
 #include "doctest.h"
 #include "krcm/display/display_abi.h"
@@ -261,6 +280,57 @@ TEST_CASE("presenter: fit preserves the aspect and centres the image") {
     CHECK(fit_rect(0, 10, 10, 10).empty());
     CHECK(fit_rect(10, 10, 0, 10).empty());
     CHECK(fit_rect(10, 10, 10, -1).empty());
+}
+
+TEST_CASE("presenter: fit selects letterbox or a full-client stretch") {
+    using krcm::presenter::present_rect;
+    using krcm::presenter::Rect;
+
+    // fit=true keeps the aspect-preserving letterbox.
+    const Rect letterboxed = present_rect(640, 480, 1000, 400, true);
+    CHECK(letterboxed.x == 233);
+    CHECK(letterboxed.y == 0);
+    CHECK(letterboxed.width == 533);
+    CHECK(letterboxed.height == 400);
+
+    // fit=false uses the whole client rectangle: the image is stretched, not centred.
+    const Rect stretched = present_rect(640, 480, 1000, 400, false);
+    CHECK(stretched.x == 0);
+    CHECK(stretched.y == 0);
+    CHECK(stretched.width == 1000);
+    CHECK(stretched.height == 400);
+
+    // Invalid inputs stay empty under either setting.
+    CHECK(present_rect(0, 10, 10, 10, false).empty());
+    CHECK(present_rect(10, 10, 0, 10, false).empty());
+    CHECK(present_rect(10, 10, 10, -1, true).empty());
+}
+
+TEST_CASE("presenter: fit=false stretches text and hit-tests the stretched image") {
+    TextDisplay display(30, 80, kWhite, kBlack);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = 130;
+    config.window.width = 640;
+    config.window.height = 480;
+    config.window.fit = false;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+    REQUIRE(presenter.pump());
+
+    // The 800x630 text image is stretched into 640x480: pixel (44, 39) maps to
+    // image (55, 51), the centre of cell row 2 / column 5. Under the fit=true
+    // letterbox (x offset 15, width 610) the same pixel would be column 3.
+    std::uint16_t row = 0;
+    std::uint16_t column = 0;
+    CHECK(presenter.text_cell_at(44, 39, 80, 30, row, column));
+    CHECK(row == 2);
+    CHECK(column == 5);
+    // x=2 is in the letterbox region under fit=true, but on the stretched image here.
+    CHECK(presenter.text_cell_at(2, 39, 80, 30, row, column));
+    CHECK(row == 2);
+    CHECK(column == 0);
 }
 
 TEST_CASE("presenter: the text diff repaints only changed cells") {
@@ -535,6 +605,94 @@ TEST_CASE("presenter: the font scale sizes the composed text image") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("presenter: a text frame refused by the scaled-image limit is counted and retried") {
+    // 30 x 410 at the default 130% font scale: the native 3280x480 image passes the
+    // Surface limits, but the scaled 4100x630 image exceeds FrameView::kMaxDimension.
+    TextDisplay display(30, 410, kWhite, kBlack);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 0);
+    CHECK(presenter.stats().dropped_text_frames == 1);
+    CHECK(presenter.presentation_width() == 0);
+
+    // The refused snapshot was not committed, so the next pump retries the frame
+    // instead of taking the unchanged-diff early return.
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 0);
+    CHECK(presenter.stats().dropped_text_frames == 2);
+
+    // A geometry that fits presents; the dropped count records the refused attempts.
+    REQUIRE(display.set_grid(30, 80, false));
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 1);
+    CHECK(presenter.stats().dropped_text_frames == 2);
+    CHECK(presenter.presentation_width() == 80 * 10);
+    CHECK(presenter.presentation_height() == 30 * 21);
+}
+
+TEST_CASE("presenter: a text frame the surface mode limit refuses is counted and retried") {
+    // At the native cell, 30 x 600 composes 4800x480: wider than Surface's 4096 limit.
+    TextDisplay display(30, 600, kWhite, kBlack);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = 100;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 0);
+    CHECK(presenter.stats().dropped_text_frames == 1);
+    CHECK(presenter.stats().full_repaints == 0);
+
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 0);
+    CHECK(presenter.stats().dropped_text_frames == 2);
+    CHECK(presenter.stats().full_repaints == 0);
+
+    REQUIRE(display.set_grid(30, 80, false));
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 1);
+    CHECK(presenter.stats().dropped_text_frames == 2);
+    CHECK(presenter.stats().full_repaints == 1);
+    CHECK(presenter.presentation_width() == 80 * 8);
+    CHECK(presenter.presentation_height() == 30 * 16);
+}
+
+TEST_CASE("presenter: text input is one printable BMP code point on both backends") {
+    using krcm::presenter::text_codepoint_from_utf8;
+    using krcm::presenter::text_codepoint_from_win32;
+
+    // SDL2 UTF-8: ASCII, a two-byte and a three-byte code point decode whole.
+    CHECK(text_codepoint_from_utf8("A") == 0x41u);
+    CHECK(text_codepoint_from_utf8("\xC3\xA9") == 0xE9u);        // e-acute
+    CHECK(text_codepoint_from_utf8("\xE4\xB8\xAD") == 0x4E2Du);  // CJK U+4E2D
+    // Non-BMP (four-byte) input is dropped whole, never returned as its lead byte.
+    CHECK(text_codepoint_from_utf8("\xF0\x9F\x98\x80") == 0u);
+    // A surrogate code point, a lone continuation, an invalid lead, a truncated
+    // sequence, a control code and an empty payload are all dropped explicitly.
+    CHECK(text_codepoint_from_utf8("\xED\xA0\x80") == 0u);
+    CHECK(text_codepoint_from_utf8("\x80") == 0u);
+    CHECK(text_codepoint_from_utf8("\xFF") == 0u);
+    CHECK(text_codepoint_from_utf8("\xC3") == 0u);
+    CHECK(text_codepoint_from_utf8("\x01") == 0u);
+    CHECK(text_codepoint_from_utf8("") == 0u);
+
+    // Win32 WM_CHAR: a printable BMP code unit passes; a control code, a surrogate
+    // half (a non-BMP character arrives as two) and an above-BMP unit are dropped.
+    CHECK(text_codepoint_from_win32('A') == 0x41u);
+    CHECK(text_codepoint_from_win32(0x4E2Du) == 0x4E2Du);
+    CHECK(text_codepoint_from_win32(0x1Fu) == 0u);
+    CHECK(text_codepoint_from_win32(0xD800u) == 0u);
+    CHECK(text_codepoint_from_win32(0xDFFFu) == 0u);
+    CHECK(text_codepoint_from_win32(0xFFFFu) == 0u);
+}
+
 TEST_CASE("presenter: a text window resizes in cells and maps client pixels") {
     TextDisplay display(30, 80, kWhite, kBlack);
     display.put_string("Hello");
@@ -651,6 +809,39 @@ TEST_CASE("presenter: the text-window policy resizes the grid in whole cells") {
     policy.apply();
     CHECK(presenter.window_width() == 100 * 8);
     CHECK(presenter.window_height() == 40 * 16);
+}
+
+TEST_CASE("presenter: a font-scale change refreshes the text-window resize unit") {
+    TextDisplay display(30, 80, kWhite, kBlack);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = 100;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+    krcm::presenter::TextWindowPolicy policy(presenter, display);
+    policy.set_text(true);
+    policy.apply();
+    CHECK(presenter.resize_unit_width() == 8);
+    CHECK(presenter.resize_unit_height() == 16);
+    CHECK(presenter.window_width() == 80 * 8);
+    CHECK(presenter.window_height() == 30 * 16);
+
+    // The runtime font scale changes the cell metrics, so apply() must refresh the
+    // drag step as well as snapping to the new natural size.
+    presenter.set_font_scale(150);
+    policy.apply();
+    CHECK(presenter.resize_unit_width() == 12);
+    CHECK(presenter.resize_unit_height() == 24);
+    CHECK(presenter.window_width() == 80 * 12);
+    CHECK(presenter.window_height() == 30 * 24);
+
+    presenter.set_font_scale(130);
+    policy.apply();
+    CHECK(presenter.resize_unit_width() == 10);
+    CHECK(presenter.resize_unit_height() == 21);
+    CHECK(presenter.window_width() == 80 * 10);
+    CHECK(presenter.window_height() == 30 * 21);
 }
 
 TEST_CASE("presenter: run and post_event drive the loop without a window") {
@@ -806,3 +997,125 @@ TEST_CASE("presenter: frame views validate geometry and hash pixels") {
     masked[1] = 0x00FF0000u;
     CHECK(valid.hash() == FrameView(2, 3, 2, masked.data()).hash());
 }
+
+#if defined(KRC_TEST_PRESENTER_SDL2)
+TEST_CASE("presenter: SDL teardown is scoped to the presenter's own windows") {
+    // A headless driver makes the ownership paths runnable without a display.
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+    REQUIRE(SDL_WasInit(0) == 0);
+
+    // A host's own SDL state survives a presenter's open and close.
+    REQUIRE(SDL_Init(SDL_INIT_TIMER) == 0);
+    {
+        PresenterConfig config;
+        config.backend = Backend::Sdl2;
+        config.window.hidden = true;
+        Presenter presenter(config);
+        REQUIRE(presenter.valid());
+    }
+    CHECK(SDL_WasInit(SDL_INIT_TIMER) != 0);
+    CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);
+    SDL_Quit();  // the test's own host state, not the presenter's
+    REQUIRE(SDL_WasInit(0) == 0);
+
+    // A host may also initialize SDL after the presenter has opened its window:
+    // closing the presenter releases only its own references and must not tear
+    // down the host's subsystems (timer or video).
+    {
+        PresenterConfig config;
+        config.backend = Backend::Sdl2;
+        config.window.hidden = true;
+        Presenter presenter(config);
+        REQUIRE(presenter.valid());
+        REQUIRE(SDL_Init(SDL_INIT_TIMER) == 0);
+        REQUIRE(SDL_Init(SDL_INIT_VIDEO) == 0);
+        CHECK(SDL_WasInit(SDL_INIT_TIMER) != 0);
+        CHECK(SDL_WasInit(SDL_INIT_VIDEO) != 0);
+    }
+    CHECK(SDL_WasInit(SDL_INIT_TIMER) != 0);
+    CHECK(SDL_WasInit(SDL_INIT_VIDEO) != 0);
+    SDL_Quit();  // clean up the host's own state
+    REQUIRE(SDL_WasInit(0) == 0);
+
+    // Two windows opened by the presenter: closing the first must not tear down
+    // the second window's SDL state; the last close releases the presenter's
+    // video reference.
+    PresenterConfig config;
+    config.backend = Backend::Sdl2;
+    config.window.hidden = true;
+    auto first = std::make_unique<Presenter>(config);
+    REQUIRE(first->valid());
+    auto second = std::make_unique<Presenter>(config);
+    REQUIRE(second->valid());
+    first.reset();
+    CHECK(SDL_WasInit(SDL_INIT_VIDEO) != 0);
+    CHECK(second->valid());
+    second.reset();
+    CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);
+    SDL_Quit();  // release any implicit SDL state left by the test's own init
+    CHECK(SDL_WasInit(0) == 0);
+}
+#endif
+
+#if defined(_WIN32)
+TEST_CASE("presenter: Win32 paint stretches with fit=false and letterboxes with fit=true") {
+    constexpr std::uint32_t kPaintRed = 0x00FF0000u;
+    constexpr std::uint32_t kPaintBlue = 0x000000FFu;
+    constexpr std::uint32_t kPaintSentinel = 0x0000FF00u;
+    // A 2x1 image: red left, blue right.
+    const std::uint32_t pixels[2] = {kPaintRed, kPaintBlue};
+
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = 8;
+    info.bmiHeader.biHeight = -2;  // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    REQUIRE(dc != nullptr);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    REQUIRE(bitmap != nullptr);
+    REQUIRE(bits != nullptr);
+    HGDIOBJ previous = SelectObject(dc, bitmap);
+
+    const auto fill_sentinel = [bits] {
+        auto* target = static_cast<std::uint32_t*>(bits);
+        for (int index = 0; index < 8 * 2; ++index) target[index] = kPaintSentinel;
+    };
+    const auto at = [bits](int x, int y) -> std::uint32_t {
+        return static_cast<const std::uint32_t*>(bits)[y * 8 + x];
+    };
+
+    // fit=false: the 2x1 image covers the whole 8x2 client, stretched.
+    fill_sentinel();
+    krcm::presenter::detail::paint_frame_win32(dc, 8, 2, 2, 1, pixels, false);
+    GdiFlush();
+    CHECK(at(0, 0) == kPaintRed);
+    CHECK(at(3, 0) == kPaintRed);
+    CHECK(at(4, 0) == kPaintBlue);
+    CHECK(at(7, 0) == kPaintBlue);
+    CHECK(at(0, 1) == kPaintRed);
+    CHECK(at(7, 1) == kPaintBlue);
+
+    // fit=true: fit_rect(2x1 into 8x2) is {2,0,4,2}; the sides keep the background.
+    fill_sentinel();
+    krcm::presenter::detail::paint_frame_win32(dc, 8, 2, 2, 1, pixels, true);
+    GdiFlush();
+    CHECK(at(0, 0) == kPaintSentinel);
+    CHECK(at(1, 0) == kPaintSentinel);
+    CHECK(at(2, 0) == kPaintRed);
+    CHECK(at(3, 0) == kPaintRed);
+    CHECK(at(4, 0) == kPaintBlue);
+    CHECK(at(5, 0) == kPaintBlue);
+    CHECK(at(6, 0) == kPaintSentinel);
+    CHECK(at(7, 0) == kPaintSentinel);
+    CHECK(at(2, 1) == kPaintRed);
+    CHECK(at(5, 1) == kPaintBlue);
+
+    SelectObject(dc, previous);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+#endif

@@ -49,6 +49,11 @@ Windows — the decision is Win32 plus no SDL2 DLL — and on a Linux source bui
 not installed, because the decided Linux package always carries SDL2.
 `krc-presenter-config.cmake` names the backend it was built with
 (`KRC_PRESENTER_BACKEND`) and resolves `SDL2::SDL2` for a Linux consumer.
+The SDL2 backend scopes its SDL lifetime to the presenter: each open's
+`SDL_Init(SDL_INIT_VIDEO)` is paired with `SDL_QuitSubSystem(SDL_INIT_VIDEO)`, and
+the presenter never calls the process-global `SDL_Quit()`. A host's SDL state
+(initialized before or after the presenter opens), a second presenter window and
+the host's ownership of the global SDL lifecycle all survive a presenter close.
 
 `Backend::Auto` (the default) means the compiled backend; `Backend::Null` is
 available everywhere, so a host can run headless without a second build.
@@ -90,13 +95,22 @@ shared display ABI's codes, so `display_key_code()` forwards them without a seco
 table), `Modifiers`, `MouseButton`, and `EventType` for quit, resize, key, text,
 mouse, wheel and focus. Printable input arrives as `TextInput` with a code point; a
 chord such as Ctrl+C carries the key's ASCII value in `codepoint` on the key event.
+`TextInput` is one printable BMP code point in `0x20`–`0xD7FF` on both backends:
+`text_codepoint_from_utf8()` (SDL2) and `text_codepoint_from_win32()` (WM_CHAR) drop
+non-BMP input explicitly — SDL2's four-byte UTF-8 and Win32's surrogate halves are
+not emitted as a lead byte or a partial code point. Text is character/cell input, so it
+is wider than a guest key (`0x0000`–`0x7FFE`); `TextDisplay::push_key` ignores codes
+above that key range.
 The Win32 virtual-key and SDL2 keycode translators are pure functions in the header
 so they are tested on every host, including the backend a build does not carry.
 
 `window.h` carries the platform surface: `Window` (open, size, title, poll, present),
 `WindowConfig` (client size, resizable, hidden, fit) and `create_window()`. A
-backend letterboxes rather than stretches when `fit` is set, using the shared
-`fit_rect()` aspect-fit maths. The null window keeps nothing and produces no input;
+backend letterboxes when `fit` is true (the default), using the shared `fit_rect()`
+aspect-fit maths, and stretches the image to the whole client area when it is false,
+using `present_rect()`. `WindowConfig::fit` is the only fit knob; a presenter takes
+it through `PresenterConfig::window.fit` and both backends use the same destination.
+The null window keeps nothing and produces no input;
 that is what makes a headless run deterministic.
 
 ## 4. Frame gating and the headless loop
@@ -137,11 +151,14 @@ that also regenerates the screenshot golden.
 The presentation core is standard-library-only apart from the selected backend
 (`<windows.h>` on Windows, `<SDL.h>` on Linux). The package's tests are the
 `presenter:*` doctest cases in `tests/unit/test_presenter.cpp` (event mapping, fit
-golden, dirty-diff repaint counts, frame gating, PPM output, font assets), the
+golden, fit destination and Win32 paint, dirty-diff repaint counts, frame gating,
+dropped-frame retry, PPM output, font assets, text-input decoding and the SDL2
+teardown-scoping case), the
 screenshot golden, the source-asset check row and the external
-`find_package(krc-presenter)` consumer. An interactive window test is not part of
-the suite: the Win32 and SDL2 backends are compiled and linked on their hosts but no
-test opens an OS window.
+`find_package(krc-presenter)` consumer. No interactive window test is part of the
+suite: the Win32 backend is compiled and linked but never opened by a test. The SDL2
+ownership case opens hidden windows under `SDL_VIDEODRIVER=dummy` on Linux; no test
+requires a display.
 
 ## 7. Presentation font scale
 
@@ -159,12 +176,15 @@ axis to the nearest pixel (`130%` is a 10x21 cell), the image is
 `text_cell_height()` report the result for a host that sizes or hit-tests a window.
 At 100% the native buffer is presented directly. `set_font_scale()` clamps and forces
 the next text frame to repaint whole; a **frame** (framebuffer) is presented at its
-own native size and is never scaled.
+own native size and is never scaled. A text image the `Surface` or `FrameView` limits
+refuse is not committed: `PresenterStats::dropped_text_frames` counts the refusal,
+the pending frame is retried on the next pump, and the diff does not advance past an
+image that was never presented.
 
-`text_cell_at()` maps a client pixel to a cell through the same aspect fit the
-backend draws with, so a host does not keep a second copy of the hit-test
-arithmetic; it returns false for a frame, before the first text present, or in the
-letterbox.
+`text_cell_at()` maps a client pixel to a cell through the same destination the
+backend draws with — the aspect fit or the full-client stretch — so a host does not
+keep a second copy of the hit-test arithmetic; it returns false for a frame, before
+the first text present, or outside the image.
 
 ## 8. Text-window resize policy
 
@@ -172,7 +192,8 @@ A text-display window resizes in display cells. `Presenter::resize_client()` cha
 the client area (a host opens the window at the grid's natural size at the configured
 scale and keeps it there); `set_resize_unit(cell_width, cell_height)` makes a user
 drag snap to whole cells; `set_resizable(false)` removes the user's resize
-affordance. `text_grid_for_client_size()` is the shared maths a host uses to turn a
+affordance. `resize_unit_width()`/`resize_unit_height()` report the step last handed
+to the backend. `text_grid_for_client_size()` is the shared maths a host uses to turn a
 client size into the grid a drag asks for: each axis is rounded to the nearest cell,
 at least 1x1, and checked against `TextDisplay::valid_geometry`; false means "refuse
 the drag and snap back".
@@ -180,7 +201,8 @@ the drag and snap back".
 The host-side policy the VM front ends apply (the same in all three machines) is
 `krcm::presenter::TextWindowPolicy`: construct it with the presenter and the
 `TextDisplay`, call `set_text()` with the content each pump resolves, `on_resize()`
-with every backend resize, and `apply()` after painting.
+with every backend resize, and `apply()` after painting. `apply()` also refreshes the
+resize unit when a runtime `set_font_scale()` changes the cell metrics.
 
 - **unlocked grid** — a drag changes the host grid (the guest observes the new
   geometry through `INFO`/`display_get_grid()`); the window then snaps to the new

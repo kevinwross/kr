@@ -6,6 +6,7 @@
 #include <krcm/display/display_service.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -33,13 +34,45 @@
 namespace kr32::vm {
 namespace {
 
-constexpr std::uint32_t kErrorIo = 0xFFFF'FFFFU;
-constexpr std::uint32_t kErrorInvalid = 0xFFFF'FFFCU;
-constexpr std::uint32_t kErrorNoSpace = 0xFFFF'FFFBU;
+constexpr std::uint32_t kErrorIo = host_error::Io;
+constexpr std::uint32_t kErrorNoEntry = host_error::NoEntry;
+constexpr std::uint32_t kErrorInvalid = host_error::Invalid;
+constexpr std::uint32_t kErrorNoSpace = host_error::NoSpace;
+constexpr std::uint32_t kErrorAccess = host_error::Access;
+constexpr std::uint32_t kErrorSandbox = host_error::Sandbox;
 // The bulk-memory services report the family's errno values so a guest can tell
 // a bad range from a bad argument.
-constexpr std::uint32_t kErrorFault = 0xFFFF'FFF2U;  // -EFAULT (14)
-constexpr std::uint32_t kErrorValue = 0xFFFF'FFEAU;  // -EINVAL (22)
+constexpr std::uint32_t kErrorFault = host_error::Fault;  // -EFAULT (14)
+constexpr std::uint32_t kErrorValue = host_error::Value;  // -EINVAL (22)
+// Guest read/write counts are not used to size a host allocation: bytes move
+// through a fixed staging buffer after the whole guest range is validated.
+constexpr std::uint32_t kIoChunkBytes = 64U * 1024U;
+
+// Map an OS filesystem error onto the guest-visible path classes; anything
+// else stays the generic I/O failure.
+std::uint32_t filesystem_error(std::error_code error) {
+    if (error == std::errc::no_such_file_or_directory) {
+        return kErrorNoEntry;
+    }
+    if (error == std::errc::permission_denied ||
+        error == std::errc::operation_not_permitted ||
+        error == std::errc::read_only_file_system) {
+        return kErrorAccess;
+    }
+    return kErrorIo;
+}
+
+// std::fstream reports a failed open only through errno. Classify the same
+// permission/missing cases as the error_code path.
+std::uint32_t errno_error(int code) {
+    if (code == ENOENT) {
+        return kErrorNoEntry;
+    }
+    if (code == EACCES || code == EPERM) {
+        return kErrorAccess;
+    }
+    return kErrorIo;
+}
 
 bool range_overflows(std::uint32_t address, std::uint32_t count) {
     return static_cast<std::uint64_t>(address) + count >
@@ -89,6 +122,37 @@ void sleep_milliseconds(std::uint32_t milliseconds) {
 #endif
 }
 
+bool dispatch_argument(core::Machine& machine,
+                       const std::vector<std::string>& arguments) {
+    const std::uint32_t index = machine.reg(0);
+    const std::uint32_t address = machine.reg(1);
+    const std::uint32_t size = machine.reg(2);
+    if (index >= arguments.size() || size == 0) {
+        machine.set_reg(0, kErrorInvalid);
+        return true;
+    }
+    const std::string& argument = arguments[index];
+    const std::uint32_t count =
+        std::min<std::uint32_t>(size - 1U, static_cast<std::uint32_t>(argument.size()));
+    if (static_cast<std::uint64_t>(address) + count + 1U > 0x1'0000'0000ULL) {
+        machine.set_reg(0, kErrorInvalid);
+        return true;
+    }
+    for (std::uint32_t offset = 0; offset < count; ++offset) {
+        if (!machine.write8(address + offset,
+                            static_cast<std::uint8_t>(argument[offset]))) {
+            machine.set_reg(0, kErrorInvalid);
+            return true;
+        }
+    }
+    if (!machine.write8(address + count, 0)) {
+        machine.set_reg(0, kErrorInvalid);
+        return true;
+    }
+    machine.set_reg(0, count);
+    return true;
+}
+
 Host::Host(HostOptions options) : options_(std::move(options)) {
     input_ = options_.input;
     display_input_ = options_.display_input;
@@ -122,8 +186,10 @@ void Host::reset() {
     display_input_given_ = options_.display_input_given;
 }
 
-std::string Host::resolve(const std::string& path, bool write, bool& ok) {
+std::string Host::resolve(const std::string& path, bool write, bool& ok,
+                          std::uint32_t& error) {
     ok = false;
+    error = kErrorInvalid;
     last_error_.clear();
     if (path.empty() || path.find('\0') != std::string::npos) {
         last_error_ = "empty or invalid path";
@@ -131,25 +197,29 @@ std::string Host::resolve(const std::string& path, bool write, bool& ok) {
     }
     if (write && options_.read_only) {
         last_error_ = "sandbox is read-only";
+        error = kErrorAccess;
         return {};
     }
     if (authorized_paths_.count(path) != 0) {
         ok = true;
+        error = 0;
         return path;
     }
-    std::error_code error;
+    std::error_code fs_error;
     std::filesystem::path requested(path);
-    std::filesystem::path canonical = std::filesystem::weakly_canonical(requested, error);
-    if (error) {
+    std::filesystem::path canonical = std::filesystem::weakly_canonical(requested, fs_error);
+    if (fs_error) {
         canonical = requested.lexically_normal();
     }
     if (!canonical.empty() && authorized_paths_.count(canonical.string()) != 0) {
         ok = true;
+        error = 0;
         return canonical.string();
     }
     std::filesystem::path relative(path);
     if (relative.is_absolute()) {
         last_error_ = "absolute paths are outside the sandbox";
+        error = kErrorSandbox;
         return {};
     }
     if (!cwd_.empty()) {
@@ -158,34 +228,46 @@ std::string Host::resolve(const std::string& path, bool write, bool& ok) {
     for (const auto& component : relative) {
         if (component == "..") {
             last_error_ = "parent traversal is outside the sandbox";
+            error = kErrorSandbox;
             return {};
         }
     }
     std::filesystem::path candidate = std::filesystem::path(root_) / relative;
-    candidate = std::filesystem::weakly_canonical(candidate, error);
-    if (error) {
+    candidate = std::filesystem::weakly_canonical(candidate, fs_error);
+    if (fs_error) {
         candidate = candidate.lexically_normal();
     }
     const std::string result = candidate.string();
     if (!starts_with_path(result, root_)) {
         last_error_ = "path escapes the sandbox root";
+        error = kErrorSandbox;
         return {};
     }
     ok = true;
+    error = 0;
     return result;
 }
 
-int Host::open(const std::string& path, std::uint32_t flags, bool& ok) {
+int Host::open(const std::string& path, std::uint32_t flags, bool& ok,
+               std::uint32_t& error) {
     ok = false;
+    error = kErrorIo;
     const bool write = (flags & 3U) != 0U;
-    std::string resolved = resolve(path, write, ok);
+    std::string resolved = resolve(path, write, ok, error);
     if (!ok) {
         return -1;
     }
-    std::error_code error;
-    const bool exists = std::filesystem::exists(resolved, error);
+    ok = false; // only a successfully opened file sets ok at the end
+    std::error_code fs_error;
+    const bool exists = std::filesystem::exists(resolved, fs_error);
+    if (fs_error && fs_error != std::errc::no_such_file_or_directory) {
+        last_error_ = fs_error.message();
+        error = filesystem_error(fs_error);
+        return -1;
+    }
     if (!exists && (flags & 4U) == 0U) {
         last_error_ = "file does not exist";
+        error = kErrorNoEntry;
         return -1;
     }
     std::ios::openmode mode = std::ios::binary;
@@ -207,17 +289,21 @@ int Host::open(const std::string& path, std::uint32_t flags, bool& ok) {
         mode |= std::ios::app;
     }
     File file;
+    errno = 0;
     file.stream.open(resolved, mode);
     if (!file.stream.is_open() && write) {
         std::ofstream create(resolved, std::ios::binary | std::ios::trunc);
         if (create) {
             create.close();
+            errno = 0;
             file.stream.clear();
             file.stream.open(resolved, mode);
         }
     }
     if (!file.stream.is_open()) {
+        const int saved_errno = errno;
         last_error_ = "cannot open file: " + resolved;
+        error = errno_error(saved_errno);
         return -1;
     }
     file.path = std::move(resolved);
@@ -226,6 +312,7 @@ int Host::open(const std::string& path, std::uint32_t flags, bool& ok) {
     const int descriptor = next_fd_++;
     files_.emplace(descriptor, std::make_shared<File>(std::move(file)));
     ok = true;
+    error = 0;
     return descriptor;
 }
 
@@ -256,17 +343,41 @@ bool Host::read(std::uint32_t descriptor,
         result = kErrorInvalid;
         return false;
     }
-    std::vector<char> buffer(count);
-    found->second->stream.read(buffer.data(), static_cast<std::streamsize>(count));
-    const std::streamsize bytes = found->second->stream.gcount();
-    for (std::streamsize index = 0; index < bytes; ++index) {
-        if (!machine.write8(address + static_cast<std::uint32_t>(index),
-                            static_cast<std::uint8_t>(buffer[static_cast<std::size_t>(index)]))) {
-            result = kErrorIo;
-            return false;
+    if (count == 0) {
+        result = 0;
+        return true;
+    }
+    // Validate the whole guest destination before allocating or reading: a huge
+    // or wrapping count must not reach std::vector's size, and a rejected range
+    // leaves guest memory unchanged.
+    if (range_overflows(address, count) ||
+        !machine.valid_virtual_range(address, count, true)) {
+        result = kErrorInvalid;
+        return false;
+    }
+    std::vector<char> buffer(std::min(count, kIoChunkBytes));
+    std::uint32_t total = 0;
+    while (total < count) {
+        const std::uint32_t chunk = std::min(count - total, kIoChunkBytes);
+        found->second->stream.read(buffer.data(), static_cast<std::streamsize>(chunk));
+        const std::streamsize bytes = found->second->stream.gcount();
+        if (bytes <= 0) {
+            break;
+        }
+        for (std::streamsize index = 0; index < bytes; ++index) {
+            if (!machine.write8(address + total + static_cast<std::uint32_t>(index),
+                                static_cast<std::uint8_t>(
+                                    buffer[static_cast<std::size_t>(index)]))) {
+                result = kErrorIo;
+                return false;
+            }
+        }
+        total += static_cast<std::uint32_t>(bytes);
+        if (bytes < static_cast<std::streamsize>(chunk)) {
+            break;
         }
     }
-    result = static_cast<std::uint32_t>(bytes);
+    result = total;
     return true;
 }
 
@@ -280,23 +391,36 @@ bool Host::write(std::uint32_t descriptor,
         result = kErrorInvalid;
         return false;
     }
+    if (count == 0) {
+        result = 0;
+        return true;
+    }
+    if (range_overflows(address, count) ||
+        !machine.valid_virtual_range(address, count, false)) {
+        result = kErrorInvalid;
+        return false;
+    }
     if (options_.quota != 0 && bytes_written_ + count > options_.quota) {
         result = kErrorNoSpace;
         return false;
     }
-    std::vector<char> buffer(count);
-    for (std::uint32_t index = 0; index < count; ++index) {
-        std::uint8_t byte = 0;
-        if (!machine.read8(address + index, byte)) {
+    std::vector<char> buffer(std::min(count, kIoChunkBytes));
+    for (std::uint32_t total = 0; total < count;) {
+        const std::uint32_t chunk = std::min(count - total, kIoChunkBytes);
+        for (std::uint32_t index = 0; index < chunk; ++index) {
+            std::uint8_t byte = 0;
+            if (!machine.read8(address + total + index, byte)) {
+                result = kErrorIo;
+                return false;
+            }
+            buffer[index] = static_cast<char>(byte);
+        }
+        found->second->stream.write(buffer.data(), static_cast<std::streamsize>(chunk));
+        if (!found->second->stream) {
             result = kErrorIo;
             return false;
         }
-        buffer[index] = static_cast<char>(byte);
-    }
-    found->second->stream.write(buffer.data(), static_cast<std::streamsize>(count));
-    if (!found->second->stream) {
-        result = kErrorIo;
-        return false;
+        total += chunk;
     }
     bytes_written_ += count;
     result = count;
@@ -397,8 +521,9 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             return true;
         }
         bool ok = false;
-        const int descriptor = open(path, machine.reg(1), ok);
-        machine.set_reg(0, ok ? static_cast<std::uint32_t>(descriptor) : kErrorIo);
+        std::uint32_t code = kErrorIo;
+        const int descriptor = open(path, machine.reg(1), ok, code);
+        machine.set_reg(0, ok ? static_cast<std::uint32_t>(descriptor) : code);
         return true;
     }
     case syscall::Close: {
@@ -489,22 +614,7 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
         machine.set_reg(0, argument_count());
         return true;
     case syscall::Arg: {
-        const std::uint32_t index = machine.reg(0);
-        const std::uint32_t address = machine.reg(1);
-        const std::uint32_t size = machine.reg(2);
-        if (index >= options_.args.size() || size == 0) {
-            machine.set_reg(0, kErrorInvalid);
-            return true;
-        }
-        const std::string& argument = options_.args[index];
-        const std::uint32_t count =
-            std::min<std::uint32_t>(size - 1U, static_cast<std::uint32_t>(argument.size()));
-        for (std::uint32_t offset = 0; offset < count; ++offset) {
-            (void)machine.write8(address + offset, static_cast<std::uint8_t>(argument[offset]));
-        }
-        (void)machine.write8(address + count, 0);
-        machine.set_reg(0, count);
-        return true;
+        return dispatch_argument(machine, options_.args);
     }
     case syscall::FileDialog: {
         const std::uint32_t mode = machine.reg(0);
@@ -581,9 +691,10 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             return true;
         }
         bool ok = false;
-        const std::string resolved = resolve(path, true, ok);
+        std::uint32_t code = kErrorIo;
+        const std::string resolved = resolve(path, true, ok, code);
         if (!ok) {
-            machine.set_reg(0, kErrorInvalid);
+            machine.set_reg(0, code);
             return true;
         }
         std::error_code error;
@@ -592,10 +703,20 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             machine.set_reg(0, kErrorInvalid);
             return true;
         }
+        if (error) {
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
+            return true;
+        }
         const bool removed = std::filesystem::remove(resolved, error);
-        if (error || !removed) {
-            last_error_ = error ? error.message() : "file does not exist";
-            machine.set_reg(0, kErrorIo);
+        if (error) {
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
+            return true;
+        }
+        if (!removed) {
+            last_error_ = "file does not exist";
+            machine.set_reg(0, kErrorNoEntry);
             return true;
         }
         machine.set_reg(0, 0);
@@ -611,17 +732,23 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
         }
         bool source_ok = false;
         bool target_ok = false;
-        const std::string resolved_source = resolve(source, true, source_ok);
-        const std::string resolved_target = resolve(target, true, target_ok);
-        if (!source_ok || !target_ok) {
-            machine.set_reg(0, kErrorInvalid);
+        std::uint32_t source_code = kErrorIo;
+        std::uint32_t target_code = kErrorIo;
+        const std::string resolved_source = resolve(source, true, source_ok, source_code);
+        const std::string resolved_target = resolve(target, true, target_ok, target_code);
+        if (!source_ok) {
+            machine.set_reg(0, source_code);
+            return true;
+        }
+        if (!target_ok) {
+            machine.set_reg(0, target_code);
             return true;
         }
         std::error_code error;
         std::filesystem::rename(resolved_source, resolved_target, error);
         if (error) {
             last_error_ = error.message();
-            machine.set_reg(0, kErrorIo);
+            machine.set_reg(0, filesystem_error(error));
             return true;
         }
         machine.set_reg(0, 0);
@@ -640,17 +767,23 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             return true;
         }
         bool ok = false;
-        const std::string resolved = resolve(path, false, ok);
+        std::uint32_t code = kErrorIo;
+        const std::string resolved = resolve(path, false, ok, code);
         if (!ok) {
-            machine.set_reg(0, kErrorInvalid);
+            machine.set_reg(0, code);
             return true;
         }
         std::error_code error;
         const std::filesystem::file_status status =
             std::filesystem::status(resolved, error);
-        if (error || !std::filesystem::exists(status)) {
-            last_error_ = error ? error.message() : "file does not exist";
-            machine.set_reg(0, kErrorIo);
+        if (error) {
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
+            return true;
+        }
+        if (!std::filesystem::exists(status)) {
+            last_error_ = "file does not exist";
+            machine.set_reg(0, kErrorNoEntry);
             return true;
         }
         std::uint32_t size = 0;
@@ -663,7 +796,8 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             size = static_cast<std::uint32_t>(
                 std::filesystem::file_size(resolved, error));
             if (error) {
-                machine.set_reg(0, kErrorIo);
+                last_error_ = error.message();
+                machine.set_reg(0, filesystem_error(error));
                 return true;
             }
         } else {
@@ -693,9 +827,10 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             return true;
         }
         bool ok = false;
-        const std::string resolved = resolve(path, true, ok);
+        std::uint32_t code = kErrorIo;
+        const std::string resolved = resolve(path, true, ok, code);
         if (!ok) {
-            machine.set_reg(0, kErrorInvalid);
+            machine.set_reg(0, code);
             return true;
         }
         const std::uint32_t length = machine.reg(1);
@@ -704,10 +839,15 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             machine.set_reg(0, kErrorInvalid);
             return true;
         }
+        if (error) {
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
+            return true;
+        }
         std::filesystem::resize_file(resolved, length, error);
         if (error) {
             last_error_ = error.message();
-            machine.set_reg(0, kErrorIo);
+            machine.set_reg(0, filesystem_error(error));
             return true;
         }
         machine.set_reg(0, 0);
@@ -739,16 +879,37 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
             return true;
         }
         bool ok = false;
-        const std::string resolved = resolve(path, false, ok);
+        std::uint32_t code = kErrorIo;
+        const std::string resolved = resolve(path, false, ok, code);
+        if (!ok) {
+            machine.set_reg(0, code);
+            return true;
+        }
         std::error_code error;
-        if (!ok || !std::filesystem::is_directory(resolved, error)) {
-            machine.set_reg(0, kErrorInvalid);
+        const bool directory = std::filesystem::is_directory(resolved, error);
+        if (error) {
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
+            return true;
+        }
+        if (!directory) {
+            std::error_code exists_error;
+            const bool exists = std::filesystem::exists(resolved, exists_error);
+            if (exists_error &&
+                exists_error != std::errc::no_such_file_or_directory) {
+                last_error_ = exists_error.message();
+                machine.set_reg(0, filesystem_error(exists_error));
+                return true;
+            }
+            last_error_ = exists ? "not a directory" : "file does not exist";
+            machine.set_reg(0, exists ? kErrorInvalid : kErrorNoEntry);
             return true;
         }
         const std::filesystem::path relative =
             std::filesystem::relative(resolved, root_, error);
         if (error) {
-            machine.set_reg(0, kErrorIo);
+            last_error_ = error.message();
+            machine.set_reg(0, filesystem_error(error));
             return true;
         }
         cwd_ = relative == "." ? std::string() : relative.generic_string();

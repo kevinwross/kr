@@ -52,6 +52,8 @@ private:
     bool applied_ = false;
     bool last_text_ = false;
     bool locked_ = false;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
 };
 
 }  // namespace krcm::presenter

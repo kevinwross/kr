@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -32,6 +33,15 @@ krcm::app::Result display_font_scale_out_of_range(std::string_view value) {
                        std::to_string(krcm::presenter::kMinFontScale) + ".." +
                        std::to_string(krcm::presenter::kMaxFontScale) + ")"};
 }
+
+krcm::app::Result number_out_of_range(std::string_view option, std::string_view value,
+                                      std::uint64_t maximum) {
+    return {false, "invalid value for '" + std::string(option) + "': '" +
+                       std::string(value) + "' (out of range: at most " +
+                       std::to_string(maximum) + ")"};
+}
+
+constexpr std::uint64_t kMaxU32 = 0xFFFF'FFFFULL;
 
 bool read_input_file(const std::string& path, std::string& text, std::string& error) {
     std::ifstream input(path, std::ios::binary);
@@ -70,7 +80,10 @@ public:
     krcm::app::Result configure(krcm::app::Reader& reader) override {
         command_ = std::string(reader.command());
         image_path_ = std::string(reader.image());
-        read_debugger_options(reader);
+        const krcm::app::Result debugger_options = read_debugger_options(reader);
+        if (!debugger_options.ok) {
+            return debugger_options;
+        }
         if (command_ == "dbg") {
             return {};
         }
@@ -103,9 +116,18 @@ private:
         options_.load.flat = reader.flag("--flat");
         const auto base = reader.number("--base");
         if (base.set) {
+            if (base.value > kMaxU32) {
+                return number_out_of_range("--base", reader.text("--base").value, kMaxU32);
+            }
             options_.load.base = static_cast<std::uint32_t>(base.value);
         }
-        options_.load.ram_size = static_cast<std::uint32_t>(reader.number("--ram").value);
+        const auto ram = reader.number("--ram");
+        if (ram.set) {
+            if (ram.value > kMaxU32) {
+                return number_out_of_range("--ram", reader.text("--ram").value, kMaxU32);
+            }
+            options_.load.ram_size = static_cast<std::uint32_t>(ram.value);
+        }
 
         const auto max_steps = reader.number("--max-steps");
         // The family default is 0 = run until the machine stops (cli-contract
@@ -124,20 +146,36 @@ private:
         options_.debug.symbols_path = std::string(symbols.value);
         const auto break_address = reader.number("--break");
         if (break_address.set) {
+            if (break_address.value > kMaxU32) {
+                return number_out_of_range("--break", reader.text("--break").value, kMaxU32);
+            }
             options_.debug.want_break = true;
             options_.debug.break_address = static_cast<std::uint32_t>(break_address.value);
         }
         const auto break_max = reader.number("--break-max");
         if (break_max.set) {
+            constexpr std::uint64_t kMaxUnsigned =
+                static_cast<std::uint64_t>(std::numeric_limits<unsigned>::max());
+            if (break_max.value > kMaxUnsigned) {
+                return number_out_of_range("--break-max", reader.text("--break-max").value,
+                                           kMaxUnsigned);
+            }
             options_.debug.break_limit = static_cast<unsigned>(break_max.value);
         }
         const auto watch = reader.number("--watch");
         if (watch.set) {
+            if (watch.value > kMaxU32) {
+                return number_out_of_range("--watch", reader.text("--watch").value, kMaxU32);
+            }
             options_.debug.want_watch = true;
             options_.debug.watch_address = static_cast<std::uint32_t>(watch.value);
         }
         const auto watch_page = reader.number("--watch-page");
         if (watch_page.set) {
+            if (watch_page.value > kMaxU32) {
+                return number_out_of_range("--watch-page", reader.text("--watch-page").value,
+                                           kMaxU32);
+            }
             options_.debug.want_watch_page = true;
             options_.debug.watch_page = static_cast<std::uint32_t>(watch_page.value) & ~0xFFFu;
         }
@@ -145,7 +183,14 @@ private:
 
         const auto fs_root = reader.text("--fs-root");
         options_.fs.root = std::string(fs_root.value);
-        options_.fs.quota = static_cast<std::uint32_t>(reader.number("--fs-quota").value);
+        const auto fs_quota = reader.number("--fs-quota");
+        if (fs_quota.set) {
+            if (fs_quota.value > kMaxU32) {
+                return number_out_of_range("--fs-quota", reader.text("--fs-quota").value,
+                                           kMaxU32);
+            }
+            options_.fs.quota = static_cast<std::uint32_t>(fs_quota.value);
+        }
         options_.fs.read_only = reader.flag("--fs-read-only");
 
         options_.input.console = reader.flag("--console");
@@ -195,13 +240,19 @@ private:
                 options_.presentation.display.backend = kr32::DisplayBackend::Headless;
             } else if (display.value == "auto") {
                 options_.presentation.display.backend = kr32::DisplayBackend::Auto;
-            } else {
+            } else if (display.value == "window") {
                 options_.presentation.display.backend = kr32::DisplayBackend::Window;
             }
+            // surface2::parse already rejects every other value for kr32
+            // (auto|window|null); this only maps the parser-approved spellings.
         }
         const auto source = reader.text("--display-source");
-        if (source.set && source.value == "framebuffer") {
-            options_.presentation.display.source = kr32::DisplaySource::Framebuffer;
+        if (source.set) {
+            // "auto" is the default. surface2::parse already rejects every value
+            // outside kr32's auto|framebuffer cell.
+            if (source.value == "framebuffer") {
+                options_.presentation.display.source = kr32::DisplaySource::Framebuffer;
+            }
         }
         const auto font_scale = reader.number("--display-font-scale");
         options_.presentation.display.font_scale = krcm::presenter::kDefaultFontScale;
@@ -242,23 +293,50 @@ private:
             } else if (dump == "frame-hash") {
                 options_.observation.frame_hash = true;
             }
+            // surface2::parse already rejects any other dump kind for kr32.
         }
         return {};
     }
 
-    void read_debugger_options(krcm::app::Reader& reader) {
+    krcm::app::Result read_debugger_options(krcm::app::Reader& reader) {
         debugger_.load = std::string(reader.text("--load").value);
         debugger_.toolchain = std::string(reader.text("--toolchain").value);
         const auto root = reader.text("--source-root");
         debugger_.source_root = std::string(root.value);
         debugger_.source_root_set = root.set;
-        debugger_.break_line = static_cast<long>(reader.number("--break-line").value);
-        debugger_.instructions = static_cast<long>(reader.number("--run").value);
-        debugger_.frames = static_cast<long>(reader.number("--frames").value);
+        // Fixed width: Windows' long is 32 bits and Linux's is 64, so using
+        // LONG_MAX would accept different values and print different limits on
+        // the two hosts. The debugger counts share the int32 range everywhere.
+        constexpr std::uint64_t kMaxDebuggerCount = 2147483647ULL;
+        const auto break_line = reader.number("--break-line");
+        if (break_line.set) {
+            if (break_line.value > kMaxDebuggerCount) {
+                return number_out_of_range("--break-line", reader.text("--break-line").value,
+                                           kMaxDebuggerCount);
+            }
+            debugger_.break_line = static_cast<long>(break_line.value);
+        }
+        const auto run = reader.number("--run");
+        if (run.set) {
+            if (run.value > kMaxDebuggerCount) {
+                return number_out_of_range("--run", reader.text("--run").value,
+                                           kMaxDebuggerCount);
+            }
+            debugger_.instructions = static_cast<long>(run.value);
+        }
+        const auto frames = reader.number("--frames");
+        if (frames.set) {
+            if (frames.value > kMaxDebuggerCount) {
+                return number_out_of_range("--frames", reader.text("--frames").value,
+                                           kMaxDebuggerCount);
+            }
+            debugger_.frames = static_cast<long>(frames.value);
+        }
         debugger_.headless = reader.flag("--headless");
         debugger_.no_stop_at_main = reader.flag("--no-stop-at-main");
         debugger_.print_status = reader.flag("--print-status");
         debugger_.dap = reader.flag("--dap");
+        return {};
     }
     krcm::app::Stop run_debugger() {
 #if defined(KR32_WITH_DEBUGGER)

@@ -2077,7 +2077,7 @@ offset/width/height/stride; clip is initialised to the target and reset by
 | 1 | `SET_CLIP` | x, y, w, h | intersect clip with the target |
 | 2 | — | — | reserved |
 | 3 | `FILL_RECT` | x, y, w, h, colour | fill a rectangle |
-| 4 | `COPY_RECT` | source offset, x, y, w, h | copy within the target |
+| 4 | `COPY_RECT` | source offset, x, y, w, h | copy a rectangle from the aperture to the target |
 | 5 | `DRAW_LINE` | x0, y0, x1, y1, colour | Bresenham, both endpoints |
 | 6 | `DRAW_TEXT` | x, y, pointer, length, fg, bg | accepted, sets `ERROR`, changes no pixels (the 10×20 atlas belongs to the terminal, not the device) |
 | 7 | `FLIP` | — | the framebuffer `FLIP` |
@@ -2091,15 +2091,22 @@ multiple of 4 or outside `width*4..7680`, offset is not a multiple of 4, or
 `offset + height*stride` leaves the aperture. `DRAW_TEXT` is accepted and always
 sets `ERROR` without reading guest memory, so its source range and length do not
 affect the result. `UPLOAD` treats its destination offset as relative to the
-selected target surface (so 0 starts at BACK for the default target), validates
-the source stride (`width*4` or more and a multiple of 4) and the destination
-range before copying; it then reads the source row by row, and a row outside RAM
-sets `ERROR` and stops, so rows before the failing row may already have been
-copied. An unknown opcode sets `ERROR` and draws
-nothing; `ERROR` is sticky until written as 1; a successful command leaves it
-alone. `DRAW_TEXT` and `UPLOAD` are the commands that would read guest memory;
-in the current device `DRAW_TEXT` refuses before reading and `UPLOAD` validates
-each row as it reads.
+selected target surface (so 0 starts at BACK for the default target), and
+validates the source stride (`width*4` or more and a multiple of 4) and the
+whole source and destination rectangles before copying; an invalid range sets
+`ERROR` and changes no pixel. `COPY_RECT_STRIDED` likewise validates its source
+stride and whole source rectangle against the aperture before allocating its
+scratch buffer or reading a byte. `COPY_RECT`'s `source offset` (`ARG0`) is an
+absolute byte offset in the 32 MiB aperture to the source top-left; source rows
+use the current target's stride, `x, y, w, h` (`ARG1`–`ARG4`) clamp to the target
+and clip, and the full source span is validated before any pixel is read or
+written. `COPY_RECT` copies through scratch, so overlapping source and
+destination are safe; a zero width or height copies nothing and succeeds.
+`UPLOAD` and `COPY_RECT_STRIDED` reject a zero width or height. An unknown opcode
+sets `ERROR` and draws nothing; `ERROR` is sticky until written as 1; a
+successful command leaves it alone. `DRAW_TEXT` and `UPLOAD` are the commands
+that would read guest memory; in the current device `DRAW_TEXT` refuses before
+reading and `UPLOAD` validates both rectangles before reading.
 
 **System control — page 10 (`0xFFF0A000`).** `HALT` (`0x00`, write any value to
 halt with status 0), `RESET` (`0x04`, write any value to request a machine
@@ -2223,7 +2230,9 @@ through `gfx_user.c`. `gfx_draw_text` reaches `DRAW_TEXT`, which always answers
 `gfx_copy_rect`, `gfx_draw_line`, `gfx_draw_text` and `gfx_upload` return the
 device's `STATUS` word. The user `gfx_upload` passes a guest pointer; the
 kernel's command-block check is only the lower bound, and the device validates
-the source rows as it reads them (§10.6).
+the whole source rectangle before reading it.
+The four-argument `gfx_copy_rect` wrapper uses aperture byte offset 0 as its
+source; SYSCALL 18 accepts the full `{source offset, x, y, w, h}` block.
 
 Kernel-mode programs link the kernel sources (`cons.c`, `gfx.c`, `input.c`,
 `display.c` + `display_call.s`); user-mode programs link the `.kro` objects in
@@ -3487,9 +3496,9 @@ ISA's deferred list is §16 of [kr232-isa.md](../kr232-isa.md), and the ABI's is
   `DRAW_TEXT` accepts the command and returns `STATUS.ERROR` with no pixels
   changed. It does not read its source or check its length; `gfx_draw_text`
   exposes that refusal.
-- **`UPLOAD` validates rows as it copies.** A source row that leaves RAM sets
-  `ERROR` and stops, after earlier rows may have been copied; keep the whole
-  source range in RAM for an atomic upload.
+- **`UPLOAD` validates the whole source rectangle before copying.** A source
+  rectangle that leaves RAM sets `ERROR` and changes no pixel; keep both the
+  source and destination rectangles valid for a successful upload.
 - **No pointer, serial or interrupt devices.** Pages 3, 5 and 7 and 12–239 are
   reserved and trap, including their `ID` read. Keyboard is the only input
   device; there is no mouse/touch device from the guest's point of view.

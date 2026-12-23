@@ -27,8 +27,9 @@ leaves out:
 
 - **Guest screen memory and readback.** Every write is a hypercall; there is no command that
   returns a cell.
-- **Interrupts.** Input is polled, exactly like the console (`kr216-isa.md` §14: "Polled I/O in
-  v1: no device raises an interrupt"). There is no WaitingForHost stop state.
+- **Interrupts.** Input is polled, exactly like the console; no input device raises an
+  interrupt (the timer compare interrupt of `kr216-isa.md` §14.1 is unrelated to the
+  display). There is no WaitingForHost stop state.
 - **Alpha.** Colours are XRGB8888; the high byte is stored and not interpreted.
 - **UTF-8.** Cell codes are 16 bits, but guest strings are 8-bit ASCII today (§10).
 - **The wheel.** A click carries the button mask only.

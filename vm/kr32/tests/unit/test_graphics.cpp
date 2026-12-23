@@ -225,3 +225,128 @@ TEST_CASE("set surface routes drawing into a vram region") {
     // The screen surface was not touched.
     CHECK(pixel(bus.framebuffer(), 2, 2) == 0);
 }
+
+TEST_CASE("set surface rejects a width whose byte stride overflows 32 bits") {
+    DeviceBus bus;
+    set_mode(bus, 800, 600);
+    argument(bus, 0, 0);           // offset
+    argument(bus, 1, 0x4000'0000U); // width: width * 4 wraps to 0
+    argument(bus, 2, 1);           // height
+    argument(bus, 3, 0);           // stride
+    command(bus, GraphicsDevice::Op::SetSurface);
+    CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+
+    (void)bus.write32(kGraphicsBase + GraphicsDevice::StatusRegister,
+                      GraphicsDevice::StatusError);
+    // COPY_RECT_STRIDED uses the same width * 4 source-stride rule.
+    argument(bus, 0, 0);            // source
+    argument(bus, 1, 0);            // source stride
+    argument(bus, 2, 0);            // destination x
+    argument(bus, 3, 0);            // destination y
+    argument(bus, 4, 0x4000'0000U); // width
+    argument(bus, 5, 1);            // height
+    command(bus, GraphicsDevice::Op::CopyRectStrided);
+    CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+}
+
+TEST_CASE("draw line rejects an extreme span instead of iterating it") {
+    {
+        DeviceBus bus;
+        set_mode(bus, 800, 600);
+        argument(bus, 0, 0);
+        argument(bus, 1, 0);
+        argument(bus, 2, 0x7FFF'FFFFU); // |dx| = 2^31-1
+        argument(bus, 3, 0);
+        argument(bus, 4, 0x0000'00FFU);
+        command(bus, GraphicsDevice::Op::DrawLine);
+        CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+    }
+    {
+        DeviceBus bus;
+        set_mode(bus, 800, 600);
+        argument(bus, 0, 0x8000'0000U); // INT_MIN
+        argument(bus, 1, 0);
+        argument(bus, 2, 0x7FFF'FFFFU); // INT_MAX: x1 - x0 overflows int
+        argument(bus, 3, 0);
+        argument(bus, 4, 0x0000'00FFU);
+        command(bus, GraphicsDevice::Op::DrawLine);
+        CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+    }
+}
+
+TEST_CASE("draw line still draws and clips an ordinary segment") {
+    DeviceBus bus;
+    set_mode(bus, 800, 600);
+    argument(bus, 0, 0xFFFF'FFF6U); // -10
+    argument(bus, 1, 2);
+    argument(bus, 2, 20);
+    argument(bus, 3, 2);
+    argument(bus, 4, 0x0000'00FFU);
+    command(bus, GraphicsDevice::Op::DrawLine);
+    CHECK((status(bus) & GraphicsDevice::StatusError) == 0);
+    CHECK(pixel(bus.framebuffer(), 0, 2) == 0x0000'00FFU);
+    CHECK(pixel(bus.framebuffer(), 1, 2) == 0x0000'00FFU);
+    CHECK(pixel(bus.framebuffer(), 20, 2) == 0x0000'00FFU);
+}
+
+TEST_CASE("draw text rejects an origin that would wrap around the u32 range") {
+    DeviceBus bus;
+    set_mode(bus, 800, 600);
+    constexpr std::uint32_t kTextAddress = 0x0010'0000U;
+    bus.framebuffer().vram()[kTextAddress] = 'A';
+
+    // x + index * cell width and y + line used to wrap to 0, putting pixels at
+    // the top-left corner instead of leaving the off-screen text out of bounds.
+    argument(bus, 0, 0xFFFF'FFFFU); // x
+    argument(bus, 1, 0);            // y
+    argument(bus, 2, kTextAddress);
+    argument(bus, 3, 1);            // length
+    argument(bus, 4, 0x00FF'FFFFU); // foreground
+    argument(bus, 5, 0);
+    command(bus, GraphicsDevice::Op::DrawText);
+
+    argument(bus, 0, 0);            // x
+    argument(bus, 1, 0xFFFF'FFFFU); // y
+    command(bus, GraphicsDevice::Op::DrawText);
+
+    for (int y = 0; y < 20; ++y) {
+        for (int x = 0; x < 10; ++x) {
+            CHECK(pixel(bus.framebuffer(), x, y) == 0);
+        }
+    }
+}
+
+TEST_CASE("draw text rejects a length that would iterate the whole vram") {
+    DeviceBus bus;
+    set_mode(bus, 800, 600);
+    const std::uint32_t vram_size =
+        static_cast<std::uint32_t>(bus.framebuffer().vram().size());
+    argument(bus, 0, 0);            // x
+    argument(bus, 1, 0);            // y
+    argument(bus, 2, 0);            // text pointer: the old pointer check accepted it
+    argument(bus, 3, vram_size);    // 32 MiB length: 32 MiB * 200 pixel steps
+    argument(bus, 4, 0x00FF'FFFFU); // foreground
+    argument(bus, 5, 0);
+    command(bus, GraphicsDevice::Op::DrawText);
+    CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+}
+
+TEST_CASE("draw text accepts a length at the cap and rejects one past it") {
+    DeviceBus bus;
+    set_mode(bus, 800, 600);
+    constexpr std::uint32_t kTextAddress = 0x0010'0000U;
+    argument(bus, 0, 0);
+    argument(bus, 1, 0);
+    argument(bus, 2, kTextAddress);
+    argument(bus, 3, 4096); // the documented cap still draws
+    argument(bus, 4, 0x00FF'FFFFU);
+    argument(bus, 5, 0);
+    command(bus, GraphicsDevice::Op::DrawText);
+    CHECK((status(bus) & GraphicsDevice::StatusError) == 0);
+
+    (void)bus.write32(kGraphicsBase + GraphicsDevice::StatusRegister,
+                      GraphicsDevice::StatusError);
+    argument(bus, 3, 4097);
+    command(bus, GraphicsDevice::Op::DrawText);
+    CHECK((status(bus) & GraphicsDevice::StatusError) != 0);
+}

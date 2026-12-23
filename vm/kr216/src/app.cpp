@@ -186,11 +186,14 @@ private:
         const auto display = reader.text("--display");
         options_.presentation.display_given = display.set;
         if (display.set) {
-            if (display.value == "null" || display.value == "headless") {
+            // Surface 2 admits only auto, window and null (krcm/src/surface2/spec.cpp);
+            // "headless" is not a --display spelling, so there is no alias, and an
+            // unrecognized word keeps the documented Window default rather than falling back.
+            if (display.value == "null") {
                 options_.presentation.display = kr216::DisplayMode::Headless;
             } else if (display.value == "window") {
                 options_.presentation.display = kr216::DisplayMode::Window;
-            } else {
+            } else if (display.value == "auto") {
                 options_.presentation.display = kr216::DisplayMode::Auto;
             }
         }

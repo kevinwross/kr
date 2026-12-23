@@ -2,6 +2,7 @@
 
 #include <krcm/app/app.h>
 
+#include "display.h"
 #include "input_encoding.h"
 #include <krcm/surface2/model.h>
 #include <krcm/surface2/parse.h>
@@ -64,6 +65,40 @@ TEST_CASE(kr232_configure_consumes_every_declared_vm_option) {
     CHECK(result.ok);
     // Every declared option on the line was taken; nothing set was ignored.
     CHECK(reader.unconsumed().empty());
+}
+
+TEST_CASE(kr232_configure_accepts_each_display_enum) {
+    struct Choice {
+        const char* display;
+        const char* source;
+    };
+    const Choice choices[] = {{"window", "auto"}, {"auto", "framebuffer"}};
+    for (const Choice& choice : choices) {
+        const auto parsed = s2::parse(
+            s2::VmId::Kr232,
+            words({"vm", "image.kr232", "--display", choice.display, "--display-source",
+                   choice.source}));
+        CHECK(parsed.ok);
+        if (!parsed.ok) {
+            continue;
+        }
+        auto application = app::make_app();
+        CHECK(application != nullptr);
+        if (!application) {
+            continue;
+        }
+        app::Reader reader(parsed.parsed);
+        reader.set_vm(s2::VmId::Kr232);
+        const app::Result result = application->configure(reader);
+        CHECK(result.ok);
+        CHECK(reader.unconsumed().empty());
+    }
+}
+
+TEST_CASE(kr232_window_unavailable_message_names_only_a_valid_display_value) {
+    const std::string_view message = kr232::window_backend_unavailable_message();
+    CHECK(message.find("--display=null") != std::string_view::npos);
+    CHECK(message.find("headless") == std::string_view::npos);
 }
 
 TEST_CASE(kr232_vm_command_runs_a_kernel_image) {

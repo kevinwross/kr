@@ -22,6 +22,7 @@ enum class TrapCode : std::uint8_t {
     IllegalInstruction = 2,
     IllegalOperand = 3,
     AddressError = 4,
+    TimerInterrupt = 6,
 };
 
 // The trap that stopped the machine, kept from the moment it was raised: the
@@ -139,9 +140,9 @@ public:
 
     // Host-service hook for SYS call numbers the core does not implement. The
     // callback returns true when it handled the call; otherwise the call raises the
-    // illegal-operand trap as an unknown SYS always has. A service reads and writes
-    // guest memory through the checked accessors below, so a bad guest pointer is
-    // reported the same way the machine reports one.
+    // illegal-operand trap as an unknown SYS always has. A service validates a
+    // multi-byte guest buffer with guest_range_valid first so a bad range is answered
+    // with its negative status in R2 instead of a trap.
     using SyscallHandler = std::function<bool(Machine&, std::uint16_t call)>;
     void set_syscall_handler(SyscallHandler handler) {
         syscall_handler_ = std::move(handler);
@@ -152,6 +153,11 @@ public:
     [[nodiscard]] bool write_guest_byte(std::uint16_t address, std::uint8_t value) {
         return write8(address, value);
     }
+    // A guest data range is 0x0100-0xFEFF: the null page and the I/O/reserved windows are
+    // rejected rather than allowed to fault. A zero length touches nothing and is valid
+    // at any address.
+    [[nodiscard]] bool guest_range_valid(std::uint16_t address,
+                                         std::uint16_t length) const noexcept;
 
 private:
     // Checked byte access: MMIO dispatch, null-page and reserved-window traps. The
@@ -174,8 +180,6 @@ private:
     bool write32_impl(std::uint16_t address, std::uint32_t value);
     bool read64_impl(std::uint16_t address, std::uint64_t& out);
     bool write64_impl(std::uint16_t address, std::uint64_t value);
-    bool read_io8_impl(std::uint16_t address, std::uint8_t& out);
-    bool write_io8_impl(std::uint16_t address, std::uint8_t value);
     bool read_io16_impl(std::uint16_t address, std::uint16_t& out);
     bool write_io16_impl(std::uint16_t address, std::uint16_t value);
 
@@ -188,7 +192,10 @@ private:
     void execute_one();
     bool execute(const Instruction& instruction);
     bool execute_fp(const Instruction& instruction);
-    void raise_trap(TrapCode code, std::uint16_t saved_pc);
+    // Enters the vector with the hardware frame and clears I. A fault claims the
+    // machine's trap record; an interrupt is delivered without replacing a later
+    // fault's report.
+    void raise_trap(TrapCode code, std::uint16_t saved_pc, bool record = true);
     // Records the first trap and raises the address-error vector: the address,
     // width and direction describe the access the instruction asked for.
     bool access_fault(std::uint16_t address, std::uint8_t width, bool write,
@@ -217,10 +224,6 @@ private:
     // SYS 5, the display hypercall of kr216-display.md. Never raises a trap: an unknown
     // command or an invalid guest pointer is reported through the status in R2.
     void do_display_sys();
-    // A guest data range is 0x0100-0xFEFF: the null page and the I/O/reserved windows are
-    // rejected rather than allowed to fault. A zero length touches nothing and is valid.
-    [[nodiscard]] bool guest_range_valid(std::uint16_t address,
-                                         std::uint16_t length) const noexcept;
     void console_put(char byte);
 
     // FPU helpers over the binary64 bit patterns.
@@ -236,6 +239,13 @@ private:
     std::uint8_t current_length_ = 0;
     SleepHandler sleep_handler_;
     bool pc_set_ = false;  // set by a control-flow instruction, so execute_one must not advance
+    // Set by a store to the system reset word. execute_one applies reset() at the
+    // instruction boundary, so the reset state is not clobbered by retire accounting.
+    bool reset_requested_ = false;
+    // True while execute() runs an instruction. A checked write to the reset word made
+    // through the public guest-byte accessor outside that window has no instruction
+    // boundary to wait for and applies the reset immediately.
+    bool in_step_ = false;
     Trap trap_;
 
     // Console, timer and system registers.
@@ -249,6 +259,9 @@ private:
     std::uint16_t timer_counter_ = 0;
     std::uint16_t timer_compare_ = 0;
     std::uint16_t timer_control_ = 0;
+    // One latch for a compare match; repeated matches coalesce. Cleared on delivery
+    // and by reset; faults and the trace breakpoint leave it pending.
+    bool timer_pending_ = false;
     krcm::display::TextDisplay display_;
     std::function<void()> display_refill_;
     SyscallHandler syscall_handler_;

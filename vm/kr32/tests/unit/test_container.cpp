@@ -1,6 +1,7 @@
 #include "doctest.h"
 
 #include "kr32/container/container.h"
+#include "kr32/core/devices.h"
 #include "kr32/core/machine.h"
 
 #include <cstdint>
@@ -73,6 +74,32 @@ Image make_image() {
     image.relocations.push_back({0, 0, "_start", 4, RelocationType::Abs32});
     image.relocations.push_back({1, 0, "external", 0, RelocationType::PcRel32});
     image.relocations.push_back({2, 0, "_start", 2, RelocationType::Abs16});
+    return image;
+}
+
+void set_u32(std::vector<std::uint8_t>& bytes, std::size_t offset,
+             std::uint32_t value) {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+    bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xFFU);
+    bytes[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xFFU);
+    bytes[offset + 3] = static_cast<std::uint8_t>((value >> 24) & 0xFFU);
+}
+
+Image single_section(const char* name, SectionType type, std::uint32_t flags,
+                     std::uint32_t address, std::uint32_t size) {
+    Image image;
+    image.type = ImageType::Executable;
+    Section section;
+    section.name = name;
+    section.type = type;
+    section.flags = flags;
+    section.address = address;
+    section.size = size;
+    section.alignment = 1;
+    if (type != SectionType::Bss) {
+        section.data.assign(size, 0xAAU);
+    }
+    image.sections.push_back(std::move(section));
     return image;
 }
 
@@ -231,6 +258,31 @@ TEST_CASE("load_into captures .tls instead of writing it") {
     }
 }
 
+TEST_CASE("load_into rejects a TLS template larger than the TCB allowance") {
+    kr32::core::Machine machine;
+    Image fits;
+    fits.type = ImageType::Executable;
+    Section tls;
+    tls.name = ".tls";
+    tls.type = SectionType::Data;
+    tls.flags = Alloc | Write;
+    tls.address = kr32::core::kRamBase + 0x4000;
+    tls.data.assign(992, 0x11);
+    tls.size = 992;
+    fits.sections.push_back(tls);
+
+    LoadedImage loaded;
+    std::string error;
+    REQUIRE(load_into(machine, fits, loaded, error));
+    CHECK(loaded.tls_template.size() == 992);
+
+    Image oversized = fits;
+    oversized.sections[0].data.assign(993, 0x11);
+    oversized.sections[0].size = 993;
+    CHECK_FALSE(load_into(machine, oversized, loaded, error));
+    CHECK(error.find("TLS") != std::string::npos);
+}
+
 TEST_CASE("load_into rejects a .bss section that does not fit") {
     kr32::core::Machine machine(kr32::core::Machine::Options{0x1'0000});
     Image image;
@@ -247,4 +299,97 @@ TEST_CASE("load_into rejects a .bss section that does not fit") {
     std::string error;
     CHECK_FALSE(load_into(machine, image, loaded, error));
     CHECK(error.find(".bss") != std::string::npos);
+}
+
+TEST_CASE("container reader rejects table counts that overflow a 32-bit product") {
+    std::vector<std::uint8_t> bytes;
+    Error error;
+    REQUIRE(write(make_image(), bytes, error));
+
+    // 0x08000000 * 32 == 2^32 and 0x0CCCCCCD * 20 == 2^32 + 4: on a 32-bit
+    // std::size_t the old table-size sum wrapped and passed the file-size guard.
+    const std::uint32_t overflowing[] = {0x0800'0000U, 0x0CCC'CCCDU, 0x0CCC'CCCDU};
+    const std::size_t offsets[] = {12, 16, 20};
+    for (std::size_t index = 0; index < 3U; ++index) {
+        std::vector<std::uint8_t> malformed = bytes;
+        set_u32(malformed, offsets[index], overflowing[index]);
+        Image image;
+        Error failure;
+        CHECK_FALSE(read(malformed, image, failure));
+        CHECK(failure.message.find("tables") != std::string::npos);
+    }
+}
+
+TEST_CASE("load_into rejects alloc sections outside ordinary RAM") {
+    constexpr std::uint32_t kRamBytes = 0x1'0000U;
+    const std::uint32_t ram_end = kr32::core::kRamBase + kRamBytes;
+    const std::uint32_t tcb = ram_end - 1024U;
+    struct Case {
+        const char* name;
+        SectionType type;
+        std::uint32_t address;
+        std::uint32_t size;
+    };
+    const Case cases[] = {
+        {".text", SectionType::Text, kr32::core::kRomBase, 4},
+        {".data", SectionType::Data, kr32::core::kRomBase, 4},
+        {".bss", SectionType::Bss, kr32::core::kRomBase, 8},
+        {".text", SectionType::Text, kr32::core::kDeviceBase, 4},
+        {".data", SectionType::Data, kr32::core::kRamBase - 8U, 16},
+        {".text", SectionType::Text, ram_end - 8U, 16},
+        {".data", SectionType::Data, 0xFFFF'FFF0U, 0x20},
+        {".text", SectionType::Text, tcb, 8},
+    };
+    for (const Case& item : cases) {
+        kr32::core::Machine machine(
+            kr32::core::Machine::Options{kRamBytes, 0, false});
+        const Image image = single_section(item.name, item.type, Alloc,
+                                           item.address, item.size);
+        LoadedImage loaded;
+        std::string error;
+        CHECK_FALSE(load_into(machine, image, loaded, error));
+        CHECK(error.find(item.name) != std::string::npos);
+    }
+
+    // A section that ends inside the reserved stack region (here the TCB
+    // window) is refused without writing it.
+    kr32::core::Machine machine(kr32::core::Machine::Options{kRamBytes, 0, false});
+    const Image tcb_image = single_section(".data", SectionType::Data, Alloc, tcb, 8);
+    LoadedImage loaded;
+    std::string error;
+    CHECK_FALSE(load_into(machine, tcb_image, loaded, error));
+    CHECK(error.find("stack") != std::string::npos);
+    std::uint8_t value = 0xFF;
+    REQUIRE(machine.read8(tcb, value));
+    CHECK(value == 0);
+
+    // A non-alloc section is not loaded and may name any address.
+    const Image debug = single_section(".debug_info", SectionType::Debug, 0,
+                                       kr32::core::kDeviceBase, 4);
+    CHECK(load_into(machine, debug, loaded, error));
+
+    // With 128 KiB of RAM the 64 KiB stack reservation starts at 0x20000:
+    // sections below it load, one touching it is refused, and the ROM case
+    // above did not alter the vector area.
+    kr32::core::Machine larger(kr32::core::Machine::Options{0x2'0000U, 0, false});
+    const Image low = single_section(".text", SectionType::Text, Alloc,
+                                     kr32::core::kRamBase, 8);
+    CHECK(load_into(larger, low, loaded, error));
+    const Image edge = single_section(".data", SectionType::Data, Alloc,
+                                      0x2'0000U - 8U, 8);
+    CHECK(load_into(larger, edge, loaded, error));
+    const Image reserved = single_section(".data", SectionType::Data, Alloc,
+                                          0x2'0000U, 8);
+    CHECK_FALSE(load_into(larger, reserved, loaded, error));
+    CHECK(error.find("stack") != std::string::npos);
+
+    kr32::core::Machine rom_image(kr32::core::Machine::Options{kRamBytes, 0, false});
+    std::uint8_t before = 0xFF;
+    REQUIRE(rom_image.read8(kr32::core::kRomBase, before));
+    const Image rom = single_section(".text", SectionType::Text, Alloc,
+                                     kr32::core::kRomBase, 4);
+    CHECK_FALSE(load_into(rom_image, rom, loaded, error));
+    std::uint8_t after = 0xFF;
+    REQUIRE(rom_image.read8(kr32::core::kRomBase, after));
+    CHECK(after == before);
 }

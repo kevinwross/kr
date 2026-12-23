@@ -13,8 +13,8 @@ namespace krcm::presenter::detail {
 inline constexpr std::uint32_t kGlyphWidth = 8;
 inline constexpr std::uint32_t kGlyphHeight = 16;
 
-// Printable ASCII only; a code outside the range draws as nothing (the renderer
-// substitutes '?' the way a terminal does).
+// Printable ASCII only. A code outside the range draws as nothing: the cell keeps
+// its background, and the renderer does not substitute '?' the way a terminal does.
 inline constexpr std::uint16_t kFirstGlyph = 32;
 inline constexpr std::uint16_t kLastGlyph = 126;
 inline constexpr std::size_t kGlyphCount =

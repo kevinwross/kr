@@ -274,7 +274,6 @@ New command:
 
 ```text
 kr32 display [image.kr32]           # guest program, no debugger
-kr32 display --os                  # boot KR32OS
 ```
 
 - One window, sized to the committed mode once one exists and otherwise

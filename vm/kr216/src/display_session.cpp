@@ -40,7 +40,6 @@ public:
                                static_cast<int>(cells.height);
         config.window.resizable = true;
         config.window.fit = true;
-        config.fit = true;
         config.show_cursor = true;
         presenter_ = std::make_unique<krcm::presenter::Presenter>(config);
         if (presenter_->valid()) {

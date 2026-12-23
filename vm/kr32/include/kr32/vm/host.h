@@ -91,6 +91,23 @@ inline constexpr std::uint32_t Regular = 0x8000;
 inline constexpr std::uint32_t Directory = 0x4000;
 } // namespace stat_abi
 
+// Guest-visible host results (R0), written as 32-bit two's-complement negative
+// errno-style values. The existing codes keep their values; the path classes
+// are distinct so a guest can tell a missing path from a permission failure
+// and from a sandbox refusal. `-2` and `-13` are POSIX ENOENT/EACCES. `-100`
+// is a kr32 host-ABI sandbox code with no POSIX errno name: it stays clear of
+// `-1`, which this ABI already uses for generic I/O failure.
+namespace host_error {
+inline constexpr std::uint32_t Io = 0xFFFF'FFFFU;       // -1 generic I/O / failed call
+inline constexpr std::uint32_t NoEntry = 0xFFFF'FFFEU;  // -2 ENOENT: path does not exist
+inline constexpr std::uint32_t Invalid = 0xFFFF'FFFCU;  // -4 bad descriptor / argument / buffer
+inline constexpr std::uint32_t NoSpace = 0xFFFF'FFFBU;  // -5 file quota exceeded
+inline constexpr std::uint32_t Access = 0xFFFF'FFF3U;   // -13 EACCES: permission denied / read-only
+inline constexpr std::uint32_t Fault = 0xFFFF'FFF2U;    // -14 EFAULT: guest memory fault
+inline constexpr std::uint32_t Value = 0xFFFF'FFEAU;    // -22 EINVAL: bad argument
+inline constexpr std::uint32_t Sandbox = 0xFFFF'FF9CU;  // -100 sandbox refusal (absolute / .. / escape)
+} // namespace host_error
+
 using FileDialogCallback =
     std::function<FileDialogResult(const FileDialogOptions&)>;
 
@@ -99,6 +116,14 @@ using FileDialogCallback =
 // remaining time. The kr32 host, the debugger Session and the adapter share
 // this so SYS 64 blocks identically under every runner.
 void sleep_milliseconds(std::uint32_t milliseconds);
+
+// Copies guest argument `index` (R0) into the buffer at `address` (R1) of
+// `size` (R2) bytes, NUL-terminated and truncated to size-1 bytes, and writes
+// the byte count to R0. A bad index/size, a range that overflows or escapes
+// the guest address space, or a failed guest store reports host_error::Invalid
+// in R0. Shared by Host and the debugger Session so the two dispatchers agree.
+[[nodiscard]] bool dispatch_argument(core::Machine& machine,
+                                     const std::vector<std::string>& arguments);
 
 struct HostOptions {
     std::string fs_root = ".";
@@ -162,8 +187,10 @@ private:
         bool writable = false;
     };
 
-    [[nodiscard]] std::string resolve(const std::string& path, bool write, bool& ok);
-    [[nodiscard]] int open(const std::string& path, std::uint32_t flags, bool& ok);
+    [[nodiscard]] std::string resolve(const std::string& path, bool write, bool& ok,
+                                      std::uint32_t& error);
+    [[nodiscard]] int open(const std::string& path, std::uint32_t flags, bool& ok,
+                           std::uint32_t& error);
     [[nodiscard]] bool read(std::uint32_t fd,
                             core::Machine& machine,
                             std::uint32_t address,

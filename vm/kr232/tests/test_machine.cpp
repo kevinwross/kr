@@ -99,6 +99,13 @@ TEST_CASE(reset_places_the_stack_and_the_kernel_bit) {
     CHECK(machine.reg(2) == 0);
 }
 
+TEST_CASE(a_machine_without_a_reset_vector_starts_at_the_vector_table) {
+    // Short RAM cannot hold the reset word at 0x100, so reset keeps the default
+    // entry at the vector table; the read32 failure must not move it.
+    Machine machine(0x100);
+    CHECK(machine.pc() == Machine::kResetWord + 4);
+}
+
 TEST_CASE(r0_and_r1_read_as_their_constants) {
     Machine machine(0x10000);
     CHECK(machine.reg(0) == 0);
@@ -439,6 +446,134 @@ TEST_CASE(the_gaps_are_address_errors_in_kernel_mode_and_protection_above_fc_in_
     const auto result = machine.step();
     CHECK(result.stop == Stop::Trapped);
     CHECK(result.vector == 8);
+}
+
+TEST_CASE(a_kernel_narrow_or_unaligned_device_write_traps_4_without_console_output) {
+    const std::uint32_t console_out =
+        kr232::Devices::kBase + 2u * kr232::Devices::kPageSize + 0x00u;
+
+    // A legal word store is the control: it reaches OUT and emits one byte.
+    {
+        Program program{0x8F, 0x23};  // st [r3], r2
+        program.machine.set_reg(2, 0x43u);
+        program.machine.set_reg(3, console_out);
+        program.run(1);
+        CHECK(program.machine.devices().console_output().size() == 1u);
+        CHECK(program.machine.devices().console_output().front() == 0x43u);
+    }
+
+    // Byte store: stb [r3], r2
+    {
+        Program program{0x92, 0x23};
+        program.machine.set_reg(2, 0x41u);
+        program.machine.set_reg(3, console_out);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        CHECK(program.machine.devices().console_output().empty());
+    }
+
+    // Halfword store: sth [r3], r2
+    {
+        Program program{0xDE, 0x23, 0x00};
+        program.machine.set_reg(2, 0x42u);
+        program.machine.set_reg(3, console_out);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        CHECK(program.machine.devices().console_output().empty());
+    }
+
+    // Unaligned word store at the page base + 2.
+    {
+        Program program{0x8F, 0x23};  // st [r3], r2
+        program.machine.set_reg(2, 0x44u);
+        program.machine.set_reg(3, console_out + 2u);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        CHECK(program.machine.devices().console_output().empty());
+    }
+}
+
+TEST_CASE(a_kernel_narrow_or_unaligned_device_read_traps_4_and_keeps_console_input) {
+    const std::uint32_t console_in =
+        kr232::Devices::kBase + 2u * kr232::Devices::kPageSize + 0x04u;
+    const auto check_input_preserved = [](kr232::Machine& machine,
+                                          std::uint32_t address) {
+        std::uint32_t value = 0;
+        CHECK(machine.devices().read(address, 4, value) == kr232::DeviceResult::Ok);
+        CHECK(value == 0x5Au);
+    };
+
+    // Byte read: ldbu r2, [r3]
+    {
+        Program program{0x90, 0x23};
+        program.machine.devices().console_push_input(0x5Au);
+        program.machine.set_reg(3, console_in);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        check_input_preserved(program.machine, console_in);
+    }
+
+    // Halfword read: ldhu r2, [r3]
+    {
+        Program program{0xDD, 0x23, 0x00};
+        program.machine.devices().console_push_input(0x5Au);
+        program.machine.set_reg(3, console_in);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        check_input_preserved(program.machine, console_in);
+    }
+
+    // Unaligned word read at the IN register + 2.
+    {
+        Program program{0x8E, 0x23};  // ld r2, [r3]
+        program.machine.devices().console_push_input(0x5Au);
+        program.machine.set_reg(3, console_in + 2u);
+        const auto result = program.machine.step();
+        CHECK(result.stop == Stop::Trapped);
+        CHECK(result.vector == 4);
+        check_input_preserved(program.machine, console_in);
+    }
+}
+
+TEST_CASE(a_user_mode_byte_device_read_gets_protection_8_before_shape) {
+    const std::uint32_t console_in =
+        kr232::Devices::kBase + 2u * kr232::Devices::kPageSize + 0x04u;
+    kr232::Machine machine(0x08000200);
+    enter_user_mode(machine, 0x08000100);
+    (void)machine.memory().write8(0x08000100, 0x90);  // ldbu r2, [r3]
+    (void)machine.memory().write8(0x08000101, 0x23);
+    machine.devices().console_push_input(0x5Au);
+    machine.set_reg(3, console_in);
+    machine.set_pc(0x08000100);
+    const auto result = machine.step();
+    CHECK(result.stop == Stop::Trapped);
+    CHECK(result.vector == 8);
+    CHECK(machine.kernel_mode());
+    std::uint32_t value = 0;
+    CHECK(machine.devices().read(console_in, 4, value) == kr232::DeviceResult::Ok);
+    CHECK(value == 0x5Au);
+}
+
+TEST_CASE(a_user_mode_byte_device_write_gets_protection_8_before_shape) {
+    const std::uint32_t console_out =
+        kr232::Devices::kBase + 2u * kr232::Devices::kPageSize + 0x00u;
+    kr232::Machine machine(0x08000200);
+    enter_user_mode(machine, 0x08000100);
+    (void)machine.memory().write8(0x08000100, 0x92);  // stb [r3], r2
+    (void)machine.memory().write8(0x08000101, 0x23);
+    machine.set_reg(2, 0x41u);
+    machine.set_reg(3, console_out);
+    machine.set_pc(0x08000100);
+    const auto result = machine.step();
+    CHECK(result.stop == Stop::Trapped);
+    CHECK(result.vector == 8);
+    CHECK(machine.kernel_mode());
+    CHECK(machine.devices().console_output().empty());
 }
 
 TEST_CASE(sys_exit_halts_with_the_status_in_r2) {

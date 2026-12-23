@@ -149,6 +149,15 @@ TEST_CASE("keys and clicks queue and drain") {
     CHECK_FALSE(display.take_click(click));
 }
 
+TEST_CASE("keys above the ABI key range are not queued") {
+    TextDisplay display;
+    display.push_key(krcm::display::kMaximumKeyCode);
+    display.push_key(static_cast<std::uint16_t>(krcm::display::kMaximumKeyCode + 1));
+    display.push_key(0xFFFF);
+    CHECK(display.get_key() == krcm::display::kMaximumKeyCode);
+    CHECK(display.get_key() == kStatusNotReady);
+}
+
 TEST_CASE("the line editor echoes, inserts and completes") {
     TextDisplay display;
     CHECK(display.get_key() == kStatusNotReady);

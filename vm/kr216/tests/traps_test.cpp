@@ -267,6 +267,190 @@ void test_trap_record() {
     }
 }
 
+void test_mmio_word_only() {
+    const auto expect_address_error = [](Program& program, std::uint16_t address,
+                                         std::uint8_t width, bool write,
+                                         const char* what) {
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.code == kr216::TrapCode::AddressError &&
+                  trap.address == address && trap.width == width && trap.write == write &&
+                  !trap.fetch,
+              what);
+    };
+    const auto read_next_console_word = [](Program& program, std::uint16_t expected,
+                                           const char* what) {
+        program.machine.write_memory(0x0480, 0x8E);  // ld r2, [r3]
+        program.machine.write_memory(0x0481, 0x23);
+        program.set(3, 0xFF02);
+        program.set(14, 0x0480);
+        program.run(1);
+        check(program.reg(2) == expected, what);
+    };
+
+    // A 16-bit store to OUT calls the register handler once and emits exactly the low
+    // byte; a 16-bit load of IN consumes exactly one byte.
+    {
+        Program program({0x53, 0x00, 0xFF, 0x52, 0x41, 0x01, 0x8F, 0x23});  // st [r3], r2
+        program.run(3);
+        check(program.machine.console_output() == "A",
+              "a 16-bit OUT store emits exactly the low byte once");
+        check(program.reg(14) == 0x0208 && !program.machine.trap().valid,
+              "the valid 16-bit OUT store retires cleanly");
+    }
+    {
+        Program program({0x53, 0x02, 0xFF, 0x8E, 0x23, 0x8E, 0x23});  // two ld r2, [r3]
+        program.machine.set_console_input("ab");
+        program.run(2);
+        check(program.reg(2) == 'a', "a 16-bit IN read returns the next byte zero-extended");
+        program.run(1);
+        check(program.reg(2) == 'b', "a 16-bit IN read consumes exactly one byte");
+    }
+    {
+        Program program({0x53, 0x02, 0xFF, 0x52, 0x41, 0x00, 0x8F, 0x23, 0x8E, 0x23});
+        program.machine.set_console_input("z");
+        program.run(4);
+        check(program.reg(2) == 'z' && !program.machine.trap().valid,
+              "a 16-bit store to IN is ignored and consumes no input");
+    }
+
+    // Byte accesses never reach a register handler, even at a listed register.
+    {
+        Program program({0x53, 0x02, 0xFF, 0x90, 0x23});  // ldbu r2, [r3]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.set_console_input("z");
+        program.run(2);
+        expect_address_error(program, 0xFF02, 1, false,
+                             "a byte read of IN records width 1 and read direction");
+        check(program.reg(14) == 0x0300, "a byte read of IN enters vector 4");
+        read_next_console_word(program, 'z', "a rejected byte read of IN consumes no input");
+    }
+    {
+        Program program({0x53, 0x00, 0xFF, 0x52, 0x41, 0x00, 0x92, 0x23});  // stb [r3], r2
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.run(3);
+        expect_address_error(program, 0xFF00, 1, true,
+                             "a byte write of OUT records width 1 and write direction");
+        check(program.reg(14) == 0x0300 && program.machine.console_output().empty(),
+              "a byte write of OUT traps without emitting a byte");
+    }
+
+    // Odd and boundary-straddling 16-bit accesses trap before touching either side.
+    {
+        Program program({0x53, 0x03, 0xFF, 0x8E, 0x23});  // ld r2, [r3]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.set_console_input("z");
+        program.run(2);
+        expect_address_error(program, 0xFF03, 2, false,
+                             "an odd word read records width 2, address and read direction");
+        check(program.reg(14) == 0x0300, "an odd word read enters vector 4");
+        read_next_console_word(program, 'z', "an odd word read consumes no input");
+    }
+    {
+        Program program({0x53, 0x21, 0xFF, 0x52, 0x01, 0x00, 0x8F, 0x23});
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.run(3);
+        expect_address_error(program, 0xFF21, 2, true,
+                             "an odd word write records width 2, address and write direction");
+        check(program.reg(14) == 0x0300 &&
+                  program.machine.reason() == kr216::StopReason::Running,
+              "an odd word write to 0xFF21 traps without halting");
+    }
+    {
+        Program program({0x53, 0xFF, 0xFE, 0x52, 0x41, 0x00, 0x8F, 0x23});  // st [0xFEFF], r2
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.write_memory(0xFEFF, 0xEE);
+        program.run(3);
+        expect_address_error(program, 0xFEFF, 2, true,
+                             "a word write straddling 0xFEFF-0xFF00 records the base address");
+        check(program.machine.read_memory(0xFEFF) == 0xEE &&
+                  program.machine.console_output().empty(),
+              "a boundary-straddling word store traps before touching either window");
+    }
+
+    // 32/64-bit FP accesses may not compose register commands: both widths trap with
+    // the requested width, base address and direction, and leave OUT/IN untouched.
+    {
+        Program program({0x52, 0x00, 0xFF, 0xF4, 0x30, 0x20});  // fsts f0, [r2]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.state().f[0] = 0x4142434445464748ULL;
+        program.run(2);
+        expect_address_error(program, 0xFF00, 4, true,
+                             "a 32-bit FSTS to OUT records width 4 and write direction");
+        check(program.machine.console_output().empty() && program.reg(14) == 0x0300,
+              "a 32-bit FSTS to OUT traps without emitting a byte");
+    }
+    {
+        Program program({0x52, 0x00, 0xFF, 0xF4, 0x10, 0x20});  // fst f0, [r2]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.state().f[0] = 0x4142434445464748ULL;
+        program.run(2);
+        expect_address_error(program, 0xFF00, 8, true,
+                             "a 64-bit FST to OUT records width 8 and write direction");
+        check(program.machine.console_output().empty() && program.reg(14) == 0x0300,
+              "a 64-bit FST to OUT traps without emitting a byte");
+    }
+    {
+        Program program({0x52, 0x02, 0xFF, 0xF4, 0x20, 0x20});  // flds f0, [r2]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.set_console_input("z");
+        program.run(2);
+        expect_address_error(program, 0xFF02, 4, false,
+                             "a 32-bit FLDS from IN records width 4 and read direction");
+        read_next_console_word(program, 'z', "a rejected 32-bit FLDS consumes no input");
+    }
+    {
+        Program program({0x52, 0x02, 0xFF, 0xF4, 0x00, 0x20});  // fld f0, [r2]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.set_console_input("z");
+        program.run(2);
+        expect_address_error(program, 0xFF02, 8, false,
+                             "a 64-bit FLD from IN records width 8 and read direction");
+        read_next_console_word(program, 'z', "a rejected 64-bit FLD consumes no input");
+    }
+    {
+        Program program({0x52, 0xFE, 0xFE, 0xF4, 0x30, 0x20});  // fsts f0, [0xFEFE]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.machine.write_memory(0xFEFE, 0xEE);
+        program.machine.write_memory(0xFEFF, 0xEE);
+        program.run(2);
+        expect_address_error(program, 0xFEFE, 4, true,
+                             "a 32-bit FSTS straddling 0xFEFF-0xFF00 records the base address");
+        check(program.machine.read_memory(0xFEFE) == 0xEE &&
+                  program.machine.read_memory(0xFEFF) == 0xEE &&
+                  program.machine.console_output().empty(),
+              "a boundary-straddling 32-bit store traps before touching memory");
+    }
+    {
+        Program program({0x52, 0xFC, 0xFE, 0xF4, 0x10, 0x20});  // fst f0, [0xFEFC]
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        for (std::uint16_t address = 0xFEFC; address < 0xFF00; ++address) {
+            program.machine.write_memory(address, 0xEE);
+        }
+        program.run(2);
+        expect_address_error(program, 0xFEFC, 8, true,
+                             "a 64-bit FST straddling 0xFEFF-0xFF00 records the base address");
+        bool untouched = program.machine.console_output().empty();
+        for (std::uint16_t address = 0xFEFC; address < 0xFF00; ++address) {
+            untouched = untouched && program.machine.read_memory(address) == 0xEE;
+        }
+        check(untouched, "a boundary-straddling 64-bit store traps before touching memory");
+    }
+
+    // An instruction fetch from the I/O window is a width-1 fetch fault.
+    {
+        Program program({0x71});
+        program.vector(kr216::TrapCode::AddressError, 0x0300);
+        program.set(14, 0xFF00);
+        program.run(1);
+        const kr216::Trap& trap = program.machine.trap();
+        check(trap.valid && trap.code == kr216::TrapCode::AddressError &&
+                  trap.fetch && trap.address == 0xFF00 && trap.width == 1 &&
+                  !trap.write && trap.pc == 0xFF00,
+              "an instruction fetch from the I/O window records a width-1 fetch fault");
+        check(program.reg(14) == 0x0300, "a fetch from the I/O window enters vector 4");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +461,7 @@ int main() {
     test_nested_traps();
     test_no_room_for_frame();
     test_trap_record();
+    test_mmio_word_only();
 
     if (failures != 0) {
         std::fprintf(stderr, "traps_test: %d failure(s)\n", failures);

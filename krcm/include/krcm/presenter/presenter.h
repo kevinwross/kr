@@ -27,9 +27,8 @@ struct PresenterConfig {
     // Auto selects the compiled platform backend; Null runs headless and is
     // always available (that is what tests and the screenshot golden use).
     Backend backend = Backend::Auto;
+    // The window to open; WindowConfig::fit is the only fit setting.
     WindowConfig window;
-    // Letterbox the content to its own aspect instead of stretching it.
-    bool fit = true;
     // Draw the TextDisplay cursor as an inverse block. A consumer that renders
     // its own cursor, or wants a screenshot without one, turns this off.
     bool show_cursor = true;
@@ -50,6 +49,11 @@ struct PresenterStats {
     std::uint64_t cells_repainted = 0;
     // Full text repaints, one drawing pass over the whole grid.
     std::uint64_t full_repaints = 0;
+    // Text frames refused because the composed native image or the scaled image
+    // exceeds the Surface/FrameView limits. A refused frame is not committed and
+    // is retried on the next pump, so a host can observe the refusal (each
+    // retried attempt counts) instead of seeing a silently sticky window.
+    std::uint64_t dropped_text_frames = 0;
 };
 
 struct RunOptions {
@@ -103,12 +107,16 @@ public:
     // host-side half of a guest-locked text grid.
     void set_resize_unit(int width, int height);
     void set_resizable(bool resizable);
+    // The manual-resize step last handed to the window backend.
+    [[nodiscard]] int resize_unit_width() const noexcept;
+    [[nodiscard]] int resize_unit_height() const noexcept;
 
     // Maps client-area pixels to a text cell of the last presented text image,
-    // through the same aspect fit the backend draws with. False when nothing text
-    // has been presented, the content is a frame, or the point is in the
-    // letterbox/outside the grid. The caller passes the grid it is displaying
-    // (usually the TextDisplay's current geometry).
+    // through the same destination the backend draws with: letterboxed when
+    // WindowConfig::fit is true, full-client stretched when it is false. False when
+    // nothing text has been presented, the content is a frame, or the point is
+    // outside the image. The caller passes the grid it is displaying (usually the
+    // TextDisplay's current geometry).
     [[nodiscard]] bool text_cell_at(int client_x, int client_y, std::uint16_t columns,
                                     std::uint16_t rows, std::uint16_t& row,
                                     std::uint16_t& column) const noexcept;

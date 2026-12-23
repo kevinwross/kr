@@ -176,8 +176,11 @@ private:
                 options_.presentation.display.backend = kr232::DisplayBackend::Headless;
             } else if (display.value == "auto") {
                 options_.presentation.display.backend = kr232::DisplayBackend::Auto;
-            } else {
+            } else if (display.value == "window") {
                 options_.presentation.display.backend = kr232::DisplayBackend::Window;
+            } else {
+                return {false, "invalid value for '--display': '" +
+                                   std::string(display.value) + "'"};
             }
         }
         const auto source = reader.text("--display-source");
@@ -186,8 +189,11 @@ private:
                 options_.presentation.display.source = kr232::DisplaySource::Framebuffer;
             } else if (source.value == "text") {
                 options_.presentation.display.source = kr232::DisplaySource::Text;
-            } else {
+            } else if (source.value == "auto") {
                 options_.presentation.display.source = kr232::DisplaySource::Auto;
+            } else {
+                return {false, "invalid value for '--display-source': '" +
+                                   std::string(source.value) + "'"};
             }
         }
         const auto font_scale = reader.number("--display-font-scale");

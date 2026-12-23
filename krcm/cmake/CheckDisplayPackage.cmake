@@ -1,7 +1,7 @@
 # Installs the build tree into a private prefix and builds a separate CMake project against
-# the installed package. This is the consumer evidence for krc-display: find_package must
-# resolve, the imported target must carry the headers and the archive, and the linked program
-# must run.
+# the installed package. This is the consumer evidence for the krcm package's krcm::display
+# target: find_package(krcm) must resolve, the imported target must carry the headers and the
+# archive, and the linked program must run.
 #
 # Required: BUILD_DIR, WORK; optional CONFIG (the multi-config configuration to install/build).
 
@@ -136,4 +136,4 @@ if(NOT result EQUAL 0)
     message(FATAL_ERROR "the consumer failed with ${result}")
 endif()
 
-message(STATUS "the installed krc-display package configured, built and ran a consumer")
+message(STATUS "the installed krcm package (krcm::display) configured, built and ran a consumer")

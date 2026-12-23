@@ -23,22 +23,12 @@ namespace {
 constexpr int kMinimumWidth = 160;
 constexpr int kMinimumHeight = 120;
 
-// The first Unicode code point of an SDL_TEXTINPUT payload, 0 when empty.
-[[nodiscard]] std::uint32_t first_codepoint(const char* text) {
-    if (text == nullptr || text[0] == '\0') return 0;
-    const auto lead = static_cast<unsigned char>(text[0]);
-    if (lead < 0x80U) return lead;
-    if ((lead & 0xE0U) == 0xC0U && text[1] != '\0') {
-        return ((lead & 0x1FU) << 6) |
-               (static_cast<unsigned char>(text[1]) & 0x3FU);
-    }
-    if ((lead & 0xF0U) == 0xE0U && text[1] != '\0' && text[2] != '\0') {
-        return ((lead & 0x0FU) << 12) |
-               ((static_cast<unsigned char>(text[1]) & 0x3FU) << 6) |
-               (static_cast<unsigned char>(text[2]) & 0x3FU);
-    }
-    return lead;
-}
+// SDL_Init() refcounts each subsystem, while SDL_Quit() tears down every subsystem
+// in the process. The presenter is a library: a host may initialize SDL before or
+// after a presenter window opens, and it may own more than one window. So every
+// open's SDL_Init(SDL_INIT_VIDEO) is paired with exactly one
+// SDL_QuitSubSystem(SDL_INIT_VIDEO) in close(), and this backend never calls the
+// process-global SDL_Quit(). The host keeps ownership of the global lifecycle.
 
 [[nodiscard]] Modifiers current_modifiers(Uint16 modifiers) {
     Modifiers result;
@@ -97,6 +87,7 @@ private:
     int resize_unit_height_ = 0;
     bool fit_ = true;
     bool quit_pending_ = false;
+    bool sdl_initialized_ = false;
     // Set while snap_to_resize_unit() applies its own SDL_SetWindowSize, so the
     // resulting SIZE_CHANGED event is absorbed instead of delivered to the host.
     bool snapping_ = false;
@@ -106,6 +97,7 @@ private:
 bool Sdl2Window::open(const WindowConfig& config) {
     if (config.width <= 0 || config.height <= 0) return false;
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return false;
+    sdl_initialized_ = true;
     const std::string title(config.title);
     Uint32 flags = SDL_WINDOW_SHOWN;
     if (config.resizable) {
@@ -116,7 +108,7 @@ bool Sdl2Window::open(const WindowConfig& config) {
                                SDL_WINDOWPOS_CENTERED, config.width, config.height,
                                flags);
     if (window_ == nullptr) {
-        SDL_Quit();
+        close();
         return false;
     }
     SDL_SetWindowMinimumSize(window_, kMinimumWidth, kMinimumHeight);
@@ -147,7 +139,10 @@ void Sdl2Window::close() noexcept {
         SDL_StopTextInput();
         SDL_DestroyWindow(window_);
         window_ = nullptr;
-        SDL_Quit();
+    }
+    if (sdl_initialized_) {
+        sdl_initialized_ = false;
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
     events_.clear();
 }
@@ -258,7 +253,10 @@ void Sdl2Window::map(const SDL_Event& source, Event& event) {
     }
     case SDL_TEXTINPUT:
         event.type = EventType::TextInput;
-        event.codepoint = first_codepoint(source.text.text);
+        // Decode the first UTF-8 sequence to the neutral printable-BMP code point;
+        // a malformed or non-BMP (4-byte) sequence is dropped explicitly rather
+        // than surfaced as its lead byte. Win32 applies the same range to WM_CHAR.
+        event.codepoint = text_codepoint_from_utf8(source.text.text);
         if (event.codepoint == 0) {
             event.type = EventType::None;
         }
@@ -374,14 +372,10 @@ void Sdl2Window::render_last() {
     int output_width = 0;
     int output_height = 0;
     SDL_GetRendererOutputSize(renderer_, &output_width, &output_height);
-    SDL_Rect destination{0, 0, static_cast<int>(image_width_),
-                         static_cast<int>(image_height_)};
-    if (fit_) {
-        const Rect fitted = fit_rect(static_cast<int>(image_width_),
-                                     static_cast<int>(image_height_), output_width,
-                                     output_height);
-        destination = SDL_Rect{fitted.x, fitted.y, fitted.width, fitted.height};
-    }
+    const Rect target =
+        present_rect(static_cast<int>(image_width_), static_cast<int>(image_height_),
+                     output_width, output_height, fit_);
+    const SDL_Rect destination{target.x, target.y, target.width, target.height};
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     SDL_RenderCopy(renderer_, texture_, nullptr, &destination);

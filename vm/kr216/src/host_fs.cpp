@@ -13,6 +13,7 @@ namespace {
 constexpr std::uint16_t kErrorIo = 0xFFFF;      // -1
 constexpr std::uint16_t kErrorInvalid = 0xFFFC; // -4
 constexpr std::uint16_t kErrorNoSpace = 0xFFFB; // -5
+constexpr std::uint16_t kErrorFault = 0xFFF2;   // -14 EFAULT: guest buffer outside 0x0100-0xFEFF
 
 bool starts_with_path(const std::string& candidate, const std::string& root) {
     if (candidate == root) {
@@ -146,11 +147,16 @@ int HostFs::open(const std::string& path, std::uint16_t flags, bool& ok) {
 bool HostFs::read_guest_string(Machine& machine, std::uint16_t address,
                                std::string& value) {
     value.clear();
+    if (!machine.guest_range_valid(address, 1)) {
+        return false;
+    }
     for (std::uint32_t offset = 0; offset < 0x1000; ++offset) {
-        std::uint8_t byte = 0;
-        if (!machine.read_guest_byte(static_cast<std::uint16_t>(address + offset), byte)) {
+        const auto current = static_cast<std::uint32_t>(address) + offset;
+        if (current >= 0xFF00) {
             return false;
         }
+        const std::uint8_t byte =
+            machine.read_memory(static_cast<std::uint16_t>(current));
         if (byte == 0) {
             return true;
         }
@@ -166,16 +172,21 @@ bool HostFs::read(std::uint16_t descriptor, Machine& machine, std::uint16_t addr
         result = kErrorInvalid;
         return true;
     }
+    if (!machine.guest_range_valid(address, count)) {
+        result = kErrorFault;
+        return true;
+    }
+    if (count == 0) {
+        result = 0;
+        return true;
+    }
     std::vector<char> buffer(count);
     found->second->stream.read(buffer.data(), static_cast<std::streamsize>(count));
     const std::streamsize bytes = found->second->stream.gcount();
     for (std::streamsize index = 0; index < bytes; ++index) {
-        if (!machine.write_guest_byte(
-                static_cast<std::uint16_t>(address + index),
-                static_cast<std::uint8_t>(buffer[static_cast<std::size_t>(index)]))) {
-            result = kErrorIo;
-            return true;
-        }
+        machine.write_memory(
+            static_cast<std::uint16_t>(address + index),
+            static_cast<std::uint8_t>(buffer[static_cast<std::size_t>(index)]));
     }
     result = static_cast<std::uint16_t>(bytes);
     return true;
@@ -188,18 +199,22 @@ bool HostFs::write(std::uint16_t descriptor, Machine& machine, std::uint16_t add
         result = kErrorInvalid;
         return true;
     }
+    if (!machine.guest_range_valid(address, count)) {
+        result = kErrorFault;
+        return true;
+    }
+    if (count == 0) {
+        result = 0;
+        return true;
+    }
     if (options_.quota != 0 && bytes_written_ + count > options_.quota) {
         result = kErrorNoSpace;
         return true;
     }
     std::vector<char> buffer(count);
     for (std::uint16_t index = 0; index < count; ++index) {
-        std::uint8_t byte = 0;
-        if (!machine.read_guest_byte(static_cast<std::uint16_t>(address + index), byte)) {
-            result = kErrorIo;
-            return true;
-        }
-        buffer[index] = static_cast<char>(byte);
+        buffer[index] =
+            static_cast<char>(machine.read_memory(static_cast<std::uint16_t>(address + index)));
     }
     found->second->stream.write(buffer.data(), static_cast<std::streamsize>(count));
     if (!found->second->stream) {

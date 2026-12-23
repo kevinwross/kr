@@ -327,8 +327,9 @@ TEST_CASE("a pending interrupt is delivered before the next instruction") {
     put(machine, kHandler, make(0x42));
     REQUIRE(machine.write_control_register(3, kVectorTable));
     REQUIRE(machine.write_physical32(kVectorTable + 16U * 4U, kHandler));
-    REQUIRE(machine.write_control_register(1, 0));
-    REQUIRE(machine.write_control_register(2, 1));
+    // Line 1 is pending but masked: delivering line 0 must clear only its own bit.
+    REQUIRE(machine.write_control_register(1, 2));
+    REQUIRE(machine.write_control_register(2, 3));
     REQUIRE(machine.write_control_register(0, 1));
     machine.set_pc(kBase);
 
@@ -336,11 +337,33 @@ TEST_CASE("a pending interrupt is delivered before the next instruction") {
     CHECK(interrupt.kind == kr32::core::StepResult::Kind::FaultDelivered);
     CHECK(machine.pc() == kHandler);
     CHECK(machine.reg(1) == 0);
+    std::uint32_t pending = 0;
+    REQUIRE(machine.read_control_register(2, pending));
+    CHECK(pending == 2U);
 
     CHECK(machine.step().kind == kr32::core::StepResult::Kind::Retired);
     CHECK(machine.pc() == kBase);
     CHECK(machine.step().kind == kr32::core::StepResult::Kind::Retired);
     CHECK(machine.reg(1) == 1);
+}
+
+TEST_CASE("a failed interrupt delivery leaves its pending bit set") {
+    Machine machine = make_exceptions_machine();
+    machine.reset(kBase);
+    put(machine, kBase, make(0x00, 1, 0, 0, true, 1));
+    // The vector table sits at the top of RAM, so the line-0 entry (offset 64)
+    // and the double-fault entry are both beyond RAM: no handler can be fetched.
+    REQUIRE(machine.write_control_register(3, 0x0010'FFF0U));
+    REQUIRE(machine.write_control_register(1, 0));
+    REQUIRE(machine.write_control_register(2, 1));
+    REQUIRE(machine.write_control_register(0, 1));
+    machine.set_pc(kBase);
+
+    const auto result = machine.step();
+    CHECK(result.kind == kr32::core::StepResult::Kind::Halted);
+    std::uint32_t pending = 0;
+    REQUIRE(machine.read_control_register(2, pending));
+    CHECK((pending & 1U) != 0);
 }
 
 TEST_CASE("LL and SC succeed on the same aligned word and clear the reservation") {

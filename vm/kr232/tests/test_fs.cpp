@@ -8,10 +8,24 @@
 #include <chrono>
 #include <cstdint>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 using kr232::DeviceResult;
 using kr232::Machine;
 
 namespace {
+
+unsigned long process_id() {
+#if defined(_WIN32)
+    return static_cast<unsigned long>(_getpid());
+#else
+    return static_cast<unsigned long>(getpid());
+#endif
+}
 
 // A private sandbox root per case, removed when the case ends.
 struct TempRoot {
@@ -19,7 +33,8 @@ struct TempRoot {
     TempRoot() {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         std::error_code error;
-        path = std::filesystem::current_path(error) / "kr232-fs-tests" /
+        path = std::filesystem::current_path(error) /
+               ("kr232-fs-tests-" + std::to_string(process_id())) /
                ("fs-" + std::to_string(stamp));
         std::filesystem::create_directories(path, error);
     }

@@ -15,8 +15,16 @@ add_executable(krcm_tests
 target_link_libraries(krcm_tests PRIVATE krcm::display krcm::vmcli krcm::presenter krcm::surface2 krcm::app)
 target_include_directories(krcm_tests SYSTEM PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../krc/third_party/doctest")
+if(WIN32)
+    # The Win32 paint test includes the internal backend header for its GDI helper.
+    target_include_directories(krcm_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/presenter")
+endif()
 target_compile_definitions(krcm_tests PRIVATE
     KRC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
+if(KRC_PRESENTER_BACKEND STREQUAL "sdl2")
+    # The SDL2 teardown-scoping case links and calls SDL directly on Linux.
+    target_compile_definitions(krcm_tests PRIVATE KRC_TEST_PRESENTER_SDL2=1)
+endif()
 target_compile_features(krcm_tests PRIVATE cxx_std_20)
 krc_apply_warnings(krcm_tests)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

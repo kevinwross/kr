@@ -25,8 +25,9 @@ public:
 };
 
 // The framebuffer core for 32-bit-or-larger VMs. It owns XRGB8888 storage, a back buffer the
-// VM draws into and a front buffer a presenter reads; flip() commits. Nothing adopts it yet:
-// the 16-bit machines are text-only, so this is the API and its tests.
+// VM draws into and a front buffer a presenter reads; flip() commits. The presenter's text
+// pipeline composes into a Surface; no VM adopts it yet, because the 16-bit machines are
+// text-only, so its VM-facing API is exercised by the surface tests.
 //
 // set_mode() validates the mode, allocates both buffers and clears them to black. Drawing
 // calls clip; the high byte of a colour is not interpreted and is stored as zero.

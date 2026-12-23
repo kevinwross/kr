@@ -24,8 +24,8 @@ test harness checks the two streams in separate sections (`console:` and `displa
 - The emulator, FPU, decoder, disassembler, image loader, debug interface, CLI tools or any
   host test — those are `src/` and `tests/`, compiled by the host toolchain.
 - The kr216 runtime: `crt0`, libc and the exception runtime live in
-  `../../krcompiler/targets/kr216/` (D32). A guest program here links against that runtime;
-  it does not define or copy it.
+  `../../../krc/targets/kr216/runtime/`. A guest program here links against that runtime; it
+  does not define or copy it.
 - Host headers. A `#include` of anything under `src/` or `include/` is a boundary violation
   and the boundary check fails on it.
 
@@ -48,6 +48,6 @@ the 11 host tests only. The build commands are in `../README.md`; the gate recor
 `display.c` exercises the display wrappers, `stdio.c` exercises stdio over the display (printf,
 getchar, getc, EOF and the debug serial split), `memory.c` exercises the SYS 6 family memory
 hypercall (memcpy/memmove/memset plus the malformed-request statuses), and `guest_tictactoe`
-builds `../../krcompiler/examples/tictactoe.cpp` with no shims. A row that asserts text names
+builds `../../../krc/examples/tictactoe.cpp` with no shims. A row that asserts text names
 the expected screen text with `EXPECT_DISPLAY`; scripted line-editor input uses `DISPLAY_INPUT`,
 one line per `|`.

@@ -117,7 +117,7 @@ kr32 run <file>                       # alias for vm
 kr32 size <file.kr32>
 kr32 debug <file.kr32>
 kr32 gui <image.kr32|source.c|source.cpp> [--headless] [--screenshot <ppm>]
-kr32 display [<image>] [--os] [--screen-shot <ppm>] [--steps <n>]
+kr32 display [<image>] [--screen-shot <ppm>] [--steps <n>]
 kr32 shell
 kr32 dap [<image.kr32>] [--stdio | --port <n>]
 kr32 --smoke-ui
@@ -153,7 +153,7 @@ src/debug/         debug information and fault reports
 src/dis/           disassembler
 app.cpp, vm_run.cpp, commands.cpp  the surface-2 CLI and runner
 kr32os/            retained guest OS sources (not built by default)
-tools/             embed_os and font8x16 host generators
+tools/             font8x16 host generator
 tests/             unit tests, fixtures and CLI rows
 third_party/       vendored headers and local SDK notes
 ```

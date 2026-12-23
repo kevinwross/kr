@@ -13,6 +13,14 @@
 // platform input, so the presenter stays out of the core and out of this file
 // when a headless build configures it off. `KR232_WITH_PRESENTER` is always
 // defined by CMake; the off branch is a stub that names the configure option.
+namespace kr232 {
+
+const char* window_backend_unavailable_message() noexcept {
+    return "this build of krc-presenter has no window backend; use --display=null";
+}
+
+}  // namespace kr232
+
 #if KR232_HAS_PRESENTER
 
 #include <krcm/presenter/content.h>
@@ -77,9 +85,7 @@ private:
             // package would run headless silently, which is not what "window" asks
             // for, so that case is a host error the CLI reports.
             if (krcm::presenter::compiled_backend() == krcm::presenter::Backend::Null) {
-                throw std::runtime_error(
-                    "this build of krc-presenter has no window backend; "
-                    "use --display=headless");
+                throw std::runtime_error(window_backend_unavailable_message());
             }
             return krcm::presenter::Backend::Auto;
         case DisplayBackend::Auto:
@@ -172,7 +178,7 @@ public:
         config.window.width = window_width_for(machine, options_.source, options_.font_scale);
         config.window.height =
             window_height_for(machine, options_.source, options_.font_scale);
-        config.fit = true;
+        config.window.fit = true;
         config.show_cursor = true;
         presenter_ = std::make_unique<krcm::presenter::Presenter>(config);
         if (!presenter_->valid()) {

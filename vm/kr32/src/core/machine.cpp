@@ -266,6 +266,11 @@ void Machine::invalidate_reservation() {
 }
 
 bool Machine::read_physical8(std::uint32_t address, std::uint8_t& value) const {
+    // The register window is word-only: never synthesize a narrow access via a
+    // read/modify/write. The VRAM aperture below it stays byte-addressable.
+    if (in_register_window(address)) {
+        return false;
+    }
     const std::uint64_t wide = address;
     if (devices_ != nullptr && devices_->contains(address)) {
         std::uint32_t word = 0;
@@ -287,6 +292,11 @@ bool Machine::read_physical8(std::uint32_t address, std::uint8_t& value) const {
 }
 
 bool Machine::write_physical8(std::uint32_t address, std::uint8_t value) {
+    // Reject before reading the containing word: a byte store must not consume
+    // RX or trigger any other register side effect.
+    if (in_register_window(address)) {
+        return false;
+    }
     const std::uint64_t wide = address;
     if (devices_ != nullptr && devices_->contains(address)) {
         std::uint32_t word = 0;
@@ -309,6 +319,32 @@ bool Machine::write_physical8(std::uint32_t address, std::uint8_t value) {
 }
 
 bool Machine::read_physical16(std::uint32_t address, std::uint16_t& value) const {
+    if (spans_register_window(address, 2U)) {
+        return false;
+    }
+    const std::uint64_t wide = address;
+    if ((address & 1U) == 0U &&
+        wide >= kRamBase &&
+        wide + 2U <= static_cast<std::uint64_t>(kRamBase) + ram_->size()) {
+        std::uint16_t word = 0;
+        std::memcpy(&word, ram_->data() + (wide - kRamBase), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) {
+            word = static_cast<std::uint16_t>((word >> 8) | (word << 8));
+        }
+        value = word;
+        return true;
+    }
+    if ((address & 1U) == 0U &&
+        wide >= kRomBase &&
+        wide + 2U <= static_cast<std::uint64_t>(kRomBase) + rom_.size()) {
+        std::uint16_t word = 0;
+        std::memcpy(&word, rom_.data() + (wide - kRomBase), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) {
+            word = static_cast<std::uint16_t>((word >> 8) | (word << 8));
+        }
+        value = word;
+        return true;
+    }
     std::uint8_t lo = 0;
     std::uint8_t hi = 0;
     if (!read_physical8(address, lo) || !read_physical8(address + 1, hi)) {
@@ -320,13 +356,62 @@ bool Machine::read_physical16(std::uint32_t address, std::uint16_t& value) const
 }
 
 bool Machine::write_physical16(std::uint32_t address, std::uint16_t value) {
+    if (spans_register_window(address, 2U)) {
+        return false;
+    }
+    const std::uint64_t wide = address;
+    if ((address & 1U) == 0U &&
+        wide >= kRamBase &&
+        wide + 2U <= static_cast<std::uint64_t>(kRamBase) + ram_->size()) {
+        if (reservation_valid_ && (address & ~3U) == reservation_address_) {
+            reservation_valid_ = false;
+        }
+        std::uint16_t word = value;
+        if constexpr (std::endian::native == std::endian::big) {
+            word = static_cast<std::uint16_t>((word >> 8) | (word << 8));
+        }
+        std::memcpy(ram_->data() + (wide - kRamBase), &word, sizeof(word));
+        ++write_generation_;
+        return true;
+    }
     return write_physical8(address, static_cast<std::uint8_t>(value & 0xFFU)) &&
            write_physical8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU));
 }
 
 bool Machine::read_physical32(std::uint32_t address, std::uint32_t& value) const {
+    if (spans_register_window(address, 4U) && !is_register_word(address)) {
+        return false;
+    }
     if (devices_ != nullptr && devices_->contains(address)) {
         return devices_->read32(address, value);
+    }
+    // The normal case is an aligned word inside RAM or ROM: one host-width
+    // load instead of four byte loads. Unaligned, boundary-crossing and device
+    // addresses keep the byte-wise fallback below.
+    const std::uint64_t wide = address;
+    if ((address & 3U) == 0U &&
+        wide >= kRamBase &&
+        wide + 4U <= static_cast<std::uint64_t>(kRamBase) + ram_->size()) {
+        std::uint32_t word = 0;
+        std::memcpy(&word, ram_->data() + (wide - kRamBase), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) {
+            word = ((word & 0x0000'00FFU) << 24) | ((word & 0x0000'FF00U) << 8) |
+                   ((word & 0x00FF'0000U) >> 8) | ((word & 0xFF00'0000U) >> 24);
+        }
+        value = word;
+        return true;
+    }
+    if ((address & 3U) == 0U &&
+        wide >= kRomBase &&
+        wide + 4U <= static_cast<std::uint64_t>(kRomBase) + rom_.size()) {
+        std::uint32_t word = 0;
+        std::memcpy(&word, rom_.data() + (wide - kRomBase), sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) {
+            word = ((word & 0x0000'00FFU) << 24) | ((word & 0x0000'FF00U) << 8) |
+                   ((word & 0x00FF'0000U) >> 8) | ((word & 0xFF00'0000U) >> 24);
+        }
+        value = word;
+        return true;
     }
     std::uint8_t b0 = 0;
     std::uint8_t b1 = 0;
@@ -344,8 +429,30 @@ bool Machine::read_physical32(std::uint32_t address, std::uint32_t& value) const
 }
 
 bool Machine::write_physical32(std::uint32_t address, std::uint32_t value) {
+    if (spans_register_window(address, 4U) && !is_register_word(address)) {
+        return false;
+    }
     if (devices_ != nullptr && devices_->contains(address)) {
         return devices_->write32(address, value);
+    }
+    // Aligned word in RAM: one host-width store. Preserve the reservation and
+    // write-generation effects of the byte-wise path. Everything else falls
+    // through to the byte loop.
+    const std::uint64_t wide = address;
+    if ((address & 3U) == 0U &&
+        wide >= kRamBase &&
+        wide + 4U <= static_cast<std::uint64_t>(kRamBase) + ram_->size()) {
+        if (reservation_valid_ && (address & ~3U) == reservation_address_) {
+            reservation_valid_ = false;
+        }
+        std::uint32_t word = value;
+        if constexpr (std::endian::native == std::endian::big) {
+            word = ((word & 0x0000'00FFU) << 24) | ((word & 0x0000'FF00U) << 8) |
+                   ((word & 0x00FF'0000U) >> 8) | ((word & 0xFF00'0000U) >> 24);
+        }
+        std::memcpy(ram_->data() + (wide - kRamBase), &word, sizeof(word));
+        ++write_generation_;
+        return true;
     }
     return write_physical8(address, static_cast<std::uint8_t>(value & 0xFFU)) &&
            write_physical8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU)) &&
@@ -1090,8 +1197,6 @@ bool Machine::deliver(std::uint32_t vector,
     const std::uint32_t old_flags = flags_;
     const std::uint32_t old_pc = pc_;
     const bool user = !kernel_mode();
-    const std::uint32_t saved_sp = sp_;
-    const std::uint32_t saved_flags = flags_;
 
     if (user) {
         if ((ksp_ & 3U) != 0) {
@@ -1101,7 +1206,7 @@ bool Machine::deliver(std::uint32_t vector,
     }
 
     flags_ |= kFlagK;
-    if (!push32(code) || !push32(saved_sp) || !push32(saved_flags) ||
+    if (!push32(code) || !push32(old_sp) || !push32(old_flags) ||
         !push32(victim_pc)) {
         sp_ = old_sp;
         flags_ = old_flags;
@@ -1159,9 +1264,12 @@ StepResult Machine::step() {
         while (((pending >> line) & 1U) == 0) {
             ++line;
         }
-        irq_ &= ~(1U << line);
         const std::uint32_t vector = 16U + line;
         if (deliver(vector, 0, pc_)) {
+            // The pending bit belongs to this delivery: clear it only after the
+            // handler frame and handler fetch succeeded, so a delivery that
+            // fails and escalates to a double fault does not lose the interrupt.
+            irq_ &= ~(1U << line);
             fault_ = {FaultKind::SoftwareInterrupt, vector, pc_, 0};
             return {StepResult::Kind::FaultDelivered, fault_};
         }

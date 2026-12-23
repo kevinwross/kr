@@ -113,6 +113,9 @@ v1 is **immediate registers**: write the opcode and its parameters, then ring a
 doorbell; the host executes and validates. A command FIFO in VRAM replaces this
 only if a program needs thousands of primitives per frame. Every command clamps
 to the surface and clip; the host is the trust boundary.
+`DRAW_LINE` rejects a segment spanning more than 1,048,576 pixels on either
+axis, and `DRAW_TEXT` rejects a length above 4,096 characters, with the status
+error bit instead of iterating them.
 
 ## 4. What the guest keeps
 

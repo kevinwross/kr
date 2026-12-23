@@ -70,6 +70,16 @@ bool has(const std::string& text, std::string_view needle) {
     return text.find(needle) != std::string::npos;
 }
 
+std::size_t count_occurrences(const std::string& text, std::string_view needle) {
+    std::size_t count = 0;
+    std::size_t position = 0;
+    while ((position = text.find(needle, position)) != std::string::npos) {
+        ++count;
+        position += needle.size();
+    }
+    return count;
+}
+
 // Walks the Content-Length frames of the output, so a test proves the wire form
 // (and the byte counts Windows text mode would otherwise corrupt), not just that
 // some JSON text appears.
@@ -394,4 +404,82 @@ KRDBG_TEST(dap_malformed_framing_is_a_protocol_error) {
     const Outcome outcome =
         run_server(scene, config, "Content-Length: 9\r\n\r\n{\"seq\":");
     CHECK_EQ(outcome.status, 2);
+}
+
+KRDBG_TEST(dap_frame_and_variable_references_expire_on_resume) {
+    Scene scene;
+    ServerConfig config;
+    config.preloaded = true;
+    std::string transcript = request(1, "initialize");
+    transcript += request(2, "configurationDone");
+    transcript += request(3, "stackTrace", "{\"threadId\":1}");
+    transcript += request(4, "scopes", "{\"frameId\":1}");
+    transcript += request(5, "variables", "{\"variablesReference\":100}");
+    // Leave the stop: the frame and variable references approved there must no
+    // longer resolve.
+    transcript += request(6, "continue", "{\"threadId\":1}");
+    transcript += request(7, "scopes", "{\"frameId\":1}");
+    transcript += request(8, "variables", "{\"variablesReference\":100}");
+    transcript += request(9, "disconnect", "{\"terminateDebuggee\":false}");
+    const Outcome outcome = run_server(scene, config, transcript);
+    CHECK_EQ(outcome.status, 0);
+    CHECK(frames_are_valid(outcome.output));
+    CHECK(has(outcome.output, "scopes needs a frameId from stackTrace"));
+    CHECK(has(outcome.output, "unknown variablesReference 100"));
+}
+
+KRDBG_TEST(dap_variable_references_are_bounded_while_stopped) {
+    Scene scene;
+    ServerConfig config;
+    config.preloaded = true;
+    long long seq = 1;
+    std::string transcript = request(seq++, "initialize");
+    transcript += request(seq++, "configurationDone");
+    transcript += request(seq++, "stackTrace",
+                          "{\"threadId\":1,\"levels\":1}");
+    // Each scopes call allocates at least one group; 1,100 calls exceed the
+    // 1,024-entry bound, so the first group (reference 100) is evicted.
+    for (int index = 0; index < 1100; ++index) {
+        transcript += request(seq++, "scopes", "{\"frameId\":1}");
+    }
+    transcript += request(seq++, "variables", "{\"variablesReference\":100}");
+    transcript += request(seq++, "disconnect", "{\"terminateDebuggee\":false}");
+    const Outcome outcome = run_server(scene, config, transcript);
+    CHECK_EQ(outcome.status, 0);
+    CHECK(frames_are_valid(outcome.output));
+    CHECK(has(outcome.output, "unknown variablesReference 100"));
+}
+
+KRDBG_TEST(dap_frame_references_are_bounded_while_stopped) {
+    Scene scene;
+    ServerConfig config;
+    config.preloaded = true;
+    long long seq = 1;
+    std::string transcript = request(seq++, "initialize");
+    transcript += request(seq++, "configurationDone");
+    // `levels: 1` pins one frame ref per stackTrace call, so the id arithmetic
+    // is exact regardless of how many frames the target's unwind reports.
+    transcript += request(seq++, "stackTrace",
+                          "{\"threadId\":1,\"levels\":1}");
+    // The initial call created frame id 1; the next 1,100 calls create ids
+    // 2..1101. The 1,024-entry bound evicts frame 1, while the newest frame
+    // 1101 stays valid.
+    for (int index = 0; index < 1100; ++index) {
+        transcript += request(seq++, "stackTrace",
+                              "{\"threadId\":1,\"levels\":1}");
+    }
+    transcript += request(seq++, "scopes", "{\"frameId\":1}");
+    transcript += request(seq++, "scopes", "{\"frameId\":1101}");
+    transcript += request(seq++, "disconnect", "{\"terminateDebuggee\":false}");
+    const Outcome outcome = run_server(scene, config, transcript);
+    CHECK_EQ(outcome.status, 0);
+    CHECK(frames_are_valid(outcome.output));
+    // Exactly the old frame is refused; the newest frame still returns a
+    // Locals scope (the only successful scopes response in this transcript).
+    // A failed response repeats its text in `message` and `body.error.format`,
+    // so the one refused request appears twice on the wire.
+    CHECK_EQ(count_occurrences(outcome.output,
+                               "scopes needs a frameId from stackTrace"),
+             2U);
+    CHECK_EQ(count_occurrences(outcome.output, "\"name\":\"Locals\""), 1U);
 }

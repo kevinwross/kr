@@ -59,7 +59,7 @@ size` still lists the section, and `kr32 debug` prints what the reader parsed.
 `kr32::debug::Session` owns a `core::Machine`, the parsed `Info`, breakpoints,
 and captured console output. It exposes:
 
-- `load`, `load_os`, `load_raw`, `set_debug_info`
+- `load`, `set_debug_info`
 - `machine`, `core`, `core_count`, `info`, `dump`
 - `set_breakpoint`, `set_breakpoint_enabled`, `clear_breakpoint`,
   `clear_breakpoints`, `at_breakpoint`, `breakpoint_enabled`, `breakpoints`,

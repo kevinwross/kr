@@ -36,7 +36,7 @@ void gfx_present(void) {
 
 int gfx_copy_rect(int x, int y, int width, int height) {
     unsigned block[5];
-    block[0] = 0;               /* the surface origin */
+    block[0] = 0;               /* ARG0: absolute aperture byte offset 0 */
     block[1] = (unsigned)x;
     block[2] = (unsigned)y;
     block[3] = (unsigned)width;

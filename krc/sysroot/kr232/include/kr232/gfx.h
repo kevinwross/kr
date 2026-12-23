@@ -19,6 +19,8 @@ void gfx_present(void);
    want a colour use the one gfx_set_colour recorded. Each answers the device
    STATUS, whose bit 0 is ERROR, so a caller sees a refusal instead of assuming
    success -- DRAW_TEXT always refuses until the glyph atlas ships. */
+/* Copies width x height from absolute aperture byte offset 0 (the front surface
+   at reset) to destination (x, y) on the back surface. */
 int gfx_copy_rect(int x, int y, int width, int height);
 int gfx_draw_line(int x0, int y0, int x1, int y1);
 int gfx_draw_text(int x, int y, const char* text, int length);

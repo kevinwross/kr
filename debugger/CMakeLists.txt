@@ -88,6 +88,11 @@ target_link_libraries(krdbg_demo PRIVATE krdbg_embed krdbg_warnings)
 add_executable(krdbg_settings apps/settings_cli/main.cpp)
 target_link_libraries(krdbg_settings PRIVATE krdbg_core krdbg_warnings)
 
+# Tiny helper the host-process tests spawn: it echoes argv, holds an inherited
+# pipe open from a grandchild, sleeps, and reports a POSIX signal disposition.
+add_executable(krdbg_process_helper tests/process_helper.cpp)
+target_link_libraries(krdbg_process_helper PRIVATE krdbg_warnings)
+
 enable_testing()
 
 if(KRDBG_BUILD_TESTS)
@@ -120,6 +125,7 @@ tests/test_instruction_help.cpp
         tests/test_golden.cpp
         tests/test_version.cpp
         tests/test_sleep_gate.cpp
+        tests/test_process.cpp
     )
     target_link_libraries(krdbg_tests PRIVATE
         krdbg_ui krdbg_kdbg krdbg_host krdbg_platform_null krdbg_warnings)
@@ -141,6 +147,7 @@ tests/test_instruction_help.cpp
         KRDBG_PROJECT_VERSION="${PROJECT_VERSION}"
         KRDBG_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/project-test-tmp"
         KRDBG_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_dependencies(krdbg_tests krdbg_process_helper)
     # Popped-out window input has its own binary because the presenter factory
     # may have exactly one definition per executable: krdbg_tests links the null
     # presenter, whose IVideoWindow::poll never yields an event, so the surface's
@@ -155,6 +162,21 @@ tests/test_instruction_help.cpp
     )
     target_link_libraries(krdbg_video_input_tests PRIVATE krdbg_ui krdbg_warnings)
     add_test(NAME krdbg_video_input COMMAND krdbg_video_input_tests)
+
+    # SDL2 ownership is exercised against the real platform library under the
+    # dummy video driver. This path is Unix-only (KRDBG_PLATFORM=sdl2), so the
+    # row exists only on the hosts that compile that backend.
+    if(TARGET krdbg_platform_sdl2)
+        add_executable(krdbg_sdl2_tests
+            tests/test_main.cpp
+            tests/test_sdl2_window.cpp
+        )
+        target_link_libraries(krdbg_sdl2_tests PRIVATE
+            krdbg_platform_sdl2 krdbg_warnings)
+        add_test(NAME krdbg_sdl2_ownership COMMAND krdbg_sdl2_tests)
+        set_tests_properties(krdbg_sdl2_ownership PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    endif()
 
     if(KRDBG_KR32_ADAPTER OR KRDBG_KR216_ADAPTER OR KRDBG_KR232_ADAPTER)
         target_sources(krdbg_tests PRIVATE tests/test_host_build.cpp)

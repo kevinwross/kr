@@ -48,8 +48,8 @@ The build emits:
 - `bios.bin` / `kernel.bin` — flat images loaded at `0xFFFF_0000` and
   `0x0002_0000`;
 - `bios.kr32` / `kernel.kr32` — container images with debug information;
-- `bios.sym` / `kernel.sym` — symbol sidecars for the flat images, read by
-  `kr32 gui --os` when it loads a raw `.bin` pair.
+- `bios.sym` / `kernel.sym` — symbol sidecars for the flat images (the retired
+  `kr32 gui --os` read them when it loaded a raw `.bin` pair).
 
 ## Running the OS
 

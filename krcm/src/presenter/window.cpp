@@ -54,6 +54,18 @@ Rect fit_rect(int source_width, int source_height, int destination_width,
                 width, height};
 }
 
+Rect present_rect(int image_width, int image_height, int client_width, int client_height,
+                  bool fit) noexcept {
+    if (image_width <= 0 || image_height <= 0 || client_width <= 0 ||
+        client_height <= 0) {
+        return {};
+    }
+    if (fit) {
+        return fit_rect(image_width, image_height, client_width, client_height);
+    }
+    return Rect{0, 0, client_width, client_height};
+}
+
 std::unique_ptr<Window> create_window(Backend backend) {
     if (backend == Backend::Auto) {
         backend = compiled_backend();

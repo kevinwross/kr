@@ -189,10 +189,11 @@ and `--dump-schema` are handled by the driver before a VM is configured; `help`
 and `--help` are the two help spellings.
 
 Exit status follows the family policy: a normal run returns the guest's own
-status (`0..255`); `--max-steps` exhaustion returns `124`; usage errors and
-host failures (unreadable image, bad option, failed debugger load) return `125`.
-The contract reserves `126` for an unhandled trap; a `kr32 vm` fault that cannot
-be delivered halts the core instead, and the runner returns `R0 & 0xFF` (§2.3).
+status, the whole 32-bit word (a POSIX host process keeps only its low 8 bits at
+process exit); `--max-steps` exhaustion returns `124`; usage errors and host
+failures (unreadable image, bad option, failed debugger load) return `125`. The
+contract reserves `126` for an unhandled trap; a `kr32 vm` fault that cannot be
+delivered halts the core instead, and the runner returns `R0` whole (§2.3).
 A guest that itself exits `124`, `125` or `126` is indistinguishable from the
 host stop; the contract records that collision.
 
@@ -351,14 +352,14 @@ line shapes do not.
 | `display: text WxH hash H` | the presented text grid or committed framebuffer and its hash; printed when presentation is active, including `--display null` |
 
 The exit code is the value passed to `SYSCALL #32` if one was made, otherwise
-`R0 & 0xFF` at `HALT`. `crt0.s` ends with `HALT` after `main` returns, so a C
+the whole `R0` word at `HALT`. `crt0.s` ends with `HALT` after `main` returns, so a C
 program's exit status is `main`'s return value.
 
 A fault is delivered through the guest's vector table, so a program with a
 handler continues. A program with no vector table (`VTBR` is zero, so the table
 is unmapped) cannot deliver the fault, cannot deliver the double fault, and
 halts: the runner prints the `FAULT` report for the origin fault, the register
-report, and `HALTED exit=N` where `N` is `R0 & 0xFF`. That is not a forced `1`
+report, and `HALTED exit=N` where `N` is the whole `R0` word. That is not a forced `1`
 and not the family `126` trap status: a fault that leaves `R0` at 0 reports
 `HALTED exit=0`, and one reached with `R0=1` reports `HALTED exit=1`. Run with
 `--trace` (or `--trace-fault`, `--trace-tail`) to see where it went.
@@ -992,11 +993,15 @@ Each device owns one 4 KiB page:
 | `0xFFF0_9000` | graphics commands (host-executed drawing) |
 
 Register layouts, bits, and semantics are owned by [devices.md](devices.md).
-Access device registers with aligned 32-bit loads and stores; a byte access
-becomes a read/modify/write of the containing word. On a device page that has
-no register at the offset the access raises `#GP`, except the framebuffer,
-terminal, and graphics command pages, which read zero for unknown offsets and
-ignore such writes.
+Access device registers only with aligned 32-bit loads and stores. An 8- or
+16-bit access, an unaligned 32-bit access, or an access crossing the
+`0xFFF0_0000..0xFFFE_FFFF` register-window boundary raises `#GP` (vector 5,
+code 0) before any device side effect; `Fault.address` is the virtual address
+and `Fault.width` is 1, 2 or 4 (`write` set for stores). An aligned 32-bit
+access to a device page with no register at the offset raises `#GP`, except on
+the framebuffer-control, terminal and graphics pages, which read zero for
+unknown offsets and ignore such writes. The separate 32 MiB VRAM aperture
+(`0xFC00_0000..0xFDFF_FFFF`) remains byte, halfword and unaligned addressable.
 
 The device window and the framebuffer aperture are decoded only when paging is
 enabled: with paging off the machine resolves the guard, RAM, and ROM, and
@@ -1128,7 +1133,7 @@ handler faults.
 | 32 | exit | code | halts the machine and sets the exit code |
 | 33 | putchar | character | 0; writes the common DISPLAY text grid and echoes to host stdout |
 | 34 | getchar (host console) | — | character or `-1` |
-| 35 | open | path, flags | fd or `-1` |
+| 35 | open | path, flags | fd or negative error (`-2`, `-13`, `-100`, `-4`, `-1`) |
 | 36 | close | fd | 0 or error |
 | 37 | read | fd, buffer, count | bytes or error |
 | 38 | write | fd, buffer, count | bytes or error |
@@ -1169,9 +1174,15 @@ by `kr32 vm`: `<kr32/thread.hpp>` documents that a raw image answers 40, 46 and
 VM. Treat them as kernel services, not host services.
 
 Errors are small negative values: `-1` / `0xFFFF_FFFF` for I/O, an unsupported
-operation or a failed call; `-4` / `0xFFFF_FFFC` for an invalid descriptor or
-argument; `-5` / `0xFFFF_FFFB` for the file quota; and `-14` (`EFAULT`) /
-`-22` (`EINVAL`) for the memory services. The krc C wrappers turn a negative
+operation or a failed call; `-2` (`ENOENT`) / `0xFFFF_FFFE` for a missing path;
+`-4` / `0xFFFF_FFFC` for an invalid descriptor or argument; `-5` /
+`0xFFFF_FFFB` for the file quota; `-13` (`EACCES`) / `0xFFFF_FFF3` for a
+permission failure (OS denied, read-only sandbox, or read-only file system);
+`-14` (`EFAULT`) / `-22` (`EINVAL`) for the memory services; and `-100` /
+`0xFFFF_FF9C` for a sandbox refusal (absolute path, `..` component, or a path
+escaping the root; a kr32 host-ABI code with no POSIX errno name). The file
+dialog (SYS 51) has its own status table, where `-2` means backend unavailable.
+The krc C wrappers turn a negative
 host result into `-1` and set `errno` to the negated code
 ([`krc/docs/host-services.md`](../../../krc/docs/host-services.md)).
 
@@ -1180,8 +1191,9 @@ host result into `-1` and set `errno` to the negated code
 There are no pre-opened descriptors `1` and `2`; `write` works only on
 descriptors returned by `open` (or `dup`). Guest paths must be relative and
 stay under `--fs-root` (default `.`): an absolute path or any `..` component is
-rejected before resolution, and the resolved path must remain below the
-canonical root. `--fs-read-only` rejects every write and open-for-write;
+rejected before resolution (`-100`), and the resolved path must remain below
+the canonical root (`-100`). A missing path is `-2`; `--fs-read-only` rejects
+every write and open-for-write with `-13`;
 `--fs-quota` (default 1 MiB) caps the total bytes written through the host.
 Open flags are bits 0..1 read/write (`0` read, `1` write, `2` both), bit 2
 create, bit 3 truncate, bit 4 append. `stat` writes a 16-byte guest structure
@@ -1424,7 +1436,7 @@ double memory operations:
 
 ```asm
         MOV     R0, #0
-        HALT                    ; exit code is R0 & 0xFF
+        HALT                    ; exit code is R0
 ```
 
 Falling off the end of the image is not an exit: the core runs into whatever
@@ -1659,7 +1671,7 @@ Notes:
   after it. `#UD`, `#DIV0`, `#GP`, `#ALIGN`, and `#PF` leave `PC` on the
   faulting instruction.
 - `HALT` records an exit code only through `SYSCALL #32`; otherwise the runner
-  uses `R0 & 0xFF`.
+  uses the whole `R0` word.
 - The krc assembler accepts `SYSCALL`, `RDCR`, `WRCR`, `BRK`, `IRET`, `HALT`,
   `FENCE` and `WRSP`; it does not accept `INT` or `RDSP` (§3.1).
 
@@ -1959,7 +1971,7 @@ built executable and the source at this revision:
   an access there raises `#GP` (§8.4).
 - A fault that cannot be delivered halts the core. The runner prints the `FAULT`
   report for the origin fault, the register report, and `HALTED exit=N` where
-  `N` is `R0 & 0xFF`; it does not force `exit=1` and does not return the family
+  `N` is the whole `R0` word; it does not force `exit=1` and does not return the family
   `126` trap status. An image that faults with `R0 = 0` reports `HALTED exit=0`.
   Use `--trace`, `--trace-fault` or `--trace-tail` to see the path (§2.3).
 - An unknown opcode is never a no-op: the machine raises `#UD`, and the

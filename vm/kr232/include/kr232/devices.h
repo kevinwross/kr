@@ -24,10 +24,10 @@ enum class DeviceResult : std::uint8_t {
 // The device window of ISA §14.1: 240 pages of 4 KiB, one device per page, and
 // `base + 0x3C` is the ID word on every populated page (kr232-devices.md §1).
 //
-// All eight populated pages are implemented: timer, console, framebuffer,
-// keyboard, terminal, graphics commands, system control and blitter. A reserved
-// page, an undefined offset or a mis-shaped access is an address error, never a
-// silent zero.
+// All nine populated pages are implemented: timer, block device, console,
+// framebuffer, keyboard, terminal, graphics commands, system control and
+// blitter. A reserved page, an undefined offset or a mis-shaped access is an
+// address error, never a silent zero.
 class Devices {
 public:
     static constexpr std::uint32_t kBase = 0xFFF00000u;

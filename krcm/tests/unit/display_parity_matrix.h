@@ -508,6 +508,23 @@ inline void keys_round_trip_in_order(Runner& r) {
                   "the queue reports not-ready when empty");
 }
 
+inline void out_of_range_keys_are_not_queued(Runner& r) {
+    // Codes above the ABI's 0x0000-0x7FFE key range are refused when queued, so they
+    // neither answer GET_KEY nor consume a poll ahead of a valid key.
+    r.display().push_key(
+        static_cast<std::uint16_t>(krcm::display::kMaximumKeyCode + 1));
+    r.display().push_key(static_cast<std::uint16_t>(0xFFFF));
+    r.display().push_key('A');
+    r.check_equal(r.call(Command::GetKey), 'A',
+                  "out-of-range codes do not sit ahead of a valid key");
+    r.check_equal(r.call(Command::GetKey), krcm::display::kStatusNotReady,
+                  "the queue is empty after the one valid key");
+    // The top of the range is still a valid key.
+    r.display().push_key(krcm::display::kMaximumKeyCode);
+    r.check_equal(r.call(Command::GetKey), krcm::display::kMaximumKeyCode,
+                  "kMaximumKeyCode still round-trips");
+}
+
 inline void keys_are_held_while_an_editor_is_active(Runner& r) {
     r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
     r.display().push_key('a');
@@ -1552,6 +1569,7 @@ inline const std::vector<Case>& all_cases() {
         {"EOF: keeps argument validation", cases::end_of_input_keeps_argument_validation},
         {"EOF: reset reopens the source", cases::end_of_input_is_reopened_by_reset},
         {"keys: round-trip in order", cases::keys_round_trip_in_order},
+        {"keys: out-of-range codes are not queued", cases::out_of_range_keys_are_not_queued},
         {"keys: are held while an editor is active", cases::keys_are_held_while_an_editor_is_active},
         {"clicks: round-trip row, column and buttons",
          cases::clicks_round_trip_row_column_and_buttons},

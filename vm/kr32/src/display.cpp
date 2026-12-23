@@ -171,7 +171,7 @@ public:
             window_width_for(devices, text_, options_.source, options_.font_scale);
         config.window.height =
             window_height_for(devices, text_, options_.source, options_.font_scale);
-        config.fit = true;
+        config.window.fit = true;
         config.show_cursor = true;
         presenter_ = std::make_unique<krcm::presenter::Presenter>(config);
         if (!presenter_->valid()) {

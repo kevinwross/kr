@@ -45,7 +45,7 @@ itself, or a **text terminal** grid the device maintains for it.
 | **`krcm::display`** | The shared *device semantics* library: `TextDisplay`, `Surface` (an XRGB8888 pixel buffer), `GlyphSource`. No window, no font. See [display-abi.md](../../docs/display-abi.md). |
 | **`krcm::presenter`** | The shared *host* library: window, event loop, font, dirty-cell text diff, aspect fit, screenshot. This is the front-end infrastructure. |
 | **Backend** | The platform surface the presenter uses: **Win32** (Windows), **SDL2** (Linux), **Null** (no window, deterministic offscreen). `auto` means whichever backend the package was built with. |
-| **Null backend vs headless** | **Null is a backend**: it draws to an offscreen image with no window. **Headless is a mode**: the run expects no window. `--display=null` selects the null backend; `--display=headless` is the same mode under the other name. |
+| **Null backend vs headless** | **Null is a backend**: it draws to an offscreen image with no window. **Headless is a mode**: the run expects no window. `--display=null` selects the null backend; `headless` is not a CLI spelling. |
 | **FrameView / FrameAccessor** | A non-owning, read-only view of one committed frame (`width`, `height`, `stride`, pixel bytes). The presenter reads it; it does not copy the VM's framebuffer into a `Surface`. |
 | **Surface** | `krcm::display`'s pixel buffer. Used internally for composing text cells (background, then glyph blended in); it is not where the VM's framebuffer lives. |
 | **Content** | What the presenter is showing: `of_frame(...)` (the committed framebuffer) or `of_text(...)` (the terminal `TextDisplay`). |
@@ -62,7 +62,7 @@ itself, or a **text terminal** grid the device maintains for it.
 |---|---|
 | `--display=auto` | Present using the compiled backend (Win32/SDL2); still a window. |
 | `--display=window` | Require a real platform window; the default. |
-| `--display=headless`, `--display=null` | Use the null backend: no window, still screenshot- and hash-capable. |
+| `--display=null` | Use the null backend: no window, still screenshot- and hash-capable. |
 | `--display-source=auto` | Show the committed frame once the guest has flipped; the terminal grid before that. |
 | `--display-source=framebuffer` | Only the committed frame; nothing before the first successful flip. |
 | `--display-source=text` | Only the terminal grid, rendered with the presenter's font. |

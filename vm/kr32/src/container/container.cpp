@@ -3,6 +3,7 @@
 #include "kr32/core/machine.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <iterator>
 #include <map>
@@ -17,6 +18,14 @@ constexpr std::uint16_t kHeaderSize = 64;
 constexpr std::size_t kSectionEntrySize = 32;
 constexpr std::size_t kSymbolEntrySize = 20;
 constexpr std::size_t kRelocationEntrySize = 20;
+// The linker reserves the 64 KiB below the stack top for the runtime stack
+// (container.md "Linker contract"); the TCB window and the initial argv block
+// live there too. It is not part of an image's load region.
+constexpr std::uint64_t kStackReserveBytes = 64U * 1024U;
+// The runtime TCB is the top 1 KiB of RAM and the TLS template starts at its
+// offset 32 (docs/abi.md): 992 bytes are available for the template.
+constexpr std::uint64_t kTcbBytes = 1024U;
+constexpr std::uint64_t kTlsOffset = 32U;
 
 void put16(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
@@ -31,11 +40,13 @@ void put32(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint32_t v
 }
 
 std::uint16_t get16(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    assert(offset <= bytes.size() && bytes.size() - offset >= 2U);
     return static_cast<std::uint16_t>(bytes[offset]) |
            static_cast<std::uint16_t>(bytes[offset + 1] << 8);
 }
 
 std::uint32_t get32(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
+    assert(offset <= bytes.size() && bytes.size() - offset >= 4U);
     return static_cast<std::uint32_t>(bytes[offset]) |
            (static_cast<std::uint32_t>(bytes[offset + 1]) << 8) |
            (static_cast<std::uint32_t>(bytes[offset + 2]) << 16) |
@@ -286,11 +297,20 @@ bool read(const std::vector<std::uint8_t>& bytes, Image& image, Error& error) {
     const std::uint32_t section_count = get32(bytes, 12);
     const std::uint32_t symbol_count = get32(bytes, 16);
     const std::uint32_t relocation_count = get32(bytes, 20);
-    const std::size_t table_size = kHeaderSize +
-                                   static_cast<std::size_t>(section_count) * kSectionEntrySize +
-                                   static_cast<std::size_t>(symbol_count) * kSymbolEntrySize +
-                                   static_cast<std::size_t>(relocation_count) * kRelocationEntrySize;
-    if (table_size > bytes.size()) {
+    // Size each table against the bytes left, division-first so the product
+    // cannot overflow a 32-bit std::size_t and admit a table beyond the file.
+    std::size_t remaining = bytes.size() - kHeaderSize;
+    const auto consume_table = [&remaining](std::uint32_t count,
+                                            std::size_t entry_size) {
+        if (count > remaining / entry_size) {
+            return false;
+        }
+        remaining -= static_cast<std::size_t>(count) * entry_size;
+        return true;
+    };
+    if (!consume_table(section_count, kSectionEntrySize) ||
+        !consume_table(symbol_count, kSymbolEntrySize) ||
+        !consume_table(relocation_count, kRelocationEntrySize)) {
         error = {"container tables exceed the file"};
         return false;
     }
@@ -388,13 +408,41 @@ bool read(const std::vector<std::uint8_t>& bytes, Image& image, Error& error) {
 bool load_into(core::Machine& machine, const Image& image, LoadedImage& loaded,
                std::string& error) {
     loaded.tls_template.clear();
+    const std::uint64_t ram_begin = machine.ram_base();
+    const std::uint64_t ram_end = ram_begin + machine.ram_size();
+    const std::uint64_t stack_begin =
+        ram_end - ram_begin > kStackReserveBytes ? ram_end - kStackReserveBytes : ram_begin;
     for (const Section& section : image.sections) {
         if (section.name == ".tls") {
+            if (section.data.size() > kTcbBytes - kTlsOffset) {
+                error = "TLS template does not fit in the TCB: " + section.name;
+                return false;
+            }
             loaded.tls_template = section.data;
             continue;
         }
         if ((section.flags & Alloc) == 0) {
             continue;
+        }
+        // A loaded section is guest-controlled input: it may only land in
+        // ordinary RAM below the reserved stack region. `machine.load_image`/
+        // `zero_memory` also accept ROM, so the check belongs here rather than
+        // in those helpers.
+        const std::uint64_t span = std::max<std::uint64_t>(
+            section.size,
+            section.type == SectionType::Bss ? 0U : section.data.size());
+        if (span == 0) {
+            continue;
+        }
+        const std::uint64_t begin = section.address;
+        const std::uint64_t end = begin + span;
+        if (begin < ram_begin || end > ram_end) {
+            error = "section outside RAM: " + section.name;
+            return false;
+        }
+        if (end > stack_begin) {
+            error = "section overlaps the reserved stack region: " + section.name;
+            return false;
         }
         if (section.type == SectionType::Bss) {
             if (!machine.zero_memory(section.address, section.size)) {

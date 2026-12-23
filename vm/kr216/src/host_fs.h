@@ -10,7 +10,7 @@
 // guest runtime source reads the same, and kr216's own SYS 0-5 keep their meaning.
 // The call ABI is kr216's: R7 = number, R2..R5 = arguments, result in R2. Errors
 // are the low 16 bits of kr32's negative values: -1 I/O, -4 invalid argument,
-// -5 no space left.
+// -5 no space left, -14 EFAULT for a guest buffer outside 0x0100-0xFEFF.
 
 #include <cstdint>
 #include <fstream>

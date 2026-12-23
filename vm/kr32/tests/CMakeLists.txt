@@ -11,6 +11,7 @@ set(KR32_TEST_SOURCES
     unit/test_golden_vectors.cpp
     unit/test_version.cpp
     unit/test_machine.cpp
+    unit/test_serial.cpp
     unit/test_privilege.cpp
     unit/test_fp.cpp
     unit/test_matrix.cpp
@@ -22,6 +23,9 @@ set(KR32_TEST_SOURCES
     unit/test_text_display.cpp
     unit/test_adapter_display.cpp
     unit/test_host_sleep.cpp
+    unit/test_host_io.cpp
+    unit/test_block_dma.cpp
+    unit/test_syscall_dispatch.cpp
     unit/test_fault_report.cpp)
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})
@@ -102,6 +106,7 @@ kr32_add_test_image(display_keys ${PROJECT_SOURCE_DIR}/tests/fixtures/display_ke
 kr32_add_test_image(display_debug_errors ${PROJECT_SOURCE_DIR}/tests/fixtures/display_debug_errors.c FALSE)
 kr32_add_test_image(display_debug_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_debug_input.c FALSE)
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
+kr32_add_test_image(exit_code_300 ${PROJECT_SOURCE_DIR}/tests/fixtures/exit_code_300.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -209,7 +214,47 @@ add_test(NAME kr32_missing_image
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 set(hello_image "${KR32_TEST_IMAGE_DIR}/hello_c.kr32")
-add_test(NAME kr32_app COMMAND kr32_app_test "${hello_image}")
+set(exit_code_300_image "${KR32_TEST_IMAGE_DIR}/exit_code_300.kr32")
+add_test(NAME kr32_app COMMAND kr32_app_test "${hello_image}" "${exit_code_300_image}")
+
+# KR32-06: numeric values that would narrow silently are named usage errors
+# (status 125), not truncations. Each row runs against the real hello image with
+# the headless display, so an unfixed binary would run and exit 0 instead of
+# failing for an unrelated missing-image/window reason. (Invalid enum values are
+# rejected by surface2::parse before this layer, so they need no kr32-side fix.)
+foreach(option base ram fs-quota break watch watch-page break-max)
+    add_test(NAME "kr32_numeric_${option}_out_of_range"
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr32>
+                "-DARGS=vm|${hello_image}|--display|null|--${option}|4294967296"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr32: invalid value for '--${option}': '4294967296' (out of range: at most 4294967295)"
+                -P ${KR32_CHECK_CLI})
+endforeach()
+foreach(option break-line run frames)
+    add_test(NAME "kr32_numeric_${option}_out_of_range"
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr32>
+                "-DARGS=vm|${hello_image}|--display|null|--${option}|4294967296"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr32: invalid value for '--${option}': '4294967296' (out of range: at most 2147483647)"
+                -P ${KR32_CHECK_CLI})
+endforeach()
+
+# KR32-07: the guest's status is the whole 32-bit word. HALTED prints the full
+# value; the process status is POSIX-truncated to its low 8 bits by the OS.
+if(WIN32)
+    set(exit_code_300_status 300)
+else()
+    set(exit_code_300_status 44)
+endif()
+add_test(NAME kr32_guest_exit_whole_word
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm|${exit_code_300_image}|--display|null"
+            -DEXPECT_EXIT=${exit_code_300_status}
+            "-DSTDOUT_CONTAINS=HALTED exit=300"
+            -P ${KR32_CHECK_CLI})
 add_test(NAME kr32_dis_command
     COMMAND ${CMAKE_COMMAND}
             -DVM=$<TARGET_FILE:kr32>

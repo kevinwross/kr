@@ -4,8 +4,10 @@
 #define SERIAL_BASE 0xFFF05000U
 
 struct serial_registers {
-    volatile unsigned int data;
+    volatile unsigned int rx;
     volatile unsigned int status;
+    volatile unsigned int peek;
+    volatile unsigned int tx;
 };
 
 #define SERIAL_RX_READY 1U

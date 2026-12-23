@@ -3761,6 +3761,12 @@ std::string DebuggerSurface::Impl::status_line() const {
             case StopKind::Interrupted:
                 left = "paused";
                 break;
+            case StopKind::Unresolved:
+                left = "not resolved";
+                if (!last_stop_message.empty()) {
+                    left += ": " + last_stop_message;
+                }
+                break;
             case StopKind::Budget:
                 left = last_stop_message == "instruction limit"
                            ? "instruction limit reached"

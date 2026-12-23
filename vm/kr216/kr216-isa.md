@@ -2,26 +2,30 @@
 
 | | |
 |---|---|
-| Status | **Frozen 1.0** — encodings, operand rules, trap/SYS detail and the §15 register are final for the 1.x line; changing an encoding takes a new ISA revision and, when it touches the ABI, an ADR in `..\krcompiler` |
-| Date | 2026-11-22T00:25:00-08:00 |
-| Approval | §15's sixteen decisions approved by the owner, 2026-11-21; changing one is an ISA change under the plan's change policy |
+| Status | **1.2** — adds the timer compare interrupt (vector 6) and the §14.1 timer contract, and restricts the §14 I/O window to aligned 16-bit accesses to listed registers; the instruction encodings remain frozen at 1.0; changing an encoding takes a new ISA revision and, when it touches the ABI, an ADR in `..\krcompiler` |
+| Date | 2026-12-22T18:35:36-08:00 |
+| Approval | §15's sixteen decisions approved by the owner, 2026-11-21; the 1.1 timer interrupt/timer contract and the 1.2 aligned-16-bit-only MMIO rule were approved by the owner, 2026-12-22; changing a decision is an ISA change under the plan's change policy |
 | Authority | `kr216-plan.md` v0.11 (D1–D34) fixes the shape; this document fixes the exact encodings and semantics the plan delegates to it |
 | Applies to | `kr216`, `kr216-dis`, the krcompiler assembler/encoder, and the kr216 image loader |
 | Open items | section 15 lists every decision this document records that the plan leaves to it, and section 16 what is deferred |
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-**Version 1.0** freezes this document: every encoding in Appendix A decodes to the instruction
-recorded there and every short form matches its `F0` equivalent, proven by
-`tests/vector_test.cpp` and `tests/canonical_test.cpp`; the semantics are pinned by
-`machine_test`, `modes_test`, `fp_test`, `frames_test`, `traps_test` and `fuzz_test`. Section 16
-is what a later revision may add. A change is a new version with a row below.
+**Version 1.2** keeps the encodings frozen at 1.0, adds the timer compare interrupt and the
+§14.1 timer contract, and makes §14 accept only aligned 16-bit accesses to its listed
+registers: every encoding in Appendix A decodes to the instruction recorded there and every
+short form matches its `F0` equivalent, proven by `tests/vector_test.cpp` and
+`tests/canonical_test.cpp`; the semantics are pinned by `machine_test`, `modes_test`,
+`fp_test`, `frames_test`, `traps_test` and `fuzz_test`. Section 16 is what a later revision
+may add. A change is a new version with a row below.
 
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-11-21 | First draft: classes, operand rules, trap and SYS detail. |
 | 0.2 | 2026-11-22 | §15 register approved; three Appendix A vectors corrected to the documented encodings (`f2i`, the generic `ld`, the generic `mov`). |
 | 1.0 | 2026-11-22 | Frozen: every Appendix A vector passes and no encoding or §15 decision changes in the 1.x line. |
+| 1.1 | 2026-12-22 | Timer compare interrupt (vector 6) and §14.1 timer contract: free-running counter, compare pending latch, delivery masks and precedence, CONTROL/COMPARE read as 0. Encodings unchanged. |
+| 1.2 | 2026-12-22 | Word-only MMIO: §14 accepts only aligned 16-bit accesses to listed registers; byte, odd, unlisted, 32/64-bit and boundary-overlapping accesses trap vector 4 before side effects. A 16-bit access calls the register once. Encodings unchanged. |
 
 ## 1. Notation
 
@@ -97,8 +101,9 @@ exists for guest code and for a future trap-flag debugger.
 ### 2.3 Memory
 
 64 KiB, byte-addressable, little-endian. All address arithmetic wraps modulo 65536.
-8-bit and 16-bit accesses are architectural; unaligned accesses execute correctly.
-Instructions may cross any byte boundary.
+In RAM, 8-bit and 16-bit accesses are architectural; unaligned accesses execute
+correctly. Instructions may cross any byte boundary. The I/O window is different:
+section 14 defines only aligned 16-bit accesses to its listed registers.
 
 The default map is the platform profile in `kr216-plan.md` §7.2. The machine enforces
 two windows: any access in `0x0000`–`0x00FF` and any access in `0xFF80`–`0xFFFF` raises an
@@ -648,9 +653,9 @@ round-to-nearest-even.
 | 1 | breakpoint | `BRK`, or the single-step trap when T is set |
 | 2 | illegal instruction | reserved or unallocated encoding, non-zero reserved field |
 | 3 | illegal operand | divide by zero, invalid float↔integer conversion, unknown `SYS` number |
-| 4 | address error | access in the null page, the reserved window, or an undefined I/O register |
+| 4 | address error | access in the null page, the reserved window, an undefined I/O register, or an I/O access that is not aligned 16-bit to a listed register |
 | 5 | external interrupt | reserved; no source in v1 |
-| 6 | timer interrupt | reserved; no source in v1 |
+| 6 | timer interrupt | pending timer compare match, delivered after a retired instruction (section 14.1) |
 | 7 | console interrupt | reserved; no source in v1 |
 | 8–15 | reserved | no source in v1 |
 
@@ -660,6 +665,11 @@ At most one trap is raised per instruction. When more than one condition applies
 lowest-numbered vector wins after the ordering illegal instruction < illegal operand <
 address error; a fetch of an illegal encoding is therefore reported before any operand
 check.
+
+The timer interrupt (vector 6) is delivered only after a retired instruction, when a
+compare match is pending, `CONTROL` bit 1 is set and `I` is set. A fault from the
+instruction and the vector-1 trace breakpoint take precedence over the timer interrupt
+and leave the timer pending.
 
 ### 11.3 Entry
 
@@ -674,9 +684,9 @@ PC = word at 0x0100 + 2 * vector
 ```
 
 The saved PC is the address of the faulting instruction, not the next one, so a handler
-that wants to resume past a `BRK` must add 1 to `[EFP+2]` before `IRET`. The trace trap is
-the one exception: it is taken after the instruction has completed and its saved PC is the
-next instruction's address, so `IRET` resumes there and the trace flag re-arms. If the frame
+that wants to resume past a `BRK` must add 1 to `[EFP+2]` before `IRET`. The trace trap and
+the timer interrupt are taken after the instruction has completed and save the next
+instruction's address, so `IRET` resumes there and the trace flag re-arms. If the frame
 push itself falls in the null page or the reserved window, the machine halts: there is no
 double-fault path.
 
@@ -810,26 +820,50 @@ and SYS 6.
 
 ## 14. Memory-mapped I/O
 
-Registers are 16 bits wide unless stated. An access in `0xFF00`–`0xFF7F` to an address not
-listed here raises an address-error trap (vector 4).
+Registers are 16 bits wide unless stated. Only an aligned 16-bit access to a listed
+register — an even address in `0xFF00`–`0xFF7F` in the table below — is defined. Any other
+access whose span touches `0xFF00`–`0xFF7F` (an 8-bit access, an odd or unlisted address,
+a 32- or 64-bit access, or an access straddling either window boundary) raises an
+address-error trap (vector 4) with the requested base address and width and the
+read/write direction, before any register has a side effect. A 16-bit access invokes the
+register once: a store to `OUT` writes its low byte once, and a load of `IN` consumes one
+input byte.
 
 | Address | Device | Register |
 |---|---|---|
-| `0xFF00` | Console | `OUT`: write the low byte to the output stream |
-| `0xFF02` | Console | `IN`: read the next input byte, zero-extended |
-| `0xFF04` | Console | `STATUS`: bit 0 RX_READY, bit 1 TX_READY, bit 2 OVERRUN |
-| `0xFF10` | Timer | 16-bit counter |
-| `0xFF12` | Timer | 16-bit compare |
-| `0xFF14` | Timer | control: bit 0 enable, bit 1 interrupt enable |
+| `0xFF00` | Console | `OUT`: write-only; a 16-bit store writes the low byte to the output stream once |
+| `0xFF02` | Console | `IN`: a 16-bit load consumes the next input byte, zero-extended; writes are ignored |
+| `0xFF04` | Console | `STATUS`: a 16-bit load returns bit 0 RX_READY, bit 1 TX_READY, bit 2 OVERRUN; writes are ignored |
+| `0xFF10` | Timer | 16-bit counter; readable and writable |
+| `0xFF12` | Timer | 16-bit compare; write-only, reads 0 |
+| `0xFF14` | Timer | control: bit 0 reserved (no effect), bit 1 interrupt enable; write-only, reads 0 |
 | `0xFF20` | System | write any value to halt |
 | `0xFF22` | System | write any value to reset the machine |
 | `0xFF24` | System | free-running cycle counter, low word |
 | `0xFF26` | System | free-running cycle counter, high word |
 | `0xFF30`–`0xFF7F` | future | reserved; traps |
 
-Reads of `OUT`, the timer control and compare, or the halt/reset registers return 0.
-Console status bits match `krdbg::ComPortStatus`. Polled I/O in v1: no device raises an
-interrupt.
+Reads of `OUT`, the timer control and compare, or the halt/reset registers return 0. The
+timer counter remains readable. Console status bits match `krdbg::ComPortStatus`. The
+timer is the only interrupt source in v1; section 14.1 gives its contract.
+
+### 14.1 Timer
+
+- `COUNTER` (`0xFF10`) is free-running. It increments by one after every retired
+  instruction while the machine is running, regardless of `CONTROL` bit 0. A write sets
+  the counter; the writing instruction's own increment still follows it.
+- A compare event occurs when the new counter value equals `COMPARE` (`0xFF12`) after a
+  retired increment. `COMPARE = 0` therefore matches when the counter wraps to 0.
+- A compare event sets one pending latch, regardless of the masks. Repeated matches while
+  the latch is set coalesce into it.
+- The pending latch is delivered as the timer interrupt (vector 6) after a retired
+  instruction when `CONTROL` bit 1 is set and `I` is set. Delivery enters vector 6 with
+  the standard trap entry (section 11.3), saving the next instruction's PC, and clears the
+  latch. `CONTROL` and `COMPARE` read as 0.
+- A fault from the instruction, or the vector-1 trace breakpoint, takes precedence over
+  the timer interrupt and leaves the latch pending.
+- Reset clears the counter, compare, control and the pending latch. `CONTROL` bit 0 is
+  reserved: writes store it, it has no effect, and it does not gate the counter.
 
 ## 15. Decisions recorded here
 
@@ -837,10 +871,12 @@ The plan fixes the shape and leaves these to this document. Each is normative fr
 revision; changing one is an ISA change and takes the plan's change policy.
 
 1. **Vector numbering.** 1 breakpoint, 2 illegal instruction, 3 illegal operand, 4 address
-   error, 5–7 interrupt sources reserved, 8–15 unused. The plan fixes only vector 3.
+   error, 5 external interrupt reserved, 6 timer interrupt, 7 console interrupt reserved,
+   8–15 unused. The plan fixes only vector 3.
 2. **Trap entry order and the saved PC.** The frame is `{EFP, PC, flags}` at ascending
    addresses, EFP points at it, `I` is cleared, and the saved PC is the faulting
-   instruction's address.
+   instruction's address; the trace trap and timer interrupt save the next instruction's
+   address because they are taken after the instruction completes.
 3. **`F0` opcode allocation** (0x00–0x1A) and the specifier byte layout `0 MMM RRRR`.
 4. **`F0` operand rules:** specifier 1 is the data/destination register and specifier 2 the
    source, base or target, matching `Ra`/`Rb` in the Compact class; at most one operand may
@@ -865,7 +901,8 @@ revision; changing one is an ISA change and takes the plan's change policy.
 13. **`SYS` numbering** 0–4 and the reserved-5+ trap, extended by sections 13.1–13.3:
     the display binding 5, the family memory hypercall 6, the file host services 35-39
     and millisecond sleep 64 (kr32's numbers) leave 7-34 and 40-63 reserved.
-14. **MMIO register offsets** in section 14.
+14. **MMIO register offsets and access shape** in section 14: aligned 16-bit accesses to
+    the listed registers only.
 15. **Undefined I/O addresses trap** rather than reading zero.
 16. **`BRK`'s resumability rule:** the handler advances the saved PC by hand.
 
@@ -885,7 +922,8 @@ revision; changing one is an ISA change and takes the plan's change policy.
 - **An unsigned high-word multiply (`MULHU`)** — free `F0` byte 0x1B, if the correction
   sequence in 10.2 measures too expensive.
 - **Remainder instruction** — see 15.12.
-- **Interrupt sources** — vectors 5–7 exist but nothing raises them.
+- **Other interrupt sources** — vectors 5 (external) and 7 (console) are reserved; vector
+  6 is the timer interrupt of section 14.1.
 
 ## Appendix A — Encoding vectors
 

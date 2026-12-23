@@ -17,11 +17,17 @@ case "$preset" in
     *sanitize*) section="sanitize" ;;
     *) section="default" ;;
 esac
-# The ARM64 suite omits the two x64-only path/font goldens; its table is
-# the same except for those rows. A missing arch section falls back to the
-# all-platform one.
+# Linux x64 has one Linux-only SDL row, so its own default section takes
+# precedence. The ARM64 suite omits the two x64-only path/font goldens; its
+# table is the same except for those rows. A missing arch section falls back
+# to the all-platform one.
 machine="$(uname -m 2>/dev/null || echo unknown)"
 case "$machine" in
+    x86_64|amd64)
+        if [ "$section" = "default" ] && grep -qxF "[linux]" "$table"; then
+            section="linux"
+        fi
+        ;;
     aarch64|arm64|ARM64)
         if [ "$section" = "default" ]; then
             arch_section="arm64"

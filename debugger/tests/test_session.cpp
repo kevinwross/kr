@@ -280,6 +280,29 @@ KRDBG_TEST(session_breakpoints_disable_and_run_to) {
     CHECK(scene.session->breakpoints().empty());
 }
 
+KRDBG_TEST(session_unresolved_run_to_line_does_not_execute) {
+    Scene scene;
+    const std::uint64_t before_pc = scene.target_->pc();
+    const std::uint64_t before_executed =
+        scene.target_->instructions_executed();
+
+    // A missing file and a line with no line-table record both have nothing to
+    // run to. The guard must not execute at all, and the temporary breakpoint
+    // must not be left behind.
+    for (const auto& [file, line] :
+         std::vector<std::pair<std::string, int>>{{"missing.c", 1},
+                                                  {"main.c", 9999}}) {
+        const StopResult result = scene.session->run_to_line(file, line);
+        CHECK_EQ(result.kind, StopKind::Unresolved);
+        CHECK(result.message.find("no executable address") !=
+              std::string::npos);
+        CHECK_EQ(scene.target_->pc(), before_pc);
+        CHECK_EQ(scene.target_->instructions_executed(), before_executed);
+        CHECK_EQ(scene.session->stats().instructions, 0U);
+        CHECK(scene.session->breakpoints().empty());
+    }
+}
+
 KRDBG_TEST(session_line_breakpoint_arms_every_cloned_location) {
     // The compiler emits one copy of a member function per derived type; each
     // copy repeats the source line. A line breakpoint must arm at every record,

@@ -43,6 +43,35 @@ inline constexpr std::uint32_t kFramebufferStride = kFramebufferWidth * 4;
 inline constexpr std::uint32_t kFramebufferSurfaceBytes =
     kFramebufferWidth * kFramebufferHeight * 4;
 
+// The device-register window (0xFFF0_0000..0xFFFE_FFFF) is separate from the
+// VRAM aperture below it. Only an aligned 32-bit access wholly inside this
+// window is valid: any 8/16-bit access, unaligned 32-bit access, or access
+// that crosses the window boundary traps #GP before a device handler runs.
+[[nodiscard]] inline constexpr bool in_register_window(std::uint32_t address) noexcept {
+    return address >= kDeviceBase &&
+           static_cast<std::uint64_t>(address) <
+               static_cast<std::uint64_t>(kDeviceBase) + kDeviceWindow;
+}
+
+// True when [address, address + width) intersects the register window, even
+// when it starts before or spills past the window boundary. 64-bit arithmetic
+// keeps an end-of-address-space access from wrapping into the window.
+[[nodiscard]] inline constexpr bool spans_register_window(
+    std::uint32_t address, std::uint32_t width) noexcept {
+    if (width == 0) return false;
+    const std::uint64_t first = address;
+    const std::uint64_t last = first + width;
+    return last > kDeviceBase &&
+           first < static_cast<std::uint64_t>(kDeviceBase) + kDeviceWindow;
+}
+
+// An aligned 32-bit access wholly inside the register window.
+[[nodiscard]] inline constexpr bool is_register_word(std::uint32_t address) noexcept {
+    return (address & 3U) == 0U && address >= kDeviceBase &&
+           static_cast<std::uint64_t>(address) + 4U <=
+               static_cast<std::uint64_t>(kDeviceBase) + kDeviceWindow;
+}
+
 class Device {
 public:
     virtual ~Device() = default;
@@ -137,9 +166,13 @@ private:
 
 class SerialDevice final : public Device {
 public:
-    static constexpr std::uint32_t Data = 0x00;
+    // Word-only registers. RX consumes on read and ignores writes; STATUS is
+    // W1C for overrun; PEEK is non-consuming and write-ignored; TX transmits on
+    // write and reads as zero.
+    static constexpr std::uint32_t Rx = 0x00;
     static constexpr std::uint32_t Status = 0x04;
     static constexpr std::uint32_t Peek = 0x08;
+    static constexpr std::uint32_t Tx = 0x0C;
     static constexpr std::uint32_t RxReady = 1U << 0;
     static constexpr std::uint32_t TxReady = 1U << 1;
     static constexpr std::uint32_t Overrun = 1U << 2;
@@ -151,7 +184,7 @@ public:
 
     [[nodiscard]] bool push_input(std::uint8_t byte);
     void push_input(std::string_view text);
-    // Called when the guest reads DATA and the receive queue is empty. The
+    // Called when the guest reads RX and the receive queue is empty. The
     // callback may push a line; it must not re-enter the device.
     void set_input_refill(std::function<void()> refill) {
         input_refill_ = std::move(refill);
@@ -451,6 +484,10 @@ public:
     void attach_machine(Machine& machine);
     void set_irq_handler(std::function<void(std::uint32_t)> handler);
     [[nodiscard]] bool has_irq_handler() const { return static_cast<bool>(irq_handler_); }
+    // True for both the VRAM aperture and the device-register window. The
+    // register window is word-only; use in_register_window /
+    // spans_register_window / is_register_word for the width and alignment
+    // rules, not this broad address predicate.
     [[nodiscard]] bool contains(std::uint32_t address) const;
     [[nodiscard]] bool read32(std::uint32_t address, std::uint32_t& value);
     [[nodiscard]] bool write32(std::uint32_t address, std::uint32_t value);

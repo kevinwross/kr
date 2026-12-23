@@ -228,6 +228,15 @@ struct DebugSession::Impl {
         return kInvalidBreakpoint;
     }
 
+    [[nodiscard]] bool breakpoint_resolved(BreakpointId id) const {
+        for (const Breakpoint& breakpoint : breakpoints) {
+            if (breakpoint.id == id) {
+                return breakpoint.resolved;
+            }
+        }
+        return false;
+    }
+
     BreakpointId add_address(std::uint64_t address, bool temporary);
     BreakpointId add_line(std::string_view file, int line, bool temporary);
     void remove_breakpoint(BreakpointId id);
@@ -701,6 +710,18 @@ StopResult DebugSession::run_to_address(std::uint64_t address) {
 
 StopResult DebugSession::run_to_line(std::string_view file, int line) {
     const BreakpointId id = impl_->add_line(file, line, true);
+    if (!impl_->breakpoint_resolved(id)) {
+        // A source line with no line-table record has nothing to run to. Do not
+        // execute the instruction guard only to report a misleading budget
+        // stop; leave the machine untouched and say why.
+        impl_->remove_breakpoint(id);
+        // The UI arms a one-shot skip before run-to; no instruction ran, so the
+        // next real step/run must still see the breakpoint at the current PC.
+        impl_->clear_breakpoint_skip();
+        return StopResult{StopKind::Unresolved,
+                          "no executable address for " + std::string(file) +
+                              ":" + std::to_string(line)};
+    }
     const StopResult result = run(kRunGuard);
     impl_->remove_breakpoint(id);
     return result;

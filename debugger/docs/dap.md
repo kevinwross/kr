@@ -143,11 +143,18 @@ restart, step back, disassemble, write memory, loaded sources, sourceReference
 * A DAP thread id is a 1-based index over the target's context list (the first
   context is thread 1), not the target's own context id: kr32 numbers its single
   context 1 and kr232 numbers it 0, and a client sees the same ids either way.
+  Mapping an id that is not in the target's context list is an internal
+  invariant breach: the server writes a diagnostic to stderr and aborts rather
+  than silently reusing thread 1.
 * Frame ids and scope/variables references are allocated by the server in
   request order; a client must use the ids from the response, not assume values.
   The first frame of the first `stackTrace` is frame id 1 and the first Locals
   scope is variablesReference 100, which is what the scripted CTest transcript
-  relies on.
+  relies on. References are valid only while the stop that produced them is
+  current: `continue`/`next`/`stepIn`/`stepOut` clear them, and each table keeps
+  at most 1,024 entries, evicting the oldest first. A client that receives
+  `scopes needs a frameId from stackTrace` or `unknown variablesReference`
+  re-requests `stackTrace`/`scopes`/`variables`.
 * A breakpoint id is the `DebugSession` breakpoint id.
 
 ## Gaps

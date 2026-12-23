@@ -43,6 +43,12 @@ namespace {
 constexpr long long kRunBudget = 10'000'000;
 constexpr long long kGlobalsVariablesReference = 1;
 constexpr long long kMaxMessageBytes = 64 * 1024 * 1024;
+// Frame and variable references are only valid while stopped. They are also
+// bounded independently of resume so a client polling stackTrace/variables at
+// one stop cannot grow the maps for the session lifetime; the least recently
+// allocated entries are evicted first and the client can re-request them.
+constexpr std::size_t kMaxFrameReferences = 1024;
+constexpr std::size_t kMaxVariableGroups = 1024;
 
 std::string trim_copy(std::string text) {
     const auto not_space = [](unsigned char ch) { return !std::isspace(ch); };
@@ -351,7 +357,15 @@ struct Server::Impl {
                 return static_cast<long long>(index) + 1;
             }
         }
-        return 1;
+        // Invariant: every caller passes either a context returned by
+        // contexts() (resolve_thread / handle_threads) or the selected
+        // context, which ensure_context keeps in that list. Returning 1 here
+        // silently conflated unknown contexts; make the breach loud in every
+        // build (assert alone would vanish under NDEBUG).
+        std::fprintf(stderr,
+                     "krdbg: DAP thread_id_for: unknown context %u\n",
+                     static_cast<unsigned>(context));
+        std::abort();
     }
     bool resolve_thread(const Json& request, std::uint32_t& context) const;
     bool select_thread(std::uint32_t context);
@@ -368,6 +382,8 @@ struct Server::Impl {
     bool find_register(std::string_view name, const RegisterDef*& definition,
                        std::string& group, int& index);
     long long store_members(std::vector<MemberView> members);
+    long long store_group(VariablesGroup group);
+    void clear_references();
     [[nodiscard]] std::optional<std::string> read_source_file(
         const std::string& path) const;
     [[nodiscard]] std::string canonical_source_path(const std::string& path) const;
@@ -831,6 +847,9 @@ void Server::Impl::handle_stack_trace(const Json& request) {
         }
         const FrameView& frame = stack[index];
         const long long frame_id = next_frame_id++;
+        if (frame_refs.size() >= kMaxFrameReferences) {
+            frame_refs.erase(frame_refs.begin());
+        }
         frame_refs[frame_id] = FrameRef{context, static_cast<int>(index)};
         Json entry = Json::object();
         entry.set("id", Json::integer(frame_id));
@@ -886,8 +905,7 @@ void Server::Impl::add_register_scope(std::uint32_t context, Json& scopes) {
     if (group.registers.empty()) {
         return;
     }
-    const long long reference = next_variables_reference++;
-    variable_groups[reference] = std::move(group);
+    const long long reference = store_group(std::move(group));
     Json scope = Json::object();
     scope.set("name", Json::string("Registers"));
     scope.set("variablesReference", Json::integer(reference));
@@ -915,8 +933,7 @@ void Server::Impl::handle_scopes(const Json& request) {
         group.kind = VariablesGroup::Kind::Locals;
         group.thread = frame.thread;
         group.frame = frame.frame;
-        const long long reference = next_variables_reference++;
-        variable_groups[reference] = std::move(group);
+        const long long reference = store_group(std::move(group));
         Json scope = Json::object();
         scope.set("name", Json::string("Locals"));
         scope.set("variablesReference", Json::integer(reference));
@@ -943,9 +960,21 @@ long long Server::Impl::store_members(std::vector<MemberView> members) {
     VariablesGroup group;
     group.kind = VariablesGroup::Kind::Members;
     group.members = std::move(members);
+    return store_group(std::move(group));
+}
+
+long long Server::Impl::store_group(VariablesGroup group) {
     const long long reference = next_variables_reference++;
     variable_groups[reference] = std::move(group);
+    while (variable_groups.size() > kMaxVariableGroups) {
+        variable_groups.erase(variable_groups.begin());
+    }
     return reference;
+}
+
+void Server::Impl::clear_references() {
+    frame_refs.clear();
+    variable_groups.clear();
 }
 
 Json Server::Impl::variable_entry(const VariableView& variable) {
@@ -1342,6 +1371,11 @@ void Server::Impl::report_stop(const StopResult& result, bool stepped) {
     case StopKind::Interrupted:
         reason = "pause";
         break;
+    case StopKind::Unresolved:
+        // Not produced by the DAP request set (which has no run-to-line); keep
+        // the mapping exhaustive without inventing a guest exception.
+        reason = "pause";
+        break;
     case StopKind::Fault:
         reason = "exception";
         break;
@@ -1419,6 +1453,9 @@ void Server::Impl::handle_continue(const Json& request, bool step,
         }
     }
     write_response(request, Json::object());
+    // References name frames and variables of the stop being left; the guest
+    // is about to run, so they cannot remain valid.
+    clear_references();
     // Continue/step from a breakpoint stop executes the breakpoint instruction
     // once; otherwise the synchronous continue would stop at the same PC.
     session.resume_over_current_breakpoint();

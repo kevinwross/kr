@@ -1,3 +1,7 @@
+#if defined(_MSC_VER)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <krcm/app/app.h>
 #include <krcm/app/reader.h>
 #include <krcm/surface2/model.h>
@@ -39,6 +43,41 @@ int run_line(std::initializer_list<std::string_view> args) {
     std::vector<std::string_view> argv(args.begin(), args.end());
     app::RunContext context;
     return app::run(argv, *application, context);
+}
+
+struct CapturedRun {
+    int status = -1;
+    std::string error;
+};
+
+// Same as run_line, but collects the driver's stderr (the one-line usage
+// diagnostic). The file lives in the test's working directory, not the system
+// temp directory, because the test runs under the workspace write boundary.
+CapturedRun run_captured(std::initializer_list<std::string_view> args) {
+    CapturedRun result;
+    auto application = app::make_app();
+    check(application != nullptr, "make_app returns an app for a captured run");
+    if (!application) {
+        return result;
+    }
+    constexpr const char* kErrorFile = "kr32-app-test-stderr.txt";
+    std::FILE* err = std::fopen(kErrorFile, "w+b");
+    if (err == nullptr) {
+        check(false, "open the captured stderr file");
+        return result;
+    }
+    std::vector<std::string_view> argv(args.begin(), args.end());
+    app::RunContext context;
+    context.err = err;
+    result.status = app::run(argv, *application, context);
+    std::fflush(err);
+    std::rewind(err);
+    char buffer[1024];
+    const std::size_t got = std::fread(buffer, 1, sizeof(buffer), err);
+    result.error.assign(buffer, got);
+    std::fclose(err);
+    std::remove(kErrorFile);
+    return result;
 }
 
 void check_coverage() {
@@ -89,6 +128,42 @@ int main(int argc, char** argv) {
         check(run_line({"kr32", "vm", "--display", "null", "--dump", "disassembly", "--max-steps", "10",
                         image}) == 0,
               "vm --dump disassembly exits 0");
+
+        // Range checks must run against the real image with the headless display:
+        // with a missing image (or the default window on a headless host) an
+        // unfixed binary would also return 125, which would prove nothing.
+        const auto expect_out_of_range = [&](const char* option, const char* value,
+                                             const char* maximum) {
+            const std::string name = std::string("--") + option;
+            const CapturedRun run =
+                run_captured({"kr32", "vm", image, "--display", "null", name, value});
+            check(run.status == 125,
+                  (std::string(option) + " out-of-range value is a usage error").c_str());
+            const std::string expected = "kr32: invalid value for '" + name + "': '" +
+                                         value + "' (out of range: at most " +
+                                         maximum + ")";
+            check(run.error.find(expected) != std::string::npos,
+                  (std::string(option) +
+                   " out-of-range diagnostic names the limit")
+                      .c_str());
+        };
+        expect_out_of_range("base", "4294967296", "4294967295");
+        expect_out_of_range("ram", "4294967296", "4294967295");
+        expect_out_of_range("fs-quota", "4294967296", "4294967295");
+        expect_out_of_range("break", "4294967296", "4294967295");
+        expect_out_of_range("watch", "4294967296", "4294967295");
+        expect_out_of_range("watch-page", "4294967296", "4294967295");
+        expect_out_of_range("break-max", "4294967296", "4294967295");
+        expect_out_of_range("break-line", "4294967296", "2147483647");
+        expect_out_of_range("run", "4294967296", "2147483647");
+        expect_out_of_range("frames", "4294967296", "2147483647");
+    }
+    if (argc > 2) {
+        const std::string exit_image(argv[2]);
+        // A guest status above 8 bits reaches the driver whole; masking it would
+        // turn 300 into 44.
+        check(run_line({"kr32", "vm", "--display", "null", exit_image}) == 300,
+              "the guest's whole-word status is the driver's status");
     }
 
     check(run_line({"kr32", "vm"}) == 125, "a missing image is a usage error");

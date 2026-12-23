@@ -23,6 +23,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -33,16 +34,6 @@
 
 namespace kr32 {
 namespace {
-
-#if 0
-vm::FileDialogCallback platform_file_dialog() {
-    return [](const kr32::FileDialogOptions& options) {
-        return platform::show_file_dialog(options);
-    };
-}
-#endif
-
-
 
 bool read_file(const std::string& path, std::vector<std::uint8_t>& bytes, std::string& error) {
     std::ifstream input(path, std::ios::binary);
@@ -55,10 +46,8 @@ bool read_file(const std::string& path, std::vector<std::uint8_t>& bytes, std::s
 }
 
 bool load_program(const std::string& path,
-                  std::uint32_t base,
                   std::vector<std::uint8_t>& bytes,
                   std::string& error) {
-    (void)base;
     return read_file(path, bytes, error);
 }
 
@@ -110,20 +99,21 @@ bool load_executable(core::Machine& machine,
         const std::uint32_t tcb =
             machine.ram_base() + machine.ram_size() - 1024U;
         for (std::size_t index = 0; index < loaded.tls_template.size(); ++index) {
-            (void)machine.write8(
-                tcb + 32U + static_cast<std::uint32_t>(index),
-                loaded.tls_template[index]);
+            if (!machine.write8(tcb + 32U + static_cast<std::uint32_t>(index),
+                                loaded.tls_template[index])) {
+                error = "cannot write the TLS template into the TCB";
+                return false;
+            }
         }
         machine.set_reg(11, tcb);
     }
     return true;
 }
 
-// The four debugging instruments described in debug-instruments.md: --watch,
-// --break, --watch-page and --watch-fp. They are parsed by the vm and os
-// subcommands and read by run_machine, so they live at file scope rather than in
-// its argument list, which every caller would otherwise thread four unused fields
-// through.
+// The debugging instruments described in debug-instruments.md: --watch,
+// --break, --watch-page, --watch-fp and the trace family. `run_image` builds one
+// per run and threads it through `run_machine`, so two runs in one process do
+// not share mutable state.
 struct DebugInstruments {
     bool watch = false;
     std::uint32_t watch_address = 0;
@@ -156,9 +146,24 @@ struct DebugInstruments {
     // labels are only as fresh as the image they came from.
     std::string symbols_path;
     std::vector<debug::FaultSymbol> symbols;
+    // Address ranges a valid return target can point into: the loaded image's
+    // allocated executable sections, or the flat image's whole range.
+    // --trace-leave reports a RET whose popped target is in none of them.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> return_ranges;
 };
 
-DebugInstruments g_debug;
+// RET's opcode is the high byte of the instruction word (isa-v1.md §12,
+// golden encoding 0x7600_0000).
+constexpr std::uint32_t kRetOpcode = 0x76U;
+
+bool in_return_range(const DebugInstruments& instruments, std::uint32_t target) {
+    for (const auto& range : instruments.return_ranges) {
+        if (target >= range.first && target < range.second) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // The fault report: the access, the instruction, the registers and the call
 // chain. `pre_sp` is the SP before the faulting step; the trap frame has already
@@ -167,7 +172,8 @@ void print_fault_report(core::Machine& machine,
                         const core::Fault& fault,
                         std::uint32_t fault_pc,
                         std::uint32_t pre_sp,
-                        std::FILE* out) {
+                        std::FILE* out,
+                        const std::vector<debug::FaultSymbol>& symbols) {
     std::fprintf(out, "FAULT %s vector=%u PC=0x%08X address=0x%08X code=0x%X",
                  fault_name(fault.kind).c_str(), fault.vector, fault_pc, fault.address,
                  fault.code);
@@ -178,13 +184,13 @@ void print_fault_report(core::Machine& machine,
     }
     std::fprintf(out, "\n");
     std::fprintf(out, "  pc 0x%08X  %s\n", fault_pc,
-                 debug::fault_label(g_debug.symbols, fault_pc).c_str());
+                 debug::fault_label(symbols, fault_pc).c_str());
     std::fprintf(out, "  fp=0x%08X sp=0x%08X r0=0x%08X r1=0x%08X r2=0x%08X r3=0x%08X\n",
                  machine.reg(7), pre_sp, machine.reg(0), machine.reg(1), machine.reg(2),
                  machine.reg(3));
     std::string note;
     std::vector<debug::FaultFrame> frames = debug::unwind_fault(
-        machine, g_debug.symbols, fault_pc, machine.reg(7), note);
+        machine, symbols, fault_pc, machine.reg(7), note);
     std::fprintf(out, "  stack:\n");
     for (std::size_t index = 0; index < frames.size(); ++index) {
         std::fprintf(out, "    #%zu 0x%08X  %s\n", index, frames[index].pc,
@@ -195,7 +201,7 @@ void print_fault_report(core::Machine& machine,
     }
     if (frames.size() < 2) {
         const std::size_t before = frames.size();
-        debug::scan_stack(machine, g_debug.symbols, pre_sp, frames);
+        debug::scan_stack(machine, symbols, pre_sp, frames);
         if (frames.size() == before) {
             std::fprintf(out, "    (no candidate return addresses)\n");
         } else {
@@ -221,6 +227,7 @@ krcm::app::Stop run_machine(core::Machine& machine,
                            bool want_transcript,
                            bool want_frame_hash,
                            const std::string& window_title,
+                           DebugInstruments& instruments,
                            krcm::app::Stats& stats_out) {
     if (setup_arguments) {
         std::string argument_error;
@@ -339,7 +346,7 @@ krcm::app::Stop run_machine(core::Machine& machine,
                 std::printf("0x%08X: 0x%08X\n", machine.pc(), word);
             }
         }
-        if (g_debug.breakpoint && machine.pc() == g_debug.break_address) {
+        if (instruments.breakpoint && machine.pc() == instruments.break_address) {
             std::printf("break at 0x%08X: r0=0x%08X r2=0x%08X r3=0x%08X r4=0x%08X "
                         "r5=0x%08X r6=0x%08X r7=0x%08X sp=0x%08X\n",
                         machine.pc(), machine.reg(0), machine.reg(2), machine.reg(3),
@@ -352,7 +359,7 @@ krcm::app::Stop run_machine(core::Machine& machine,
                                      value);
                 std::printf("  [sp+%2d] = 0x%08X\n", 4 * word, value);
             }
-            if (++g_debug.break_hits >= g_debug.break_limit) {
+            if (++instruments.break_hits >= instruments.break_limit) {
                 if (!finish_observation()) {
                     stats_out.steps = steps_taken;
                     return {krcm::app::StopKind::HostError, 0};
@@ -362,12 +369,12 @@ krcm::app::Stop run_machine(core::Machine& machine,
             }
         }
         const std::uint32_t debug_pc = machine.pc();
-        if (g_debug.trace_tail) {
+        if (instruments.trace_tail) {
             const std::size_t limit = 4096;
-            if (g_debug.recent_pc.size() == limit) {
-                g_debug.recent_pc.erase(g_debug.recent_pc.begin());
+            if (instruments.recent_pc.size() == limit) {
+                instruments.recent_pc.erase(instruments.recent_pc.begin());
             }
-            g_debug.recent_pc.push_back(debug_pc);
+            instruments.recent_pc.push_back(debug_pc);
         }
         // kr32's frame pointer is R7 (docs/abi.md:105: "R7 | Frame pointer
         // (callee-saved)"), not R13. Watching R13 here printed a counter climbing
@@ -375,14 +382,14 @@ krcm::app::Stop run_machine(core::Machine& machine,
         // confident false answer an instrument must not give.
         const std::uint32_t debug_fp_before = machine.reg(7);
         std::uint32_t debug_watched_before = 0;
-        if (g_debug.watch) {
-            (void)machine.read32(g_debug.watch_address, debug_watched_before);
+        if (instruments.watch) {
+            (void)machine.read32(instruments.watch_address, debug_watched_before);
         }
-        if (g_debug.page && g_debug.page_before.empty()) {
-            g_debug.page_before.assign(1024, 0);
+        if (instruments.page && instruments.page_before.empty()) {
+            instruments.page_before.assign(1024, 0);
             for (std::uint32_t word = 0; word < 1024; ++word) {
-                (void)machine.read32(g_debug.page_base + 4 * word,
-                                     g_debug.page_before[word]);
+                (void)machine.read32(instruments.page_base + 4 * word,
+                                     instruments.page_before[word]);
             }
         }
         const std::uint32_t debug_sp_before = machine.sp();
@@ -400,13 +407,13 @@ krcm::app::Stop run_machine(core::Machine& machine,
         // An interrupt uses the same delivery path and reports itself as a
         // SoftwareInterrupt with the interrupted PC as its address; printing those
         // as faults made a healthy boot look like a fault storm.
-        if (g_debug.trace_fault && result.kind == core::StepResult::Kind::FaultDelivered &&
+        if (instruments.trace_fault && result.kind == core::StepResult::Kind::FaultDelivered &&
             result.fault.kind != core::FaultKind::SoftwareInterrupt) {
             std::printf("fault pc=0x%08X vector=%u address=0x%08X code=0x%08X\n",
                         debug_pc, result.fault.vector, result.fault.address,
                         result.fault.code);
         }
-        if (g_debug.trace_sp && machine.sp() != debug_sp_before &&
+        if (instruments.trace_sp && machine.sp() != debug_sp_before &&
             machine.sp() >= 0x01000000U) {
             std::printf("sp-lost at pc=0x%08X: 0x%08X -> 0x%08X\n", debug_pc,
                         debug_sp_before, machine.sp());
@@ -417,15 +424,15 @@ krcm::app::Stop run_machine(core::Machine& machine,
         // step only ever sees the handler.
         std::uint32_t instruction_word = 0;
         bool bad_return = false;
-        if (g_debug.trace_leave) {
+        if (instruments.trace_leave) {
             (void)machine.read32(debug_pc, instruction_word);
-            if ((instruction_word >> 24) == 0x76U) {
+            if ((instruction_word >> 24) == kRetOpcode) {
                 std::uint32_t popped = 0;
                 (void)machine.read32(debug_sp_before, popped);
-                bad_return = popped < 0x00020000 || popped >= 0x00040000;
+                bad_return = !in_return_range(instruments, popped);
             }
         }
-        if (g_debug.trace_leave && bad_return) {
+        if (instruments.trace_leave && bad_return) {
             std::printf("leave at pc=0x%08X -> pc=0x%08X sp=0x%08X\n", debug_pc,
                         machine.pc(), debug_sp_before);
             for (int word = 0; word <= 6; ++word) {
@@ -434,28 +441,28 @@ krcm::app::Stop run_machine(core::Machine& machine,
                 std::printf("  [sp+%2d] = 0x%08X\n", 4 * word, value);
             }
         }
-        if (g_debug.watch) {
+        if (instruments.watch) {
             std::uint32_t debug_watched_after = 0;
-            (void)machine.read32(g_debug.watch_address, debug_watched_after);
+            (void)machine.read32(instruments.watch_address, debug_watched_after);
             if (debug_watched_after != debug_watched_before) {
                 std::printf("watch 0x%08X at pc=0x%08X: 0x%08X -> 0x%08X\n",
-                            g_debug.watch_address, debug_pc, debug_watched_before,
+                            instruments.watch_address, debug_pc, debug_watched_before,
                             debug_watched_after);
             }
         }
-        if (g_debug.page) {
+        if (instruments.page) {
             for (std::uint32_t word = 0; word < 1024; ++word) {
                 std::uint32_t value = 0;
-                (void)machine.read32(g_debug.page_base + 4 * word, value);
-                if (value != g_debug.page_before[word]) {
+                (void)machine.read32(instruments.page_base + 4 * word, value);
+                if (value != instruments.page_before[word]) {
                     std::printf("page 0x%08X at pc=0x%08X: 0x%08X -> 0x%08X\n",
-                                g_debug.page_base + 4 * word, debug_pc,
-                                g_debug.page_before[word], value);
-                    g_debug.page_before[word] = value;
+                                instruments.page_base + 4 * word, debug_pc,
+                                instruments.page_before[word], value);
+                    instruments.page_before[word] = value;
                 }
             }
         }
-        if (g_debug.frame_pointer && machine.reg(7) != debug_fp_before) {
+        if (instruments.frame_pointer && machine.reg(7) != debug_fp_before) {
             std::printf("fp 0x%08X -> 0x%08X at pc=0x%08X\n", debug_fp_before,
                         machine.reg(7), debug_pc);
         }
@@ -477,12 +484,14 @@ krcm::app::Stop run_machine(core::Machine& machine,
             // double fault, so report the preserved origin instead.
             if (result.fault.kind != core::FaultKind::None) {
                 print_fault_report(machine, machine.fault_origin(), debug_pc,
-                                   debug_sp_before, report_stream());
+                                   debug_sp_before, report_stream(),
+                                   instruments.symbols);
             }
             break;
         }
         std::FILE* const fault_out = report_stream();
-        print_fault_report(machine, result.fault, debug_pc, debug_sp_before, fault_out);
+        print_fault_report(machine, result.fault, debug_pc, debug_sp_before, fault_out,
+                           instruments.symbols);
         print_machine(machine, fault_out);
         if (!finish_observation()) {
             stats_out.steps = steps_taken;
@@ -509,13 +518,15 @@ krcm::app::Stop run_machine(core::Machine& machine,
 
     std::FILE* const out = report_stream();
     print_machine(machine, out);
+    // The guest's own status is the whole 32-bit word (cli-contract.md §5);
+    // kr232 and kr216 pass the whole word too.
     const int exit_code = machine.exit_code_set()
-                              ? static_cast<int>(machine.exit_code() & 0xFFU)
-                              : static_cast<int>(machine.reg(0) & 0xFFU);
-    if (g_debug.trace_tail) {
+                              ? static_cast<int>(machine.exit_code())
+                              : static_cast<int>(machine.reg(0));
+    if (instruments.trace_tail) {
         std::fprintf(out, "tail: last %zu instruction addresses, oldest first\n",
-                     g_debug.recent_pc.size());
-        for (const std::uint32_t address : g_debug.recent_pc) {
+                     instruments.recent_pc.size());
+        for (const std::uint32_t address : instruments.recent_pc) {
             std::fprintf(out, "  pc=0x%08X\n", address);
         }
     }
@@ -564,24 +575,59 @@ void print_machine(const core::Machine& machine, std::FILE* out) {
 
 } // namespace
 
+namespace {
+
+// --trace-leave tests the popped target against the loaded image's executable
+// sections, so a corrupt return into data or a gap is reported while a valid
+// return into .text is not, at any link base.
+void set_container_return_ranges(const container::Image& image,
+                                 DebugInstruments& instruments) {
+    instruments.return_ranges.clear();
+    std::uint64_t alloc_begin = ~std::uint64_t{0};
+    std::uint64_t alloc_end = 0;
+    for (const container::Section& section : image.sections) {
+        if ((section.flags & container::Alloc) == 0 || section.name == ".tls" ||
+            section.size == 0) {
+            continue;
+        }
+        const std::uint64_t begin = section.address;
+        const std::uint64_t end = begin + section.size;
+        alloc_begin = std::min(alloc_begin, begin);
+        alloc_end = std::max(alloc_end, end);
+        if ((section.flags & container::Execute) != 0) {
+            instruments.return_ranges.emplace_back(begin, end);
+        }
+    }
+    if (instruments.return_ranges.empty()) {
+        // No executable section to judge by: fall back to the allocated span.
+        if (alloc_begin == ~std::uint64_t{0}) {
+            alloc_begin = image.entry;
+            alloc_end = image.entry;
+        }
+        instruments.return_ranges.emplace_back(alloc_begin, alloc_end);
+    }
+}
+
+} // namespace
+
 krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext& context,
                           krcm::app::Stats& stats) {
-    // Per-run instruments: one process runs one command, and a test may call the
-    // engine more than once in process.
-    g_debug = DebugInstruments{};
-    g_debug.symbols_path = options.debug.symbols_path;
-    g_debug.break_address = options.debug.break_address;
-    g_debug.breakpoint = options.debug.want_break;
-    g_debug.break_limit = options.debug.break_limit;
-    g_debug.watch_address = options.debug.watch_address;
-    g_debug.watch = options.debug.want_watch;
-    g_debug.page_base = options.debug.watch_page;
-    g_debug.page = options.debug.want_watch_page;
-    g_debug.frame_pointer = options.debug.watch_fp;
-    g_debug.trace_tail = options.debug.trace_tail;
-    g_debug.trace_leave = options.debug.trace_leave;
-    g_debug.trace_sp = options.debug.trace_sp;
-    g_debug.trace_fault = options.debug.trace_fault;
+    // Per-run instruments: a test may call the engine more than once in process,
+    // so the state is local to this run rather than a mutable file-scope global.
+    DebugInstruments instruments;
+    instruments.symbols_path = options.debug.symbols_path;
+    instruments.break_address = options.debug.break_address;
+    instruments.breakpoint = options.debug.want_break;
+    instruments.break_limit = options.debug.break_limit;
+    instruments.watch_address = options.debug.watch_address;
+    instruments.watch = options.debug.want_watch;
+    instruments.page_base = options.debug.watch_page;
+    instruments.page = options.debug.want_watch_page;
+    instruments.frame_pointer = options.debug.watch_fp;
+    instruments.trace_tail = options.debug.trace_tail;
+    instruments.trace_leave = options.debug.trace_leave;
+    instruments.trace_sp = options.debug.trace_sp;
+    instruments.trace_fault = options.debug.trace_fault;
 
     const bool trace = options.execution.trace;
     const bool stats_flag = options.observation.stats;
@@ -589,11 +635,11 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     const std::uint32_t ram_size =
         options.load.ram_size == 0 ? core::kDefaultRamSize : options.load.ram_size;
 
-    if (!g_debug.symbols_path.empty()) {
-        g_debug.symbols = debug::load_fault_symbols(g_debug.symbols_path);
-        if (g_debug.symbols.empty()) {
+    if (!instruments.symbols_path.empty()) {
+        instruments.symbols = debug::load_fault_symbols(instruments.symbols_path);
+        if (instruments.symbols.empty()) {
             std::fprintf(stderr, "kr32 vm: no function symbols in %s\n",
-                         g_debug.symbols_path.c_str());
+                         instruments.symbols_path.c_str());
             return {krcm::app::StopKind::HostError, 0};
         }
     }
@@ -639,20 +685,21 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
             return {krcm::app::StopKind::HostError, 0};
         }
-        if (g_debug.symbols.empty()) {
+        set_container_return_ranges(executable, instruments);
+        if (instruments.symbols.empty()) {
             debug::Info info;
             std::string info_error;
             if (debug::parse_info(executable, info, info_error)) {
                 for (const auto& function : info.functions) {
-                    g_debug.symbols.push_back(
+                    instruments.symbols.push_back(
                         {function.name, function.start, function.end, function.frame});
                 }
-                debug::sort_fault_symbols(g_debug.symbols);
+                debug::sort_fault_symbols(instruments.symbols);
             }
         }
     } else {
         std::vector<std::uint8_t> flat;
-        if (!load_program(options.load.program, options.load.base, flat, error)) {
+        if (!load_program(options.load.program, flat, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
             return {krcm::app::StopKind::HostError, 0};
         }
@@ -660,6 +707,9 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             std::fprintf(stderr, "kr32 vm: image does not fit at 0x%08X\n", options.load.base);
             return {krcm::app::StopKind::HostError, 0};
         }
+        instruments.return_ranges.emplace_back(options.load.base,
+                                              static_cast<std::uint64_t>(options.load.base) +
+                                                  flat.size());
         machine.reset(options.load.base);
     }
 
@@ -677,6 +727,6 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
                        &devices, options.input.console,
                        options.presentation.display, options.presentation.display_given,
                        options.observation.transcript, options.observation.frame_hash,
-                       "kr32: " + options.load.program, stats);
+                       "kr32: " + options.load.program, instruments, stats);
 }
 }  // namespace kr32

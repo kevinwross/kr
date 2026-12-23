@@ -362,7 +362,7 @@ Commands draw into a target surface inside the aperture:
 | 1 | `SET_CLIP` | x, y, w, h | intersect the clip with the target |
 | 2 | — | — | reserved; kr32's `SET_COLOR` slot, unused because colours are explicit |
 | 3 | `FILL_RECT` | x, y, w, h, colour | fill a rectangle |
-| 4 | `COPY_RECT` | source offset, x, y, w, h | copy within the target |
+| 4 | `COPY_RECT` | source offset, x, y, w, h | copy a rectangle from the aperture to the target |
 | 5 | `DRAW_LINE` | x0, y0, x1, y1, colour | Bresenham, both endpoints included |
 | 6 | `DRAW_TEXT` | x, y, pointer, length, fg, bg | **not implemented, finally**: accepted, answers `STATUS` bit 0 `ERROR`, and changes no pixels. The 10x20 atlas is not in this repository — the terminal page renders its cells from a font the UI layer owns — so a guest-visible atlas would have to be designed there first, and until it is, this is the one graphics command that refuses by design |
 | 7 | `FLIP` | — | the framebuffer `FLIP` of §5.3 |
@@ -375,15 +375,29 @@ Commands draw into a target surface inside the aperture:
 
 - Rectangles are clamped to the target and the clip, never rejected: a drawing call with a rectangle
   partly off-screen draws the part that fits and succeeds.
+- `COPY_RECT`'s `source offset` (`ARG0`) is an absolute byte offset into the 32 MiB aperture to the
+  source top-left; it is not relative to the target. Source rows are `stride` bytes apart using
+  the current target's stride, and each pixel is four little-endian bytes (XRGB8888). `x, y, w, h`
+  (`ARG1`–`ARG4`) are the destination rectangle in pixels and clamp to the target and clip like
+  any drawing rectangle. The full source span `source + (height-1)*stride + width*4` is validated
+  before any pixel is read or written; if it leaves the aperture the command sets `ERROR` and
+  changes no pixel. The copy runs through scratch, so overlapping source and destination behave
+  as if all source pixels were read before any write. A zero width or height copies nothing and
+  succeeds.
 - `SET_SURFACE` is rejected (error, no change) when the width is 0 or above 1920, the height is 0 or
   above 1080, the stride is not a multiple of 4 or below `width*4` or above 7680, the offset is not
   a multiple of 4, or `offset + height*stride` leaves the 32 MiB aperture.
 - `DRAW_TEXT` answers `STATUS` bit 0 `ERROR` and changes no pixels: the command is accepted so a caller learns that text-to-surface is not available, and the 10x20 atlas ships with the terminal page.
 - `DRAW_TEXT` is rejected when the source range `[pointer, pointer+length)` leaves RAM (the device
   region is not readable as text). Length is clamped to 4096 bytes.
-- `UPLOAD` is rejected when the source rows do not fit in RAM, when the source stride is below
-  `width*4` or not a multiple of 4, or when the destination rectangle leaves the target surface. It
-  copies `height` rows of `width*4` bytes from RAM into the surface at the surface's own stride.
+- `UPLOAD` is rejected, before any pixel is read or written, when the width or height is zero,
+  when the source rectangle leaves RAM, when the source stride is below `width*4` or not a
+  multiple of 4, or when the destination rectangle leaves the target surface. It copies `height`
+  rows of `width*4` bytes from RAM into the surface at the surface's own stride.
+- `COPY_RECT_STRIDED` is rejected, before any byte is read or written, when the width or height is
+  zero, when the source stride is not a multiple of 4 or below `width*4`, or when the source
+  rectangle leaves the 32 MiB aperture. Its destination is clamped to the target and clip like
+  any rectangle.
 - An unknown opcode sets `ERROR` and draws nothing.
 - `ERROR` is sticky until written as 1; a successful command leaves it alone.
 

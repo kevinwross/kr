@@ -2,10 +2,12 @@
 //
 // The console's output goes to stdout and the diagnostics to stderr, so a guest program's
 // bytes survive redirection. The exit status follows the guest's `exit` call, which is what a
-// test harness checks. The command line is the family's `krvm surface 1` grammar (ADR 0074,
-// (surface 2). The application layer parses the command line and fills typed options.
+// test harness checks. The command line is the family's surface 2 CLI (cli-contract.md; the
+// machine-readable spec is krcm/src/surface2/spec.cpp). The application layer parses the
+// command line and fills typed options.
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -65,16 +67,16 @@ void write_line(std::string_view text, std::FILE* out) {
 
 
 // The surface token leads the tuple so a harness can check the contract before
-// reading anything else (docs/vm-cli.md, "Invocation").
+// reading anything else (cli-contract.md).
 
 
 
 
 // The emulator's --display mode. The surface default is Window: a run with no --display and no
 // --screenshot presents in the platform window (Win32 on Windows, SDL2 on Linux), and an
-// automated caller that must not open one passes --display=null explicitly (docs/vm-cli.md,
-// "Display presentation"). The family parser validates the word against the shared display
-// enum, so every value it hands here is one of the four.
+// automated caller that must not open one passes --display null explicitly (cli-contract.md
+// section 4.5; krcm/src/surface2/spec.cpp). The family parser validates the word against the
+// shared display enum, so every value it hands here is one of the three: auto, window, null.
 
 
 // A function range from a `krc --dump-symbols` listing:
@@ -93,6 +95,10 @@ bool load_symbols(const char* path, std::vector<FunctionSymbol>& symbols) {
         std::fprintf(stderr, "kr216: cannot open symbols %s\n", path);
         return false;
     }
+    const auto bad_line = [&](const char* reason) {
+        std::fprintf(stderr, "kr216: symbols %s: %s\n", path, reason);
+        return false;
+    };
     std::string line;
     while (std::getline(stream, line)) {
         if (line.rfind("function ", 0) != 0) {
@@ -100,18 +106,26 @@ bool load_symbols(const char* path, std::vector<FunctionSymbol>& symbols) {
         }
         const std::size_t range = line.rfind(" 0x");
         if (range == std::string::npos) {
-            continue;
+            return bad_line("malformed function line (no 0xSTART-0xEND range)");
         }
         const char* numbers = line.c_str() + range + 1;
         char* parsed = nullptr;
+        errno = 0;
         const unsigned long start = std::strtoul(numbers, &parsed, 0);
         if (parsed == numbers || *parsed != '-') {
-            continue;
+            return bad_line("malformed function range");
+        }
+        if (errno == ERANGE || start > 0xFFFFUL) {
+            return bad_line("function range is outside 0x0000-0xFFFF");
         }
         const char* end_text = parsed + 1;
+        errno = 0;
         const unsigned long end = std::strtoul(end_text, &parsed, 0);
         if (parsed == end_text) {
-            continue;
+            return bad_line("malformed function range");
+        }
+        if (errno == ERANGE || end > 0xFFFFUL) {
+            return bad_line("function range is outside 0x0000-0xFFFF");
         }
         symbols.push_back({line.substr(9, range - 9),
                            static_cast<std::uint16_t>(start),
@@ -149,6 +163,7 @@ const char* trap_name(kr216::TrapCode code) {
     case kr216::TrapCode::IllegalInstruction: return "illegal instruction";
     case kr216::TrapCode::IllegalOperand: return "illegal operand";
     case kr216::TrapCode::AddressError: return "address error";
+    case kr216::TrapCode::TimerInterrupt: return "timer interrupt";
     }
     return "trap";
 }

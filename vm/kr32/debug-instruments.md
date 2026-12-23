@@ -152,13 +152,15 @@ has already gone wrong, where the register dump is too late:
 | Option | Prints | When it helps |
 | --- | --- | --- |
 | `--trace-tail` | the last 4096 PCs, oldest first, after a clean halt | a wild jump is visible only in the instructions before it, which the fault handler has already left; the tail is not printed when `--max-steps` stops the run with `LIMIT` |
-| `--trace-leave` | `leave at pc=… -> pc=… sp=…` and the words at `SP` | a `RET` popped a target outside the range the instrument assumes for a loaded image, `0x0002_0000..0x0003_FFFF`; a different link base makes this report every return |
+| `--trace-leave` | `leave at pc=… -> pc=… sp=…` and the words at `SP` | a `RET` popped a target outside the loaded image's executable sections (for a flat image, its loaded range) |
 | `--trace-sp` | `sp-lost at pc=…: … -> …` | the first step whose `SP` moved to `0x0100_0000` or above, before the trap frame is built with that `SP` |
 | `--trace-fault` | `fault pc=… vector=… address=… code=…` | every delivered fault except a software interrupt, so a healthy boot is not reported as a fault storm |
 
-`--trace-tail`, `--trace-leave`, and `--trace-sp` are heuristics tuned to the
-image range used during the hunt that produced them; read their output as a lead,
-not as a diagnosis. `--trace-fault` reads the delivery itself and is exact.
+`--trace-tail` and `--trace-sp` are heuristics tuned to the image range used
+during the hunt that produced them; read their output as a lead, not as a
+diagnosis. `--trace-leave` tests the target against the loaded executable
+sections (the flat image's range when there are no sections), and
+`--trace-fault` reads the delivery itself; both are exact.
 ## Porting notes
 
 The four options exist in `kr232`, `kr32`, `kr16` and `kr216` under the same names.

@@ -3,8 +3,8 @@
 The suite has two layers. `kr32_tests` is one doctest executable registered with
 CTest once per test source file, so `ctest -j` runs the independent suites in
 parallel. The remaining rows drive the built `kr32` executable: the CLI and the
-surface-2 application, the krc-built example images, the in-VM debugger, the OS
-boot, presentation and keyboard input, and the OS-image reproducibility checks.
+surface-2 application, the krc-built example images, the in-VM debugger, and
+presentation and keyboard input.
 
 ## Focused loop
 
@@ -41,7 +41,6 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_unit_test_bulk_memory` | The family memory hypercall (SYS 61) and the deprecated raw bulk services (77/78): block validation, copy/move/fill, rejected ranges, zero counts, paged fallback, user permissions, and the adapter path (G-218) |
 | `kr32_unit_test_text_display`, `kr32_unit_test_adapter_display` | The common display device (SYS 60) through the machine, and through the `kr32 dbg` adapter: DISPLAY view, output, bad block/range/unknown statuses, and line/key input |
 | `kr32_unit_test_guest_headers` | The guest headers under `include/kr32/` compile against the krc sysroot |
-| `kr32_unit_test_embedded_os` | The embedded BIOS and kernel pair |
 | `kr32_unit_test_version` | The version tuple agrees with [isa-v1.md](isa-v1.md)'s frozen status line |
 | `kr32_unit_test_fault_report` | Fault symbols parse and label a listing |
 | `kr32_unit_test_disassembler` | Store-family destination-first text across every address mode, with the encodings unchanged |

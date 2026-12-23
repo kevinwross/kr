@@ -60,7 +60,7 @@ static int submit(unsigned command) {
 }
 
 int gfx_copy_rect(int x, int y, int width, int height) {
-    GFX_COMMAND(1, 0);          /* the surface origin */
+    GFX_COMMAND(1, 0);          /* ARG0: absolute aperture byte offset 0 */
     GFX_COMMAND(2, x);
     GFX_COMMAND(3, y);
     GFX_COMMAND(4, width);

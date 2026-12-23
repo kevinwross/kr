@@ -8,8 +8,29 @@ and need a kernel); 46 (`thread_yield`) and 50 (`thread_self`) are answered by
 the raw VM. Vector 60 is the common display family ([display-abi.md](display-abi.md));
 vector 61 is the family memory hypercall ([memory-abi.md](../../../krcm/docs/memory-abi.md));
 vector 64 is the family millisecond sleep. Arguments are in `R0..R3`; the result
-is in `R0`. Errors are small negative values (`0xFFFFFFFF` for an unsupported or
-failed operation, `0xFFFFFFFC` for a bad argument or buffer).
+is in `R0`. Errors are small negative 32-bit values:
+
+| Value | Code | Meaning |
+| --- | --- | --- |
+| `0xFFFF'FFFF` | `-1` | unsupported operation, generic I/O failure, or failed call |
+| `0xFFFF'FFFE` | `-2` (`ENOENT`) | missing path on `open`/`unlink`/`rename`/`stat`/`truncate`/`chdir` |
+| `0xFFFF'FFFC` | `-4` | bad descriptor, argument or guest buffer |
+| `0xFFFF'FFFB` | `-5` | file quota exceeded |
+| `0xFFFF'FFF3` | `-13` (`EACCES`) | permission failure: OS denied, read-only sandbox, or read-only file system |
+| `0xFFFF'FFF2` | `-14` (`EFAULT`) | guest range fault (memory services) |
+| `0xFFFF'FFEA` | `-22` (`EINVAL`) | bad argument (memory services) |
+| `0xFFFF'FF9C` | `-100` | sandbox refusal: absolute path, `..` component, or a path escaping the root |
+
+`-2` and `-13` are the POSIX `ENOENT`/`EACCES` numbers. `-100` is a kr32
+host-ABI code with no POSIX errno name; it is kept clear of `-1`, which this
+ABI already uses for generic I/O failure. The path is resolved before a file
+is touched, so a sandbox refusal is not reported as a missing file. The file
+dialog (SYS 51) has its own status table below; its `-2` (backend unavailable)
+is a service-local status, separate from the path `ENOENT` value on the file
+services. `read` (37) and `write` (38) validate the whole guest buffer range
+before moving a byte; an unmapped or overflowing range is `0xFFFFFFFC`. `arg`
+(43) checks every guest store too: a failed write reports `0xFFFFFFFC` rather
+than a copied length.
 
 `SYSCALL` and `INT` share one dispatch path: the machine enforces the vector in
 `32..255` before consulting anything, and a vector outside that range raises
@@ -26,7 +47,7 @@ holding a character prints through SYS 33 exactly as `SYSCALL #33` does.
 | 32 | exit | code | halts the machine |
 | 33 | putchar | character | 0 |
 | 34 | getchar | — | character or `-1` |
-| 35 | open | path, flags | fd or `-1` |
+| 35 | open | path, flags | fd or negative error (`-2`, `-13`, `-100`, `-4`, `-1`) |
 | 36 | close | fd | 0 or error |
 | 37 | read | fd, buffer, count | bytes or error |
 | 38 | write | fd, buffer, count | bytes or error |
@@ -279,7 +300,9 @@ directories; `st_mtime` is the host file timestamp in seconds. `unlink` and
 
 Guest paths must be relative. Absolute paths and any `..` component are
 rejected before the path is resolved. The resolved path must remain below the
-canonical root. The host checks this on every open.
+canonical root. A path refusal is `-100`; a missing path is `-2`; a write to a
+read-only sandbox is `-13`. The host checks this on every open and on every
+other path-taking service (`unlink`, `rename`, `stat`, `truncate`, `chdir`).
 
 CLI:
 

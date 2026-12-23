@@ -275,60 +275,6 @@ bool Session::load(const container::Image& image, std::string& error) {
     return true;
 }
 
-bool Session::load_os(const container::Image& kernel,
-                      const container::Image& bios,
-                      std::string& error) {
-    error.clear();
-    const auto load_image = [&](const container::Image& image) {
-        container::LoadedImage loaded;
-        return container::load_into(machine_, image, loaded, error);
-    };
-    if (!load_image(kernel) || !load_image(bios)) {
-        return false;
-    }
-    machine_.reset();
-    if (!machine_.setup_arguments(arguments_, program_name_, error)) {
-        return false;
-    }
-    install_syscall_handler();
-    host_.reset();
-    console_.clear();
-    info_ = {};
-    std::string info_error;
-    (void)set_debug_info(kernel, info_error);
-    info_error.clear();
-    (void)set_debug_info(bios, info_error);
-    breakpoints_.clear();
-    disabled_breakpoints_.clear();
-    return true;
-}
-
-bool Session::load_raw(const std::vector<std::uint8_t>& kernel,
-                       std::uint32_t kernel_base,
-                       const std::vector<std::uint8_t>& bios,
-                       std::string& error) {
-    error.clear();
-    if (!machine_.load_image(kernel_base, kernel)) {
-        error = "kernel image does not fit at the requested base";
-        return false;
-    }
-    if (!machine_.load_image(core::kRomBase, bios)) {
-        error = "BIOS does not fit in ROM";
-        return false;
-    }
-    machine_.reset();
-    if (!machine_.setup_arguments(arguments_, program_name_, error)) {
-        return false;
-    }
-    install_syscall_handler();
-    host_.reset();
-    info_ = {};
-    console_.clear();
-    breakpoints_.clear();
-    disabled_breakpoints_.clear();
-    return true;
-}
-
 bool Session::set_debug_info(const container::Image& image,
                              std::string& error) {
     Info parsed;
@@ -362,11 +308,15 @@ bool Session::set_debug_info(const container::Image& image,
 
 void Session::install_syscall_handler() {
     machine_.set_syscall_handler([this](core::Machine& current, std::uint32_t vector) {
-        if (vector == 33) {
+        // The Session shares the host's syscall dispatcher. Only the console,
+        // input and argument vectors differ: the debugger owns its own console
+        // and input queues, and its arguments live on the Session rather than in
+        // HostOptions. Everything else is the same behaviour as a raw VM run.
+        if (vector == vm::syscall::PutChar) {
             console_.push_back(static_cast<char>(current.reg(0) & 0xFFU));
             return true;
         }
-        if (vector == 34) {
+        if (vector == vm::syscall::GetChar) {
             if (input_.empty()) {
                 current.set_reg(0, kErrorIo);
             } else {
@@ -376,65 +326,22 @@ void Session::install_syscall_handler() {
             }
             return true;
         }
-        if (vector >= 35 && vector <= 41) {
-            return host_.handle(current, vector);
-        }
-        // The common display device (SYS 60) is the same host service as under
-        // `kr32 vm`: the session's own handler used to answer only the console
-        // and file vectors, so a guest's display_* call trapped instead.
-        if (vector == 60) {
-            return host_.handle(current, vector);
-        }
-        if (vector == 32) {
-            current.halt(current.reg(0));
-            return true;
-        }
-        if (vector == 46) {
-            current.set_reg(0, 0);
-            return true;
-        }
-        if (vector == 50) {
-            current.set_reg(0, 1);
-            return true;
-        }
-        if (vector == file_dialog::Vector) {
-            return host_.handle(current, vector);
-        }
-        if (vector == vm::syscall::Memory || vector == vm::syscall::MemCopy ||
-            vector == vm::syscall::MemFill) {
-            return host_.handle(current, vector);
-        }
-        // The family millisecond sleep (SYS 64, ADR 0081) is the same host
-        // service under the debugger as under `kr32 vm`: the session's handler
-        // must not let a loaded guest's sleep fall through to the vector table.
-        if (vector == vm::syscall::Sleep) {
-            return host_.handle(current, vector);
-        }
-        if (vector == 42) {
+        if (vector == vm::syscall::Argc) {
             current.set_reg(0, static_cast<std::uint32_t>(arguments_.size()));
             return true;
         }
-        if (vector == 43) {
-            const std::uint32_t index = current.reg(0);
-            const std::uint32_t address = current.reg(1);
-            const std::uint32_t size = current.reg(2);
-            if (index >= arguments_.size() || size == 0) {
-                current.set_reg(0, 0xFFFF'FFFCU);
-                return true;
-            }
-            const std::string& argument = arguments_[index];
-            const std::uint32_t count = std::min<std::uint32_t>(
-                size - 1U, static_cast<std::uint32_t>(argument.size()));
-            for (std::uint32_t offset = 0; offset < count; ++offset) {
-                (void)current.write8(
-                    address + offset,
-                    static_cast<std::uint8_t>(argument[offset]));
-            }
-            (void)current.write8(address + count, 0);
-            current.set_reg(0, count);
-            return true;
+        if (vector == vm::syscall::Arg) {
+            return vm::dispatch_argument(current, arguments_);
         }
-        return false;
+        // The Session leaves the path/descriptor services 52..59 to the guest
+        // vector table; a raw VM run claims them in Host::handle.
+        if (vector >= vm::syscall::Unlink && vector <= vm::syscall::Dup2) {
+            return false;
+        }
+        // Exit (32), files/descriptors (35..41), file dialog (51), display (60),
+        // memory (61, 77, 78), sleep (64) and thread yield/self (46, 50) are the
+        // host's dispatch.
+        return host_.handle(current, vector);
     });
 }
 

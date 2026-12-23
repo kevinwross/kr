@@ -28,7 +28,7 @@ enum class DisplayBackend : std::uint8_t {
     // backend.
     Window,
     // The presenter's null backend: no window, deterministic, screenshot-capable.
-    // `--display=null`/`headless` selects it, and so does `--screenshot` without
+    // `--display=null` selects it, and so does `--screenshot` without
     // `--display`.
     Headless,
 };
@@ -52,6 +52,10 @@ struct DisplayOptions {
     // A binary P6 PPM path, empty for no screenshot.
     std::string screenshot;
 };
+
+// The host error text when a window is requested from a presenter package with
+// no window backend. Only the valid CLI spelling for the null backend is named.
+[[nodiscard]] const char* window_backend_unavailable_message() noexcept;
 
 // One presenter's life. The referenced Machine must outlive the host; the host is
 // pumped between machine steps by `tick` and closed once by `finish`.

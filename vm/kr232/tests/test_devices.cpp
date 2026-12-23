@@ -317,6 +317,34 @@ std::uint32_t pixel(Devices& devices, std::uint32_t offset) {
     return value;
 }
 
+void write_pixel(Devices& devices, std::uint32_t offset, std::uint32_t colour) {
+    CHECK(devices.aperture_write(Devices::kApertureBase + offset, 4, colour));
+}
+
+std::uint32_t graphics_status(Devices& devices) {
+    std::uint32_t status = 0;
+    CHECK(read_register(devices, 9, 0x28, status) == DeviceResult::Ok);
+    return status;
+}
+
+// Distinct word per pixel so a negative test can prove the destination and the
+// row beyond it were not touched.
+void paint_aperture(Devices& devices, std::uint32_t offset, std::uint32_t words) {
+    for (std::uint32_t i = 0; i < words; ++i) {
+        CHECK(devices.aperture_write(Devices::kApertureBase + offset + i * 4u, 4,
+                                     0xCAFE0000u + i));
+    }
+}
+
+void check_aperture_is_painted(Devices& devices, std::uint32_t offset,
+                               std::uint32_t words) {
+    for (std::uint32_t i = 0; i < words; ++i) {
+        std::uint32_t word = 0;
+        CHECK(devices.aperture_read(Devices::kApertureBase + offset + i * 4u, 4, word));
+        CHECK(word == 0xCAFE0000u + i);
+    }
+}
+
 }  // namespace
 
 TEST_CASE(fill_rect_draws_inside_the_selected_surface) {
@@ -402,6 +430,338 @@ TEST_CASE(upload_zero_destination_targets_the_current_back_surface) {
     submit(devices, 7, {});                         // FLIP presents that BACK
     devices.run_graphics(ram);
     CHECK(devices.committed_frame().offset == 0x001E0000u);
+}
+
+TEST_CASE(upload_rejects_a_wrapped_width_and_leaves_the_target_untouched) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // w * 4u wraps to 8 in 32 bits, which the old stride check accepted. The
+    // per-pixel writes would then run off the end of the 32 MiB VRAM vector.
+    submit(devices, 10, {0x2000, 0, 0x40000002u, 1, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);  // ERROR
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(upload_rejects_a_width_wider_than_the_target_stride) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0, 4, 2, 16});  // 4x2 target at 0, stride 16
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0, 16);
+    // w = 5 needs 20 bytes, but the row is 16; x = 4 would spill into the next row.
+    submit(devices, 10, {0x2000, 0, 5, 1, 20});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0, 16);
+}
+
+TEST_CASE(upload_rejects_a_destination_rectangle_that_leaves_the_target) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0, 4, 2, 16});  // 4x2 target at 0, stride 16
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0, 16);
+    // Three rows on a two-row target: row 2 would land past the surface end.
+    submit(devices, 10, {0x2000, 0, 4, 3, 16});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0, 16);
+}
+
+TEST_CASE(upload_rejects_a_destination_rectangle_that_leaves_the_row) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0, 4, 2, 16});  // 4x2 target at 0, stride 16
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0, 16);
+    // x = 3 is inside the 4-pixel row, but two pixels from there cross its end.
+    submit(devices, 10, {0x2000, 12, 2, 1, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0, 16);
+}
+
+TEST_CASE(upload_places_a_nonzero_destination_inside_the_target_surface) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    (void)ram.write32(0x2000, 0x00112233u);
+    (void)ram.write32(0x2004, 0x00445566u);
+    submit(devices, 8, {0, 4, 2, 16});  // 4x2 target at 0, stride 16
+    devices.run_graphics(ram);
+    // Destination 4 is the start of pixel column 1 in row 0.
+    submit(devices, 10, {0x2000, 4, 2, 1, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0) == 0);
+    CHECK(pixel(devices, 4) == 0x00112233u);
+    CHECK(pixel(devices, 8) == 0x00445566u);
+    CHECK(pixel(devices, 12) == 0);
+}
+
+TEST_CASE(upload_whose_source_leaves_ram_is_rejected_before_any_pixel_is_written) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0, 2, 2, 8});  // 2x2 target at 0, stride 8
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0, 8);
+    (void)ram.write32(0xFFF8, 0x11u);
+    (void)ram.write32(0xFFFC, 0x22u);
+    // Row 0 is in RAM; row 1 starts at 0x10000, one past its end.
+    submit(devices, 10, {0xFFF8, 0, 2, 2, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0, 8);
+}
+
+TEST_CASE(upload_rejects_zero_width_even_with_a_huge_height) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // w = 0 used to leave the outer h loop running four billion times.
+    submit(devices, 10, {0x2000, 0, 0, 0xFFFFFFFFu, 0});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(upload_rejects_zero_height) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0, 4, 2, 16});  // 4x2 target at 0, stride 16
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0, 16);
+    // A zero-height upload is refused like a zero-sized SET_SURFACE.
+    submit(devices, 10, {0x2000, 0, 2, 0, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0, 16);
+}
+
+TEST_CASE(upload_rejects_a_destination_that_leaves_the_aperture) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    // An unvalidated BACK register can name the aperture's last word; the default
+    // surface's own width and height still fit, but a two-pixel upload does not.
+    CHECK(write_register(devices, 4, 0x18, 0x01FFFFFC) == DeviceResult::Ok);  // BACK
+    paint_aperture(devices, 0x01FFFFFCu, 1);
+    submit(devices, 10, {0x2000, 0, 2, 1, 8});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x01FFFFFCu, 1);
+}
+
+TEST_CASE(copy_rect_strided_rejects_a_wrapped_width_without_allocating) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // w * 4u wraps to 0x400. The old check let it through and requested a 4 GiB
+    // scratch vector before the unchecked read.
+    submit(devices, 9, {0, 0x400, 0, 0, 0x40000100u, 1});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(copy_rect_strided_rejects_huge_dimensions_before_allocating) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // The width alone needs 8 GiB of scratch pixels; the dimensions must be
+    // refused before the vector is constructed.
+    submit(devices, 9, {0, 0, 0, 0, 0x80000000u, 0x80000000u});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(copy_rect_strided_rejects_zero_width_even_with_a_huge_height) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // w = 0 used to leave the outer h loop running four billion times.
+    submit(devices, 9, {0, 0, 0, 0, 0, 0xFFFFFFFFu});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(copy_rect_strided_rejects_zero_height) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // Stride and width are valid on their own; h = 0 is still a refusal.
+    submit(devices, 9, {0, 8, 0, 0, 2, 0});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(copy_rect_strided_rejects_a_source_span_that_leaves_the_aperture) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    paint_aperture(devices, 0x001E0000u, 8);
+    // Two 8-byte rows from the last 8 bytes of the aperture: row 1 is outside.
+    submit(devices, 9, {Devices::kApertureSize - 8u, 8, 0, 0, 2, 2});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x001E0000u, 8);
+}
+
+TEST_CASE(copy_rect_strided_reads_the_last_pixel_of_the_aperture) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    CHECK(devices.aperture_write(Devices::kApertureBase + Devices::kApertureSize - 4u, 4,
+                                 0x00ABCDEFu));
+    submit(devices, 9, {Devices::kApertureSize - 4u, 4, 0, 0, 1, 1});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x001E0000u) == 0x00ABCDEFu);
+}
+
+TEST_CASE(copy_rect_moves_a_rectangle_from_an_absolute_source_offset) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 2, 16});  // 4x2 target at aperture 0x2000
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0x2000, 8);
+    write_pixel(devices, 0x1000, 0x00112233u);
+    write_pixel(devices, 0x1004, 0x00445566u);
+    write_pixel(devices, 0x1010, 0x00778899u);
+    write_pixel(devices, 0x1014, 0x00AABBCCu);
+    // ARG0 is absolute: the source is at 0x1000, not at 0x2000 + 0x1000.
+    submit(devices, 4, {0x1000, 1, 0, 2, 2});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x2004) == 0x00112233u);
+    CHECK(pixel(devices, 0x2008) == 0x00445566u);
+    CHECK(pixel(devices, 0x2014) == 0x00778899u);
+    CHECK(pixel(devices, 0x2018) == 0x00AABBCCu);
+    // The rest of the target, and the source, are unchanged.
+    CHECK(pixel(devices, 0x2000) == 0xCAFE0000u);
+    CHECK(pixel(devices, 0x200C) == 0xCAFE0003u);
+    CHECK(pixel(devices, 0x2010) == 0xCAFE0004u);
+    CHECK(pixel(devices, 0x201C) == 0xCAFE0007u);
+    CHECK(pixel(devices, 0x1000) == 0x00112233u);
+    CHECK(pixel(devices, 0x1014) == 0x00AABBCCu);
+}
+
+TEST_CASE(copy_rect_clamps_the_destination_to_the_target) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 2, 16});  // 4x2 target at aperture 0x2000
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0x2000, 8);
+    for (std::uint32_t row = 0; row < 2; ++row) {
+        for (std::uint32_t column = 0; column < 4; ++column) {
+            write_pixel(devices, 0x1000u + row * 16u + column * 4u,
+                        0xA0000000u + row * 4u + column);
+        }
+    }
+    // Destination x=3..6, y=1..2: only (3,1) lies inside the 4x2 target.
+    submit(devices, 4, {0x1000, 3, 1, 4, 2});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x201C) == 0xA0000000u);  // (3,1) reads source (0,0)
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        if (i == 7) {
+            continue;
+        }
+        CHECK(pixel(devices, 0x2000u + i * 4u) == 0xCAFE0000u + i);
+    }
+}
+
+TEST_CASE(copy_rect_clamps_the_destination_to_the_clip) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 2, 16});  // 4x2 target at aperture 0x2000
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0x2000, 8);
+    for (std::uint32_t row = 0; row < 2; ++row) {
+        for (std::uint32_t column = 0; column < 4; ++column) {
+            write_pixel(devices, 0x1000u + row * 16u + column * 4u,
+                        0xB0000000u + row * 4u + column);
+        }
+    }
+    submit(devices, 1, {2, 0, 2, 1});  // SET_CLIP: columns 2..3, row 0
+    devices.run_graphics(ram);
+    submit(devices, 4, {0x1000, 0, 0, 4, 2});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x2008) == 0xB0000002u);
+    CHECK(pixel(devices, 0x200C) == 0xB0000003u);
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        if (i == 2 || i == 3) {
+            continue;
+        }
+        CHECK(pixel(devices, 0x2000u + i * 4u) == 0xCAFE0000u + i);
+    }
+}
+
+TEST_CASE(copy_rect_overlapping_move_reads_the_source_before_writing) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 1, 16});  // 4x1 target at aperture 0x2000
+    devices.run_graphics(ram);
+    write_pixel(devices, 0x2000, 0x11111111u);
+    write_pixel(devices, 0x2004, 0x22222222u);
+    write_pixel(devices, 0x2008, 0x33333333u);
+    write_pixel(devices, 0x200C, 0x44444444u);
+    // Copy columns 0..2 to 1..3: a forward in-place copy would repeat pixel 0.
+    submit(devices, 4, {0x2000, 1, 0, 3, 1});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x2000) == 0x11111111u);
+    CHECK(pixel(devices, 0x2004) == 0x11111111u);
+    CHECK(pixel(devices, 0x2008) == 0x22222222u);
+    CHECK(pixel(devices, 0x200C) == 0x33333333u);
+}
+
+TEST_CASE(copy_rect_rejects_a_source_span_that_leaves_the_aperture) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 2, 16});  // 4x2 target at aperture 0x2000
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0x2000, 8);
+    const std::uint32_t source = Devices::kApertureSize - 8u;
+    write_pixel(devices, source, 0x00DEADBEu);
+    // The single clipped destination pixel would read only source[0], but the
+    // full 2x2 source rectangle runs past the aperture and must be rejected.
+    submit(devices, 4, {source, 3, 1, 2, 2});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) != 0);
+    check_aperture_is_painted(devices, 0x2000, 8);
+}
+
+TEST_CASE(copy_rect_reads_a_source_ending_at_the_last_aperture_byte) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 1, 16});  // 4x1 target at aperture 0x2000
+    devices.run_graphics(ram);
+    const std::uint32_t source = Devices::kApertureSize - 4u;
+    write_pixel(devices, source, 0x00ABCDEFu);
+    submit(devices, 4, {source, 0, 0, 1, 1});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    CHECK(pixel(devices, 0x2000) == 0x00ABCDEFu);
+}
+
+TEST_CASE(copy_rect_with_a_zero_dimension_copies_nothing) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    submit(devices, 8, {0x2000, 4, 1, 16});  // 4x1 target at aperture 0x2000
+    devices.run_graphics(ram);
+    paint_aperture(devices, 0x2000, 4);
+    // Zero width with a huge height must return at once rather than spin over it.
+    submit(devices, 4, {0, 0, 0, 0, 0xFFFFFFFFu});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    check_aperture_is_painted(devices, 0x2000, 4);
+    submit(devices, 4, {0, 0, 0, 2, 0});
+    devices.run_graphics(ram);
+    CHECK((graphics_status(devices) & 1u) == 0);
+    check_aperture_is_painted(devices, 0x2000, 4);
 }
 
 TEST_CASE(the_terminal_grid_follows_the_committed_mode) {

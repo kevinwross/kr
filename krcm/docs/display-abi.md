@@ -56,8 +56,9 @@ runtime is `targets/kr32/runtime/display.c` with the trampoline in `display_call
 ## 3. Canonical argument block
 
 The canonical block is an array of little-endian 32-bit words. A command names the exact
-number of words it carries; a block of any other length is `-1`. All values are 32-bit; a
-16-bit VM zero-extends the fields it marshals (§5.2).
+number of words it carries; a block of any other length is `-1`. An unknown command number
+is `-3` whatever block it supplies (§4). All values are 32-bit; a 16-bit VM zero-extends the
+fields it marshals (§5.2).
 
 | Command | # | Canonical words | In | Out |
 |---|---:|---:|---|---|
@@ -106,8 +107,9 @@ absolute 0-based screen cells (§6.17, §6.18).
 
 `READ_LINE` and `GET_KEY` return a non-negative result instead of `0`; only `-2` means
 "nothing yet" while the source is open, and only `-4` means "nothing ever again". An unknown
-command MUST answer `-3` rather than trap. `-4` is additive for every other command: a host
-that has closed its input still answers `CLEAR`, `PUT_CHAR` and the rest normally.
+command MUST answer `-3` rather than trap, whatever words or block it supplies. `-4` is
+additive for every other command: a host that has closed its input still answers `CLEAR`,
+`PUT_CHAR` and the rest normally.
 
 ## 5. Field and buffer rules
 
@@ -248,7 +250,8 @@ leaves room.
 Returns the oldest queued key, or `-2` while the input source is open and the queue is empty.
 Once the source is closed it returns `-4` after the queued keys are drained. Key codes are
 `0x0000-0x7FFE`; the negative range of a 16-bit result is how "no key" and "input closed" are
-reported.
+reported. A host code above `0x7FFE` is out of range and is not queued (`TextDisplay::push_key`
+ignores it); it never consumes a poll.
 
 | Key | Code |
 |---|---:|
@@ -491,7 +494,7 @@ One behavioural table — [`tests/unit/display_parity_matrix.h`](../tests/unit/d
 — defines the family behaviour a guest binding must deliver, as a list of named cases over a
 `display_parity::Binding`: line editor (arming, echo, editing keys, prefill, capacity, Escape),
 end of input (`-4`, the draft and completed-line rules, queued keys, validation),
-keys (ordering and code identity), clicks (row/column/buttons, ordering, out-of-grid
+keys (ordering, code identity and the out-of-range drop), clicks (row/column/buttons, ordering, out-of-grid
 pass-through), the grid (`INFO`, `SET_GRID` resize and lock, cursor clamping, editor
 cancellation, `DISPLAY_GRID_FIXED`, host resize visibility) and — since ABI version 4 — the
 viewport (defaults, `SET_VIEWPORT` round trip and invalid/no-op/changed cases, absolute

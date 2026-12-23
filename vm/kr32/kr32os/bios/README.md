@@ -47,5 +47,6 @@ krc image --target=kr32 bios/entry.S --base=0xFFFF0000 --entry=bios_entry --flat
 with the kernel and the `.kr32` debug containers, so building the BIOS by hand is
 only for a focused experiment.
 
-The flat BIOS is loaded by `kr32 os` through `--bios` or the sibling `bios.bin`
-resolution rule.
+The flat BIOS was loaded by the retired `kr32 os` command through `--bios` or
+the sibling `bios.bin` resolution rule; the current host tree has no OS boot
+command.

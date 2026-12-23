@@ -50,8 +50,9 @@ struct Builder {
     std::uint16_t bss_address = 0x4100;
     std::uint32_t bss_size = 0;
 
-    explicit Builder(std::vector<std::uint8_t> text, std::uint32_t bss = 0, bool debug = true)
-        : bss_size(bss) {
+    explicit Builder(std::vector<std::uint8_t> text, std::uint32_t bss = 0, bool debug = true,
+                     std::uint16_t bss_addr = 0x4100)
+        : bss_address(bss_addr), bss_size(bss) {
         const std::string strings("\0.text\0.bss\0.kdbg", 18);  // trailing NUL is part of the table
         const std::uint32_t section_table = 64;
         const std::uint32_t string_offset = static_cast<std::uint32_t>(64 + 3 * 32);
@@ -150,6 +151,59 @@ void test_bss_is_zeroed() {
     check(zeroed, "nobits section is zeroed");
 }
 
+void test_nobits_size_validation() {
+    kr216::Image image;
+    std::string error;
+
+    // A huge nobits size wraps the old 32-bit `end` sum back inside the window, so parse
+    // accepted it and load() would zero-fill ~4.29 billion bytes. Parse must reject it;
+    // do not call load() here, because a regression would hang rather than fail.
+    Builder wraps_in_window(kExit42, 0xFFFFFFFFu);
+    check(!parse(wraps_in_window.data, image, error) &&
+              error.find("outside") != std::string::npos,
+          "a nobits section whose 32-bit end wraps inside the window is rejected");
+
+    Builder wraps_below_start(kExit42, 0xFFFFFFFFu, true, 0x8000);
+    check(!parse(wraps_below_start.data, image, error) &&
+              error.find("outside") != std::string::npos,
+          "a nobits section whose 32-bit end wraps below its start is rejected");
+
+    // An oversized section that does not wrap is rejected too.
+    Builder too_large(kExit42, 0xFF01u, true, 0x0100);
+    check(!parse(too_large.data, image, error) &&
+              error.find("outside") != std::string::npos,
+          "a nobits section larger than the allocated window is rejected");
+
+    // The allocated window is 0x0100-0xFEFF inclusive: a section ending exactly at the
+    // exclusive limit 0xFF00 parses, and one byte more does not.
+    Builder fits(kExit42, 0x0100u, true, 0xFE00);
+    check(parse(fits.data, image, error), "a nobits section ending at 0xFF00 parses");
+    Builder over(kExit42, 0x0101u, true, 0xFE00);
+    check(!parse(over.data, image, error) &&
+              error.find("outside") != std::string::npos,
+          "a nobits section ending one byte past 0xFF00 is rejected");
+    Builder low(kExit42, 0, true, 0x00FF);
+    check(!parse(low.data, image, error) &&
+              error.find("outside") != std::string::npos,
+          "a zero-size allocated section in the null page is rejected");
+
+    // The load path repeats the window check before its loops, so a hand-built Image
+    // cannot drive the zero-fill loop out of bounds either.
+    kr216::Image direct;
+    kr216::ImageSection huge;
+    huge.name = ".bss";
+    huge.type = 8;
+    huge.flags = 0x0001 | 0x0002;
+    huge.address = 0x4100;
+    huge.size = 0xFFFFFFFFu;
+    direct.sections.push_back(huge);
+    kr216::Machine machine;
+    std::uint8_t dummy = 0;
+    check(!kr216::load(direct, &dummy, machine, error) &&
+              error.find("outside") != std::string::npos,
+          "load rejects an oversized nobits section before looping");
+}
+
 void test_rejections() {
     std::string error;
 
@@ -197,6 +251,7 @@ void test_rejections() {
 int main() {
     test_valid_image_runs();
     test_bss_is_zeroed();
+    test_nobits_size_validation();
     test_rejections();
 
     if (failures != 0) {

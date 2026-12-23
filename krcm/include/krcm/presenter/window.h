@@ -52,6 +52,12 @@ struct Rect {
 [[nodiscard]] Rect fit_rect(int source_width, int source_height, int destination_width,
                             int destination_height) noexcept;
 
+// The destination rectangle a backend draws a presented image into: the aspect-fit
+// rectangle when `fit` is true, otherwise the whole destination area, which stretches
+// the image to it. Invalid (non-positive) inputs return an empty rectangle either way.
+[[nodiscard]] Rect present_rect(int image_width, int image_height, int client_width,
+                                int client_height, bool fit) noexcept;
+
 struct WindowConfig {
     std::string title = "krc presenter";
     // Client size in pixels requested at open.
@@ -62,7 +68,8 @@ struct WindowConfig {
     // loop but no visible surface; the null backend ignores it.
     bool hidden = false;
     // Letterbox the presented image to preserve its aspect. When false, the image
-    // is stretched to the client area.
+    // is stretched to the client area. This is the only fit setting; a presenter
+    // carries it through PresenterConfig::window.
     bool fit = true;
 };
 

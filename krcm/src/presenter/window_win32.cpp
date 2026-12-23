@@ -309,21 +309,8 @@ void Win32Window::paint() {
     RECT full{0, 0, client_width, client_height};
     FillRect(memory_dc_, &full, background);
     if (image_width_ > 0 && image_height_ > 0 && !pixels_.empty()) {
-        const Rect destination =
-            fit_rect(image_width_, image_height_, client_width, client_height);
-        if (!destination.empty()) {
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = image_width_;
-            info.bmiHeader.biHeight = -image_height_;  // top-down
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            SetStretchBltMode(memory_dc_, COLORONCOLOR);
-            StretchDIBits(memory_dc_, destination.x, destination.y, destination.width,
-                          destination.height, 0, 0, image_width_, image_height_,
-                          pixels_.data(), &info, DIB_RGB_COLORS, SRCCOPY);
-        }
+        paint_frame_win32(memory_dc_, client_width, client_height, image_width_,
+                          image_height_, pixels_.data(), fit_);
     }
     BitBlt(dc, 0, 0, client_width, client_height, memory_dc_, 0, 0, SRCCOPY);
     EndPaint(hwnd_, &paint_struct);
@@ -510,11 +497,13 @@ LRESULT Win32Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_CHAR: {
-        // Control characters arrive as the matching KeyDown; only printable
-        // characters become neutral TextInput, and the display ABI's cells are
-        // 16-bit code points.
-        const std::uint32_t codepoint = static_cast<std::uint32_t>(wparam);
-        if (codepoint >= 32 && codepoint < 0xD800) {
+        // Control characters arrive as the matching KeyDown; only one printable BMP
+        // code point (event.h) becomes neutral TextInput. WM_CHAR delivers UTF-16
+        // code units, so the surrogate halves of a non-BMP character are dropped
+        // explicitly here rather than paired or emitted as partial code points.
+        const std::uint32_t codepoint =
+            krcm::presenter::text_codepoint_from_win32(static_cast<std::uint32_t>(wparam));
+        if (codepoint != 0) {
             Event event;
             event.type = EventType::TextInput;
             event.codepoint = codepoint;
@@ -535,6 +524,30 @@ LRESULT Win32Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
 }
 
 }  // namespace
+
+void paint_frame_win32(void* memory_dc, int client_width, int client_height,
+                       int image_width, int image_height, const std::uint32_t* pixels,
+                       bool fit) {
+    if (memory_dc == nullptr || pixels == nullptr || image_width <= 0 ||
+        image_height <= 0) {
+        return;
+    }
+    const Rect destination =
+        present_rect(image_width, image_height, client_width, client_height, fit);
+    if (destination.empty()) return;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = image_width;
+    info.bmiHeader.biHeight = -image_height;  // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    HDC dc = static_cast<HDC>(memory_dc);
+    SetStretchBltMode(dc, COLORONCOLOR);
+    StretchDIBits(dc, destination.x, destination.y, destination.width,
+                  destination.height, 0, 0, image_width, image_height, pixels, &info,
+                  DIB_RGB_COLORS, SRCCOPY);
+}
 
 std::unique_ptr<Window> create_win32_window() {
     auto window = std::make_unique<Win32Window>();

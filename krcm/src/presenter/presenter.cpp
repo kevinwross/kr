@@ -39,6 +39,8 @@ public:
     void resize_client(int width, int height);
     void set_resize_unit(int width, int height);
     void set_resizable(bool resizable);
+    [[nodiscard]] int resize_unit_width() const noexcept { return resize_unit_width_; }
+    [[nodiscard]] int resize_unit_height() const noexcept { return resize_unit_height_; }
     [[nodiscard]] bool text_cell_at(int client_x, int client_y, std::uint16_t columns,
                                     std::uint16_t rows, std::uint16_t& row,
                                     std::uint16_t& column) const noexcept;
@@ -67,10 +69,12 @@ private:
     void render_frame();
     void present_view(const FrameView& view);
     // Presents the composed native text image, scaled to the font's cell size. At
-    // 100% the native buffer is presented directly.
-    void present_text_image(std::uint32_t scaled_width, std::uint32_t scaled_height,
-                            TextCellMetrics cells);
-    [[nodiscard]] std::size_t cursor_cell() const noexcept;
+    // 100% the native buffer is presented directly. False when the image cannot be
+    // handed to the backend (the caller then keeps the frame pending).
+    [[nodiscard]] bool present_text_image(std::uint32_t scaled_width,
+                                         std::uint32_t scaled_height,
+                                         TextCellMetrics cells);
+    [[nodiscard]] static std::size_t cursor_cell(const TextSnapshot& text) noexcept;
 
     PresenterConfig config_;
     Backend backend_ = Backend::Null;
@@ -94,6 +98,8 @@ private:
     std::vector<std::uint32_t> scaled_pixels_;
     FrameView presented_;
     std::uint64_t presentation_hash_ = 0;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
 
     PresenterStats stats_;
     std::deque<Event> events_;
@@ -116,9 +122,7 @@ Presenter::Impl::Impl(const PresenterConfig& config) : config_(config) {
     config_.backend = backend_;
     window_ = create_window(backend_);
     if (!window_) return;
-    WindowConfig window = config_.window;
-    window.fit = config_.fit;
-    valid_ = window_->open(window);
+    valid_ = window_->open(config_.window);
     if (!valid_) {
         window_.reset();
     }
@@ -159,8 +163,10 @@ void Presenter::Impl::resize_client(int width, int height) {
 }
 
 void Presenter::Impl::set_resize_unit(int width, int height) {
+    resize_unit_width_ = std::max(0, width);
+    resize_unit_height_ = std::max(0, height);
     if (window_ != nullptr) {
-        window_->set_resize_unit(std::max(0, width), std::max(0, height));
+        window_->set_resize_unit(resize_unit_width_, resize_unit_height_);
     }
 }
 
@@ -180,8 +186,8 @@ bool Presenter::Impl::text_cell_at(int client_x, int client_y, std::uint16_t col
     const int image_height = static_cast<int>(presentation_height());
     const int client_width = window_width();
     const int client_height = window_height();
-    const Rect fitted =
-        fit_rect(image_width, image_height, client_width, client_height);
+    const Rect fitted = present_rect(image_width, image_height, client_width,
+                                     client_height, config_.window.fit);
     if (fitted.empty() || client_x < fitted.x || client_y < fitted.y ||
         client_x >= fitted.x + fitted.width || client_y >= fitted.y + fitted.height) {
         return false;
@@ -277,14 +283,12 @@ void Presenter::Impl::render() {
     }
 }
 
-std::size_t Presenter::Impl::cursor_cell() const noexcept {
-    if (!last_text_.cursor_visible || last_text_.rows == 0 || last_text_.cols == 0 ||
-        last_text_.cursor_row >= last_text_.rows ||
-        last_text_.cursor_col >= last_text_.cols) {
+std::size_t Presenter::Impl::cursor_cell(const TextSnapshot& text) noexcept {
+    if (!text.cursor_visible || text.rows == 0 || text.cols == 0 ||
+        text.cursor_row >= text.rows || text.cursor_col >= text.cols) {
         return static_cast<std::size_t>(-1);
     }
-    return static_cast<std::size_t>(last_text_.cursor_row) * last_text_.cols +
-           last_text_.cursor_col;
+    return static_cast<std::size_t>(text.cursor_row) * text.cols + text.cursor_col;
 }
 
 void Presenter::Impl::render_text() {
@@ -317,26 +321,38 @@ void Presenter::Impl::render_text() {
         static_cast<std::uint64_t>(next.cols) * cells.width);
     const auto scaled_height = static_cast<std::uint32_t>(
         static_cast<std::uint64_t>(next.rows) * cells.height);
+    // Validate the image against the presentation limits before composing or
+    // advancing the diff state. A refused frame stays pending, so the next pump
+    // retries it instead of treating the updated snapshot as already shown.
+    const bool scaled = cells.width != EmbeddedGlyphSource::kCellWidth ||
+                        cells.height != EmbeddedGlyphSource::kCellHeight;
+    if (scaled && (scaled_width > FrameView::kMaxDimension ||
+                   scaled_height > FrameView::kMaxDimension ||
+                   static_cast<std::uint64_t>(scaled_width) * scaled_height >
+                       FrameView::kMaxPixels)) {
+        ++stats_.dropped_text_frames;
+        return;
+    }
     const bool geometry = diff.geometry_changed || !presentation_.has_mode() ||
                           presentation_.width() != width ||
                           presentation_.height() != height;
     if (geometry) {
-        if (!krcm::display::Surface::mode_valid(width, height)) return;
-        if (!presentation_.set_mode(width, height)) return;
+        if (!presentation_.set_mode(width, height)) {
+            ++stats_.dropped_text_frames;
+            return;
+        }
         presentation_.clear(krcm::display::kDefaultBackground);
         ++stats_.full_repaints;
     }
 
-    last_text_ = std::move(next);
-    has_text_ = true;
-    const std::size_t cursor = cursor_cell();
-    const std::uint32_t columns = last_text_.cols;
+    const std::size_t cursor = cursor_cell(next);
+    const std::uint32_t columns = next.cols;
     if (geometry) {
-        const std::size_t count = last_text_.cells.size();
+        const std::size_t count = next.cells.size();
         for (std::size_t index = 0; index < count; ++index) {
             const auto row = static_cast<std::uint16_t>(index / columns);
             const auto column = static_cast<std::uint16_t>(index % columns);
-            paint_text_cell(presentation_, glyphs, last_text_.cells[index], row, column,
+            paint_text_cell(presentation_, glyphs, next.cells[index], row, column,
                             index == cursor);
         }
         stats_.cells_repainted += count;
@@ -344,30 +360,40 @@ void Presenter::Impl::render_text() {
         for (const std::size_t index : diff.cells) {
             const auto row = static_cast<std::uint16_t>(index / columns);
             const auto column = static_cast<std::uint16_t>(index % columns);
-            paint_text_cell(presentation_, glyphs, last_text_.cells[index], row, column,
+            paint_text_cell(presentation_, glyphs, next.cells[index], row, column,
                             index == cursor);
         }
         stats_.cells_repainted += diff.cells.size();
     }
 
     presentation_.flip();
-    present_text_image(scaled_width, scaled_height, cells);
+    if (!present_text_image(scaled_width, scaled_height, cells)) {
+        ++stats_.dropped_text_frames;
+        return;
+    }
+    // Commit the snapshot only once the new image is actually on its way to the
+    // backend; a refused image must not make the next pump diff against it and
+    // return early, which would leave the window frozen on the previous content.
+    last_text_ = std::move(next);
+    has_text_ = true;
 }
 
-void Presenter::Impl::present_text_image(std::uint32_t scaled_width,
+bool Presenter::Impl::present_text_image(std::uint32_t scaled_width,
                                          std::uint32_t scaled_height,
                                          TextCellMetrics cells) {
     const std::uint32_t native_width = presentation_.width();
     const std::uint32_t native_height = presentation_.height();
     if (native_width == 0 || native_height == 0 || scaled_width == 0 ||
         scaled_height == 0) {
-        return;
+        return false;
     }
     if (cells.width == EmbeddedGlyphSource::kCellWidth &&
         cells.height == EmbeddedGlyphSource::kCellHeight) {
-        present_view(FrameView(native_width, native_height, presentation_.stride(),
-                               presentation_.front()));
-        return;
+        const FrameView native(native_width, native_height, presentation_.stride(),
+                               presentation_.front());
+        if (!native.valid()) return false;
+        present_view(native);
+        return true;
     }
     // A fractional scale is a whole-image nearest-neighbour pass. The target is an
     // exact whole number of cells, so cell boundaries land on the same source
@@ -376,7 +402,7 @@ void Presenter::Impl::present_text_image(std::uint32_t scaled_width,
         scaled_height > FrameView::kMaxDimension ||
         static_cast<std::uint64_t>(scaled_width) * scaled_height >
             FrameView::kMaxPixels) {
-        return;
+        return false;
     }
     const std::size_t pixels =
         static_cast<std::size_t>(scaled_width) * scaled_height;
@@ -398,8 +424,11 @@ void Presenter::Impl::present_text_image(std::uint32_t scaled_width,
             destination[x] = line[source_x];
         }
     }
-    present_view(FrameView(scaled_width, scaled_height, scaled_width,
-                           scaled_pixels_.data()));
+    const FrameView scaled(scaled_width, scaled_height, scaled_width,
+                           scaled_pixels_.data());
+    if (!scaled.valid()) return false;
+    present_view(scaled);
+    return true;
 }
 
 void Presenter::Impl::render_frame() {
@@ -478,6 +507,8 @@ void Presenter::set_resize_unit(int width, int height) {
     impl_->set_resize_unit(width, height);
 }
 void Presenter::set_resizable(bool resizable) { impl_->set_resizable(resizable); }
+int Presenter::resize_unit_width() const noexcept { return impl_->resize_unit_width(); }
+int Presenter::resize_unit_height() const noexcept { return impl_->resize_unit_height(); }
 bool Presenter::text_cell_at(int client_x, int client_y, std::uint16_t columns,
                             std::uint16_t rows, std::uint16_t& row,
                             std::uint16_t& column) const noexcept {

@@ -33,6 +33,26 @@
 namespace krdbg::platform {
 namespace {
 
+// SDL_Init refcounts the video subsystem; SDL_Quit does not. Pairing each
+// successful SDL_Init with SDL_QuitSubSystem keeps other windows (our video and
+// display pop-outs, or a host that initialised SDL itself) alive until their
+// own reference is released. Each window owns exactly one reference.
+bool acquire_sdl_video(bool& held) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        return false;
+    }
+    held = true;
+    return true;
+}
+
+void release_sdl_video(bool& held) {
+    if (!held) {
+        return;
+    }
+    held = false;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
 int map_key(SDL_Keycode key) {
     switch (key) {
     case SDLK_ESCAPE: return key::Escape;
@@ -283,11 +303,12 @@ private:
     SDL_Texture* texture_ = nullptr;
     int texture_width_ = 0;
     int texture_height_ = 0;
+    bool sdl_video_ref_ = false;
 };
 
 bool SdlWindow::create(std::string_view title, int width, int height) {
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (!acquire_sdl_video(sdl_video_ref_)) {
         return false;
     }
     const std::string owned_title(title);
@@ -295,7 +316,7 @@ bool SdlWindow::create(std::string_view title, int width, int height) {
                                SDL_WINDOWPOS_CENTERED, width, height,
                                SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (window_ == nullptr) {
-        SDL_Quit();
+        destroy();
         return false;
     }
     SDL_SetWindowMinimumSize(window_, 800, 520);
@@ -309,8 +330,12 @@ bool SdlWindow::create(std::string_view title, int width, int height) {
         return false;
     }
     recreate_texture(width, height);
+    if (texture_ == nullptr) {
+        destroy();
+        return false;
+    }
     g_active_window = this;
-    return texture_ != nullptr;
+    return true;
 }
 
 void SdlWindow::recreate_texture(int width, int height) {
@@ -339,8 +364,8 @@ void SdlWindow::destroy() {
     if (window_ != nullptr) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
-        SDL_Quit();
     }
+    release_sdl_video(sdl_video_ref_);
 }
 
 bool SdlWindow::poll(Event& event) {
@@ -571,8 +596,10 @@ void SdlWindow::set_title(std::string_view title) {
 
 class SdlVideoWindow final : public IVideoWindow {
 public:
+    ~SdlVideoWindow() override { destroy(); }
+
     bool create(std::string_view title, int width, int height) override {
-        if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        if (!acquire_sdl_video(sdl_video_ref_)) {
             return false;
         }
         window_ = SDL_CreateWindow(std::string(title).c_str(),
@@ -580,6 +607,7 @@ public:
                                    SDL_WINDOWPOS_CENTERED, width, height,
                                    SDL_WINDOW_RESIZABLE);
         if (window_ == nullptr) {
+            release_sdl_video(sdl_video_ref_);
             return false;
         }
         SDL_SetWindowMinimumSize(window_, 160, 120);
@@ -587,8 +615,12 @@ public:
         if (renderer_ == nullptr) {
             renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
         }
+        if (renderer_ == nullptr) {
+            destroy();
+            return false;
+        }
         window_id_ = SDL_GetWindowID(window_);
-        return renderer_ != nullptr;
+        return true;
     }
 
     void destroy() override {
@@ -605,6 +637,7 @@ public:
             window_ = nullptr;
         }
         window_id_ = 0;
+        release_sdl_video(sdl_video_ref_);
     }
 
     [[nodiscard]] bool valid() const override { return window_ != nullptr; }
@@ -809,6 +842,7 @@ private:
     bool fit_ = true;
     bool resizing_ = false;
     std::uint64_t last_frame_number_ = 0;
+    bool sdl_video_ref_ = false;
 };
 
 } // namespace

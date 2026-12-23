@@ -344,11 +344,12 @@ function Write-PlanOutput {
         }
     }
     $defaultRows = if ($script:ExpectedRows['windows-msvc-debug']) { $script:ExpectedRows['windows-msvc-debug'] } else { '?' }
+    $linuxRows = if ($script:ExpectedRows['linux-gcc-debug']) { $script:ExpectedRows['linux-gcc-debug'] } else { '?' }
     $sanitizeRows = if ($script:ExpectedRows['linux-sanitize']) { $script:ExpectedRows['linux-sanitize'] } else { '?' }
     if ($IncludeLinux) {
-        Write-Plan "row-count assertions: $defaultRows rows for [default] and $sanitizeRows for [sanitize] in scripts/row-counts.tsv"
+        Write-Plan "row-count assertions: Windows $defaultRows rows for [default], Linux x64 $linuxRows rows for [linux], $sanitizeRows rows for [sanitize] in scripts/row-counts.tsv"
     } else {
-        Write-Plan "row-count assertions: $defaultRows rows for [default] in scripts/row-counts.tsv (sanitize rows are checked when -IncludeLinux runs)"
+        Write-Plan "row-count assertions: Windows $defaultRows rows for [default] in scripts/row-counts.tsv (Linux rows and sanitizer are checked when -IncludeLinux runs)"
     }
     Write-Plan 'ARM64: excluded (suspended; no ARM64 step is run)'
 }
@@ -449,9 +450,13 @@ try {
     if (Test-Path -LiteralPath $tablePath -PathType Leaf) {
         $table = Read-RowTable $tablePath
         $defaultTotal = $null
+        $linuxTotal = $null
         $sanitizeTotal = $null
         if ($table.ContainsKey('default') -and $table['default'].ContainsKey('total')) {
             $defaultTotal = [int]$table['default']['total']
+        }
+        if ($table.ContainsKey('linux') -and $table['linux'].ContainsKey('total')) {
+            $linuxTotal = [int]$table['linux']['total']
         }
         if ($table.ContainsKey('sanitize') -and $table['sanitize'].ContainsKey('total')) {
             $sanitizeTotal = [int]$table['sanitize']['total']
@@ -459,11 +464,17 @@ try {
         if ($null -eq $defaultTotal) {
             $problems.Add('scripts/row-counts.tsv has no [default] total; the row-count assertion cannot run')
         }
+        if ($null -eq $linuxTotal) {
+            $linuxTotal = $defaultTotal
+        }
         if ($null -eq $sanitizeTotal) {
             $problems.Add('scripts/row-counts.tsv has no [sanitize] total; the row-count assertion cannot run')
         }
-        foreach ($preset in @('windows-msvc-debug', 'windows-msvc-release', 'linux-gcc-debug', 'linux-clang-debug', 'linux-gcc-release')) {
+        foreach ($preset in @('windows-msvc-debug', 'windows-msvc-release')) {
             if ($null -ne $defaultTotal) { $script:ExpectedRows[$preset] = $defaultTotal }
+        }
+        foreach ($preset in @('linux-gcc-debug', 'linux-clang-debug', 'linux-gcc-release')) {
+            if ($null -ne $linuxTotal) { $script:ExpectedRows[$preset] = $linuxTotal }
         }
         if ($null -ne $sanitizeTotal) { $script:ExpectedRows['linux-sanitize'] = $sanitizeTotal }
         foreach ($preset in $script:AllPresets) {

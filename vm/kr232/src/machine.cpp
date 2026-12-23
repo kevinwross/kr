@@ -203,10 +203,10 @@ void Machine::reset() {
     cycles_ = 0;
     halted_ = false;
     exit_status_ = 0;
+    // An unloaded machine starts at the vector table; a failed read leaves this
+    // default in place because read32 writes its result only when it succeeds.
     std::uint32_t entry = kResetWord + 4;
-    if (memory_.read32(kResetWord, entry) != Access::Ok) {
-        entry = kResetWord + 4;  // an unloaded machine starts at the vector table
-    }
+    (void)memory_.read32(kResetWord, entry);
     regs_[kPc] = entry;
     (void)memory_.write32(kTrapFrameCell, 0);
 }

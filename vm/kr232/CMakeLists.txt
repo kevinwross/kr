@@ -398,7 +398,10 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DKERNEL=${KR232_KERNEL_IMAGE}
                     -DPROGRAM=${KR232_FIXTURE_DIR}/user-calls.kr232
                     -DEXPECT_EXIT=0
-                    -DFRAME_HASH=8c4b0232f71aeb85
+                    # Recaptured 2026-12-22: COPY_RECT now uses ARG0 as an absolute
+                    # aperture source offset; this fixture's gfx_copy_rect(0,0,8,8)
+                    # was previously a self-copy no-op.
+                    -DFRAME_HASH=d2ba62c596a618c5
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         # A raw SYSCALL preserves the C ABI's callee-saved R8-R10, R12 and FP;
@@ -517,7 +520,8 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DINCLUDE=${KR232_SYSROOT_DIR}
                     -DFIXTURE=${KR232_PACKAGE_FIXTURE}
                     -DWORK=${PROJECT_BINARY_DIR}/packages
-                    -DFRAME_HASH=dcd5632bbc936425
+                    # Recaptured with the same corrected COPY_RECT semantics.
+                    -DFRAME_HASH=057ec8b77f92cbe5
                     -DINPUT=z
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232UserPackages.cmake)

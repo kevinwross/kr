@@ -25,7 +25,6 @@
 #include "kr32/core/machine.h"
 #include "kr32/dis/disassembler.h"
 #include "kr32/isa/encoding.h"
-#include "kr32/os/bootinfo.h"
 #include "kr32/vm/display_bridge.h"
 #include "kr32/vm/host.h"
 #include "kr32/vm/memory_bridge.h"
@@ -38,16 +37,6 @@ namespace krdbg::kr32adapter {
 namespace {
 
 constexpr std::uint32_t kContextId = 1;
-
-// KR32OS memory constants (vm/kr32/kr32os/kernel/memory_map.h and
-// user_memory.h). The BIOS/kernel stack tops out at 1 MiB, the kernel bump heap
-// window is 3-4 MiB, and a user process's guarded stack sits just below the top
-// of the low 4 MiB virtual window.
-constexpr std::uint32_t kOsStackTop = 0x0010'0000;
-constexpr std::uint32_t kOsHeapStart = 0x0030'0000;
-constexpr std::uint32_t kOsHeapEnd = 0x003F'0000;
-constexpr std::uint32_t kOsUserStackFirst = 0x07E0'1000;
-constexpr std::uint32_t kOsUserStackTop = 0x07F0'0000;
 
 std::vector<std::uint8_t> read_file(const std::string& path, std::string& error) {
     std::ifstream input(path, std::ios::binary);
@@ -175,16 +164,11 @@ struct LoadedSection {
 };
 
 struct LoadedImageSections {
-    // Empty for a standalone image; "kernel"/"bios" when an OS pair was loaded
-    // into one machine, so each span names the image it belongs to.
-    std::string label;
     std::vector<LoadedSection> sections;
 };
 
-LoadedImageSections collect_sections(const kr32::container::Image& image,
-                                     std::string label) {
+LoadedImageSections collect_sections(const kr32::container::Image& image) {
     LoadedImageSections result;
-    result.label = std::move(label);
     for (const kr32::container::Section& section : image.sections) {
         // `.tls` is a template the loader captures for the thread control block
         // instead of mapping at its address, so it is not a memory span.
@@ -243,9 +227,6 @@ void append_image_spans(std::vector<MemorySpan>& spans,
         MemorySpan span;
         span.role = group.role;
         span.name = group.name;
-        if (!image.label.empty()) {
-            span.name = image.label + " " + span.name;
-        }
         span.base = group.base;
         span.reserved = group.end - group.base;
         span.used = group.used;
@@ -1037,9 +1018,6 @@ public:
     }
 
     bool reset(std::string& error) override {
-        if (os_mode_) {
-            return load_os_machine(kernel_bytes_, bios_bytes_, error);
-        }
         return load_standalone_machine(image_bytes_, error);
     }
 
@@ -1185,6 +1163,10 @@ public:
         return true;
     }
 
+    // The memory view uses the guest's narrow virtual path. The word-only MMIO
+    // register window is therefore excluded from the view (a narrow access
+    // traps by design; no read/modify/write is re-enabled for the debugger).
+    // RAM, ROM and the byte-addressable VRAM aperture remain visible.
     bool read_memory(std::uint64_t address,
                      std::span<std::uint8_t> out) const override {
         for (std::size_t index = 0; index < out.size(); ++index) {
@@ -1326,10 +1308,10 @@ public:
         return unwind_with(info_, machine_);
     }
 
-    // Memory-usage phase 2: the loaded images' sections, the stack window the
-    // machine fixes, and the framebuffer, device and (under KR32OS) heap windows.
-    // The machine tracks no heap or stack high-water mark, so neither is reported
-    // (the peak stays unknown).
+    // Memory-usage phase 2: the loaded image's sections, the stack window the
+    // machine fixes, and the framebuffer and device windows. The machine tracks
+    // no heap or stack high-water mark, so neither is reported (the peak stays
+    // unknown).
     std::vector<MemorySpan> memory_usage() const override {
         std::vector<MemorySpan> spans;
         for (const LoadedImageSections& image : images_) {
@@ -1347,18 +1329,6 @@ public:
             stack.used_known = true;
         }
         spans.push_back(std::move(stack));
-
-        if (os_mode_) {
-            // The kernel's bump heap window is a machine constant, but how much
-            // of it is in use is guest state the debugger cannot read reliably,
-            // so the used count stays unknown.
-            MemorySpan heap;
-            heap.role = MemoryRole::Heap;
-            heap.name = "heap";
-            heap.base = kOsHeapStart;
-            heap.reserved = kOsHeapEnd - kOsHeapStart;
-            spans.push_back(std::move(heap));
-        }
 
         // The framebuffer aperture and the MMIO device window are machine memory
         // the program addresses but does not own: no program used count applies.
@@ -1391,12 +1361,11 @@ public:
     }
 
     IComPort* com_port() override { return this; }
-    const IVideoSource* video() const override {
-        return os_mode_ ? this : nullptr;
-    }
-    // The common display device (SYS 60) is host state in both modes: a loaded
-    // standalone guest, a guest OS's kernel and its user programs all reach the
-    // same TextDisplay through the syscall handler below.
+    // A standalone guest has no framebuffer view; the framebuffer aperture is
+    // reported as machine memory only.
+    const IVideoSource* video() const override { return nullptr; }
+    // The common display device (SYS 60) is host state: a loaded standalone
+    // guest reaches the same TextDisplay through the syscall handler below.
     ITextDisplay* text_display() override {
         if (display_view_ == nullptr) {
             display_view_ = std::make_unique<GuestTextDisplay>(display_);
@@ -1409,29 +1378,13 @@ public:
 
     ComPortStatus status() const override {
         ComPortStatus result;
-        if (os_mode_) {
-            result.rx_ready = devices_.serial().available() > 0;
-            result.overrun = overrun_ || devices_.serial().overrun();
-        } else {
-            result.rx_ready = !com_input_.empty();
-            result.overrun = overrun_;
-        }
+        result.rx_ready = !com_input_.empty();
+        result.overrun = overrun_;
         result.tx_ready = true;
         return result;
     }
 
     bool read_output(std::uint8_t& byte) override {
-        if (os_mode_) {
-            if (os_output_.empty()) {
-                os_output_ = devices_.serial().take_output();
-            }
-            if (os_output_.empty()) {
-                return false;
-            }
-            byte = static_cast<std::uint8_t>(os_output_.front());
-            os_output_.erase(os_output_.begin());
-            return true;
-        }
         if (com_output_.empty()) {
             return false;
         }
@@ -1441,9 +1394,6 @@ public:
     }
 
     bool write_input(std::uint8_t byte) override {
-        if (os_mode_) {
-            return devices_.serial().push_input(byte);
-        }
         if (com_input_.size() >= 4096) {
             overrun_ = true;
             return false;
@@ -1457,27 +1407,7 @@ public:
     }
 
     // IVideoSource.
-    bool frame(FramebufferView& out) const override {
-        if (!os_mode_) {
-            return false;
-        }
-        const kr32::core::FramebufferDevice::CommittedFrame& frame =
-            devices_.framebuffer().frame();
-        if (!frame.enabled) {
-            return false;
-        }
-        const std::span<const std::uint8_t> pixels =
-            devices_.framebuffer().frame_pixels();
-        if (pixels.empty()) {
-            return false;
-        }
-        out.width = static_cast<int>(frame.width);
-        out.height = static_cast<int>(frame.height);
-        out.stride = static_cast<int>(frame.stride);
-        out.frame_number = frame.number;
-        out.pixels = pixels;
-        return true;
-    }
+    bool frame(FramebufferView&) const override { return false; }
 
     std::uint64_t framebuffer_base() const override {
         return kr32::core::kFramebufferBase;
@@ -1499,49 +1429,6 @@ public:
         }
         resolve_sources(info, path, options.source_roots);
         info_ = std::move(info);
-        return true;
-    }
-
-    bool load_os(const std::string& kernel_path, const std::string& bios_path,
-                 const Options& options, std::string& error) {
-        os_mode_ = true;
-        os_kernel_path_ = kernel_path;
-        os_bios_path_ = bios_path;
-        kernel_bytes_ = read_file(kernel_path, error);
-        if (kernel_bytes_.empty()) {
-            return false;
-        }
-        bios_bytes_ = read_file(bios_path, error);
-        if (bios_bytes_.empty()) {
-            return false;
-        }
-        if (!load_os_machine(kernel_bytes_, bios_bytes_, error)) {
-            return false;
-        }
-        DebugInfo merged;
-        bool has_info = false;
-        std::string info_error;
-        DebugInfo kernel_info;
-        if (kdbg::read_section(kernel_bytes_, kernel_info, info_error)) {
-            merged = std::move(kernel_info);
-            has_info = true;
-        }
-        info_error.clear();
-        DebugInfo bios_info;
-        if (kdbg::read_section(bios_bytes_, bios_info, info_error)) {
-            if (has_info) {
-                merge_debug_info(merged, bios_info);
-            } else {
-                merged = std::move(bios_info);
-                has_info = true;
-            }
-        }
-        if (has_info) {
-            resolve_sources(merged, kernel_path, options.source_roots);
-            info_ = std::move(merged);
-        } else {
-            info_ = {};
-        }
         return true;
     }
 
@@ -1572,10 +1459,8 @@ private:
         return true;
     }
 
-    // The stack window the selected context's SP belongs to. A standalone image
-    // uses the machine's stack above the guard page; KR32OS keeps its kernel
-    // stack below 1 MiB and a user process's stack near the top of the low
-    // 4 MiB virtual window.
+    // The stack window the selected context's SP belongs to: the machine's RAM
+    // stack above its guard page.
     struct StackWindow {
         std::uint64_t base = 0;
         std::uint64_t top = 0;
@@ -1587,17 +1472,9 @@ private:
         StackWindow window;
         window.base = kr32::core::kRamBase;
         window.top = machine_.stack_top();
-        if (os_mode_) {
-            window.base = os_stack_base();
-            window.top = kOsStackTop;
-        }
         std::uint64_t sp = 0;
         if (!read_stack_pointer(sp)) {
             return window;
-        }
-        if (os_mode_ && sp >= kOsUserStackFirst && sp <= kOsUserStackTop) {
-            window.base = kOsUserStackFirst;
-            window.top = kOsUserStackTop;
         }
         if (sp < window.base || sp > window.top) {
             return window;
@@ -1605,25 +1482,6 @@ private:
         window.sp = sp;
         window.sp_known = true;
         return window;
-    }
-
-    // The kernel stack grows down toward the loaded kernel image, so its floor is
-    // the first page above the highest allocated RAM section; its top is the
-    // BIOS/kernel stack top of the KR32OS memory map.
-    std::uint64_t os_stack_base() const {
-        const std::uint64_t ram_end =
-            static_cast<std::uint64_t>(kr32::core::kRamBase) + machine_.ram_size();
-        std::uint64_t end = kr32::core::kRamBase;
-        for (const LoadedImageSections& image : images_) {
-            for (const LoadedSection& section : image.sections) {
-                const std::uint64_t section_end =
-                    static_cast<std::uint64_t>(section.base) + section.size;
-                if (section_end <= ram_end) {
-                    end = std::max(end, section_end);
-                }
-            }
-        }
-        return (end + 0xFFF) & ~std::uint64_t{0xFFF};
     }
 
     static StopResult convert(const kr32::core::StepResult& result) {
@@ -1660,7 +1518,6 @@ private:
         layout_.little_endian = true;
         layout_.step_unit = "instructions";
         layout_.has_com_port = true;
-        layout_.has_framebuffer = os_mode_;
         layout_.has_text_display = true;
 
         RegisterGroup gpr;
@@ -1788,7 +1645,7 @@ private:
             return false;
         }
         images_.clear();
-        images_.push_back(collect_sections(image, ""));
+        images_.push_back(collect_sections(image));
         machine_.reset(image.entry);
         sleep_gate_.reset();
         // A load is a fresh device state: the display starts blank with its
@@ -1798,109 +1655,7 @@ private:
             return false;
         }
         install_syscalls();
-        os_mode_ = false;
         build_layout();
-        return true;
-    }
-
-    bool load_os_machine(const std::vector<std::uint8_t>& kernel,
-                         const std::vector<std::uint8_t>& bios,
-                         std::string& error) {
-        kr32::container::Error container_error;
-        kr32::container::Image kernel_image;
-        kr32::container::Image bios_image;
-        if (!kr32::container::read(kernel, kernel_image, container_error)) {
-            error = "kernel: " + container_error.message;
-            return false;
-        }
-        if (!kr32::container::read(bios, bios_image, container_error)) {
-            error = "bios: " + container_error.message;
-            return false;
-        }
-        kr32::container::LoadedImage loaded;
-        if (!kr32::container::load_into(machine_, kernel_image, loaded, error)) {
-            return false;
-        }
-        if (!kr32::container::load_into(machine_, bios_image, loaded, error)) {
-            return false;
-        }
-        images_.clear();
-        images_.push_back(collect_sections(kernel_image, "kernel"));
-        images_.push_back(collect_sections(bios_image, "bios"));
-        machine_.reset();
-        sleep_gate_.reset();
-        // KR32OS boots with a fresh common display; the kernel and its user
-        // programs then own it through SYS 60.
-        display_.reset();
-        if (!machine_.setup_arguments({}, "program", error)) {
-            return false;
-        }
-        kr32::os::BootInfo boot{};
-        boot.magic = kr32::os::kBootInfoMagic;
-        boot.version = kr32::os::kBootInfoVersion;
-        boot.size = sizeof(kr32::os::BootInfo);
-        boot.ram_base = kr32::core::kRamBase;
-        boot.ram_size = machine_.ram_size();
-        boot.kernel_base = 0x0002'0000;
-        boot.kernel_size = 0;
-        for (const kr32::container::Section& section : kernel_image.sections) {
-            if ((section.flags & kr32::container::Alloc) != 0 &&
-                section.address >= 0x0002'0000) {
-                boot.kernel_size =
-                    std::max(boot.kernel_size, section.address + section.size -
-                                                   0x0002'0000U);
-            }
-        }
-        boot.kernel_entry = 0x0002'0000;
-        boot.framebuffer_base = kr32::core::kFramebufferBase;
-        boot.framebuffer_size = kr32::core::kFramebufferSize;
-        boot.framebuffer_stride = kr32::core::kFramebufferStride;
-        boot.framebuffer_format = 1;
-        if (!kr32::os::write_boot_info(machine_, boot, error)) {
-            return false;
-        }
-        devices_.reset();
-        devices_.attach_machine(machine_);
-        machine_.attach_devices(&devices_);
-        install_syscalls();
-        os_mode_ = true;
-        build_layout();
-        return true;
-    }
-
-    bool load_os_bytes(std::vector<std::uint8_t> kernel,
-                       std::vector<std::uint8_t> bios, const Options& options,
-                       std::string& error) {
-        os_mode_ = true;
-        kernel_bytes_ = std::move(kernel);
-        bios_bytes_ = std::move(bios);
-        if (!load_os_machine(kernel_bytes_, bios_bytes_, error)) {
-            return false;
-        }
-        DebugInfo merged;
-        bool has_info = false;
-        std::string info_error;
-        DebugInfo kernel_info;
-        if (kdbg::read_section(kernel_bytes_, kernel_info, info_error)) {
-            merged = std::move(kernel_info);
-            has_info = true;
-        }
-        info_error.clear();
-        DebugInfo bios_info;
-        if (kdbg::read_section(bios_bytes_, bios_info, info_error)) {
-            if (has_info) {
-                merge_debug_info(merged, bios_info);
-            } else {
-                merged = std::move(bios_info);
-                has_info = true;
-            }
-        }
-        if (has_info) {
-            resolve_sources(merged, os_kernel_path_, options.source_roots);
-            info_ = std::move(merged);
-        } else {
-            info_ = {};
-        }
         return true;
     }
 
@@ -1941,10 +1696,8 @@ private:
                 // The common display device (SYS 60): the adapter serves the
                 // family's canonical block through the same shared dispatch as
                 // `kr32 vm`, so a loaded guest can call display_* and poll input
-                // while a debugger session is attached. A kr32OS user program
-                // reaches it from kernel mode through the kernel's display
-                // syscall, and the current translation then validates the
-                // kernel's buffer instead of a user address.
+                // while a debugger session is attached. The current translation
+                // validates the guest's buffer.
                 if (vector == 60) {
                     (void)kr32::vm::dispatch_display(current, display_);
                     return true;
@@ -2008,19 +1761,13 @@ private:
     // The allocated sections of every loaded image, for the memory summary.
     std::vector<LoadedImageSections> images_;
     DebugInfo info_;
-    bool os_mode_ = false;
     bool overrun_ = false;
     std::string image_path_;
-    std::string os_kernel_path_;
-    std::string os_bios_path_;
     std::vector<std::uint8_t> image_bytes_;
-    std::vector<std::uint8_t> kernel_bytes_;
-    std::vector<std::uint8_t> bios_bytes_;
     std::deque<std::uint8_t> com_output_;
     std::deque<std::uint8_t> com_input_;
-    std::string os_output_;
     // The common display device (SYS 60) and the debugger view over it. The
-    // device is host state in both modes, like `kr32 vm`'s Host::display().
+    // device is host state, like `kr32 vm`'s Host::display().
     krcm::display::TextDisplay display_;
     std::unique_ptr<GuestTextDisplay> display_view_;
 };

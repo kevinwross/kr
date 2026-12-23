@@ -289,6 +289,7 @@ void TextDisplay::set_cursor(std::uint16_t row, std::uint16_t col) noexcept {
 }
 
 void TextDisplay::push_key(std::uint16_t code) {
+    if (code > kMaximumKeyCode) return;
     if (input_closed_) return;
     if (editor_active_) {
         handle_editor_key(code);

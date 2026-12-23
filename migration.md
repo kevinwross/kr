@@ -526,7 +526,9 @@ per-repository mirrors are used as they are.
 
 ### 7.2 Baseline table (measured 2026-12-01)
 
-The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baseline.md).
+This is the historical baseline; the measurement is in [`p0/baseline.md`](p0/baseline.md).
+The gate's live assertion table is [`scripts/row-counts.tsv`](scripts/row-counts.tsv), with
+per-platform sections for the Windows, Linux x64 and ARM64 counts.
 
 | Suite | Windows | Linux | Notes |
 |---|---|---|---|
@@ -538,6 +540,9 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `vm/kr32` | **48** | **48** | surface 2 with the `os` command; the plain-import set was 38 rows |
 | `vm/kr216` | **81** | **81** | surface 2; the plain-import set was 85 rows, of which 17 surface-1 contract rows were replaced by 13 conformance/command rows |
 | `debugger` | **24** | **24** | krdbg with the three in-tree adapters linked (the plan's "5 bare / ~20 with adapters") |
+
+Current row counts (2026-12-22): `[default]` 1735, `[linux]` 1736, `[sanitize]` 1734,
+`[arm64]` 1733 and `[sanitize-arm64]` 1731, as asserted from `scripts/row-counts.tsv`.
 
 **P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
 Debug from the ext4 mirror **779/779**. **P2.2 batch gate (2026-12-02):** Windows Debug

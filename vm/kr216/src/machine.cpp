@@ -55,6 +55,7 @@ constexpr std::uint16_t kReservedBase = 0xFF80;
 constexpr std::uint16_t kTimerCounter = 0xFF10;
 constexpr std::uint16_t kTimerCompare = 0xFF12;
 constexpr std::uint16_t kTimerControl = 0xFF14;
+constexpr std::uint16_t kTimerInterruptEnable = 0x0002;  // CONTROL bit 1
 constexpr std::uint16_t kSystemHalt = 0xFF20;
 constexpr std::uint16_t kSystemReset = 0xFF22;
 constexpr std::uint16_t kSystemCycleLow = 0xFF24;
@@ -63,6 +64,19 @@ constexpr std::uint16_t kSystemCycleHigh = 0xFF26;
 // SYS 6 answers this when the request block, its operation, its element size or one of
 // its guest ranges is malformed. A rejected request never touches guest memory.
 constexpr std::int32_t kMemoryStatusBadRequest = -1;
+
+// Low 16 bits of the family -14 (EFAULT): a host call's guest buffer is not wholly inside
+// the data window 0x0100-0xFEFF. The call answers this in R2 before any side effect and
+// raises no trap.
+constexpr std::uint16_t kHostStatusEfault = 0xFFF2;
+
+// True when an access of `width` bytes starting at `address` touches any part of the
+// I/O register window 0xFF00-0xFF7F. The bounds are linear, so a partial overlap is
+// rejected before the first byte is touched.
+bool io_window_overlaps(std::uint16_t address, std::uint8_t width) noexcept {
+    const std::uint32_t start = address;
+    return start < kReservedBase && start + width > kIoBase;
+}
 
 std::uint16_t sign_extend8(std::uint8_t value) noexcept {
     return static_cast<std::uint16_t>(static_cast<std::int8_t>(value));
@@ -85,11 +99,13 @@ void Machine::reset() {
     current_pc_ = 0;
     current_length_ = 0;
     pc_set_ = false;
+    reset_requested_ = false;
     trap_ = Trap{};
     console_input_pos_ = 0;
     timer_counter_ = 0;
     timer_compare_ = 0;
     timer_control_ = 0;
+    timer_pending_ = false;
     display_.reset();
     // The reset vector is the word at 0x0100 (ISA 2.4); read it raw, since it is not a trap.
     state_.r[14] = read_memory_word(0x0100);
@@ -173,15 +189,15 @@ bool Machine::access_fault(std::uint16_t address, std::uint8_t width, bool write
 }
 
 bool Machine::read8_impl(std::uint16_t address, std::uint8_t& out) {
-    if (address <= kNullPageEnd || address >= kReservedBase) return false;
-    if (address >= kIoBase) return read_io8_impl(address, out);
+    // Only aligned 16-bit accesses are defined for the I/O window; a byte access
+    // (including an instruction fetch from it) is an address-error trap.
+    if (address <= kNullPageEnd || address >= kIoBase) return false;
     out = memory_[address];
     return true;
 }
 
 bool Machine::write8_impl(std::uint16_t address, std::uint8_t value) {
-    if (address <= kNullPageEnd || address >= kReservedBase) return false;
-    if (address >= kIoBase) return write_io8_impl(address, value);
+    if (address <= kNullPageEnd || address >= kIoBase) return false;
     memory_[address] = value;
     return true;
 }
@@ -197,6 +213,13 @@ bool Machine::write8(std::uint16_t address, std::uint8_t value) {
 }
 
 bool Machine::read16_impl(std::uint16_t address, std::uint16_t& out) {
+    if (io_window_overlaps(address, 2)) {
+        if ((address & 1u) != 0 || address < kIoBase ||
+            static_cast<std::uint32_t>(address) + 2 > kReservedBase) {
+            return false;
+        }
+        return read_io16_impl(address, out);
+    }
     std::uint8_t low = 0;
     std::uint8_t high = 0;
     if (!read8_impl(address, low)) return false;
@@ -206,12 +229,21 @@ bool Machine::read16_impl(std::uint16_t address, std::uint16_t& out) {
 }
 
 bool Machine::write16_impl(std::uint16_t address, std::uint16_t value) {
+    if (io_window_overlaps(address, 2)) {
+        if ((address & 1u) != 0 || address < kIoBase ||
+            static_cast<std::uint32_t>(address) + 2 > kReservedBase) {
+            return false;
+        }
+        return write_io16_impl(address, value);
+    }
     if (!write8_impl(address, static_cast<std::uint8_t>(value & 0xFF))) return false;
     return write8_impl(static_cast<std::uint16_t>(address + 1),
                        static_cast<std::uint8_t>(value >> 8));
 }
 
 bool Machine::read32_impl(std::uint16_t address, std::uint32_t& out) {
+    // Wide accesses may not compose I/O register commands.
+    if (io_window_overlaps(address, 4)) return false;
     std::uint16_t low = 0;
     std::uint16_t high = 0;
     if (!read16_impl(address, low)) return false;
@@ -221,12 +253,14 @@ bool Machine::read32_impl(std::uint16_t address, std::uint32_t& out) {
 }
 
 bool Machine::write32_impl(std::uint16_t address, std::uint32_t value) {
+    if (io_window_overlaps(address, 4)) return false;
     if (!write16_impl(address, static_cast<std::uint16_t>(value & 0xFFFF))) return false;
     return write16_impl(static_cast<std::uint16_t>(address + 2),
                         static_cast<std::uint16_t>(value >> 16));
 }
 
 bool Machine::read64_impl(std::uint16_t address, std::uint64_t& out) {
+    if (io_window_overlaps(address, 8)) return false;
     std::uint64_t value = 0;
     for (int i = 0; i < 4; ++i) {
         std::uint16_t word = 0;
@@ -238,6 +272,7 @@ bool Machine::read64_impl(std::uint16_t address, std::uint64_t& out) {
 }
 
 bool Machine::write64_impl(std::uint16_t address, std::uint64_t value) {
+    if (io_window_overlaps(address, 8)) return false;
     for (int i = 0; i < 4; ++i) {
         const auto word = static_cast<std::uint16_t>((value >> (16 * i)) & 0xFFFF);
         if (!write16_impl(static_cast<std::uint16_t>(address + 2 * i), word)) return false;
@@ -299,8 +334,8 @@ bool Machine::read_io16_impl(std::uint16_t address, std::uint16_t& out) {
         return true;
     }
     case kTimerCounter: out = timer_counter_; return true;
-    case kTimerCompare: out = timer_compare_; return true;
-    case kTimerControl: out = timer_control_; return true;
+    case kTimerCompare:
+    case kTimerControl: out = 0; return true;
     case kSystemHalt:
     case kSystemReset: out = 0; return true;
     case kSystemCycleLow: out = static_cast<std::uint16_t>(state_.cycles & 0xFFFF); return true;
@@ -326,7 +361,16 @@ bool Machine::write_io16_impl(std::uint16_t address, std::uint16_t value) {
         reason_ = StopReason::Halted;
         return true;
     case kSystemReset:
-        reset();
+        if (in_step_) {
+            // The reset is applied at the instruction boundary by execute_one: a store
+            // must not reset the machine and then let the rest of its own step advance
+            // PC or count the resetting instruction as retired.
+            reset_requested_ = true;
+        } else {
+            // A direct checked write (host service or test) has no instruction boundary
+            // to wait for, so honor it immediately.
+            reset();
+        }
         return true;
     case kSystemCycleLow:
     case kSystemCycleHigh:
@@ -336,27 +380,6 @@ bool Machine::write_io16_impl(std::uint16_t address, std::uint16_t value) {
     }
 }
 
-
-
-bool Machine::read_io8_impl(std::uint16_t address, std::uint8_t& out) {
-    std::uint16_t value = 0;
-    if (!read_io16_impl(static_cast<std::uint16_t>(address & 0xFFFE), value)) return false;
-    out = (address & 1u) != 0 ? static_cast<std::uint8_t>(value >> 8)
-                              : static_cast<std::uint8_t>(value & 0xFF);
-    return true;
-}
-
-bool Machine::write_io8_impl(std::uint16_t address, std::uint8_t value) {
-    const std::uint16_t reg = static_cast<std::uint16_t>(address & 0xFFFE);
-    std::uint16_t current = 0;
-    if (!read_io16_impl(reg, current)) return false;
-    if ((address & 1u) != 0) {
-        current = static_cast<std::uint16_t>((current & 0x00FF) | (value << 8));
-    } else {
-        current = static_cast<std::uint16_t>((current & 0xFF00) | value);
-    }
-    return write_io16_impl(reg, current);
-}
 
 
 // ---- registers and flags -----------------------------------------------------------
@@ -546,11 +569,11 @@ bool Machine::pop_mask(std::uint16_t mask) {
 
 // ---- traps -------------------------------------------------------------------------
 
-void Machine::raise_trap(TrapCode code, std::uint16_t saved_pc) {
+void Machine::raise_trap(TrapCode code, std::uint16_t saved_pc, bool record) {
     if (reason_ != StopReason::Running) return;
     // The first cause wins: a missing vector table turns one fault into a cascade of
     // fetch faults, and the fetch fault is the symptom, not the reason.
-    record_trap(code, saved_pc, 0, 0, false, false);
+    if (record) record_trap(code, saved_pc, 0, 0, false, false);
     const auto vector_address =
         static_cast<std::uint16_t>(0x0100 + 2 * static_cast<std::uint16_t>(code));
     const auto frame = static_cast<std::uint16_t>(state_.r[15] - 6);
@@ -559,6 +582,7 @@ void Machine::raise_trap(TrapCode code, std::uint16_t saved_pc) {
         if (slot <= kNullPageEnd || slot >= kReservedBase ||
             (slot >= kIoBase && slot < kReservedBase)) {
             reason_ = StopReason::Faulted;  // no room for the frame: stop, do not recurse
+            if (!record) record_trap(code, saved_pc, 0, 0, false, false);
             return;
         }
     }
@@ -584,25 +608,35 @@ bool Machine::do_sys() {
     case 1: {  // write(fd, address, length)
         const std::uint16_t address = reg_read(3);
         const std::uint16_t length = reg_read(4);
-        std::uint16_t written = 0;
-        for (; written < length; ++written) {
-            std::uint8_t byte = 0;
-            if (!read8(static_cast<std::uint16_t>(address + written), byte)) return false;
-            console_put(static_cast<char>(byte));
+        if (!guest_range_valid(address, length)) {
+            reg_write(2, kHostStatusEfault);
+            return true;
         }
-        reg_write(2, written);
+        for (std::uint16_t written = 0; written < length; ++written) {
+            console_put(static_cast<char>(
+                read_memory(static_cast<std::uint16_t>(address + written))));
+        }
+        reg_write(2, length);
         return true;
     }
     case 2: {  // read(fd, address, length)
         const std::uint16_t address = reg_read(3);
         const std::uint16_t length = reg_read(4);
+        if (!guest_range_valid(address, length)) {
+            reg_write(2, kHostStatusEfault);
+            return true;
+        }
+        if (length == 0) {
+            reg_write(2, 0);
+            return true;
+        }
         if (console_input_pos_ >= console_input_.size() && console_refill_) {
             console_refill_();
         }
         std::uint16_t got = 0;
         while (got < length && console_input_pos_ < console_input_.size()) {
             const auto byte = static_cast<std::uint8_t>(console_input_[console_input_pos_]);
-            if (!write8(static_cast<std::uint16_t>(address + got), byte)) return false;
+            write_memory(static_cast<std::uint16_t>(address + got), byte);
             ++console_input_pos_;
             ++got;
         }
@@ -633,10 +667,13 @@ bool Machine::do_sys() {
     case 4: {  // debug_write(address, length)
         const std::uint16_t address = reg_read(2);
         const std::uint16_t length = reg_read(3);
+        if (!guest_range_valid(address, length)) {
+            reg_write(2, kHostStatusEfault);
+            return true;
+        }
         for (std::uint16_t i = 0; i < length; ++i) {
-            std::uint8_t byte = 0;
-            if (!read8(static_cast<std::uint16_t>(address + i), byte)) return false;
-            debug_output_.push_back(static_cast<char>(byte));
+            debug_output_.push_back(static_cast<char>(
+                read_memory(static_cast<std::uint16_t>(address + i))));
         }
         reg_write(2, 0);
         return true;
@@ -975,13 +1012,40 @@ void Machine::execute_one() {
         return;
     }
 
-    if (!execute(instruction)) return;  // a trap or a stop was raised
+    bool completed = false;
+    {
+        struct InStep {
+            bool& flag;
+            explicit InStep(bool& value) noexcept : flag(value) { flag = true; }
+            ~InStep() { flag = false; }
+        } in_step(in_step_);
+        completed = execute(instruction);
+    }
+    if (reset_requested_) {
+        // A store to 0xFF22 resets the machine at the instruction boundary. reset()
+        // installs the reset-vector PC and zeroes the cycle, retired and timer counters;
+        // the resetting instruction must not add to them or advance past the reset.
+        // reset() also clears reset_requested_, so the request is applied exactly once.
+        reset();
+        return;
+    }
+    // A fault or stop wins over the timer and leaves any pending match latched.
+    if (!completed) return;
     if (!pc_set_) state_.r[14] = static_cast<std::uint16_t>(current_pc_ + current_length_);
     ++state_.retired;
     ++state_.cycles;
     if (reason_ == StopReason::Running) {
         ++timer_counter_;
-        if (flag_set(kT)) raise_trap(TrapCode::Breakpoint, state_.r[14]);
+        if (timer_counter_ == timer_compare_) timer_pending_ = true;
+        if (flag_set(kT)) {
+            // The vector-1 trace breakpoint wins over the timer and leaves it pending.
+            raise_trap(TrapCode::Breakpoint, state_.r[14]);
+            return;
+        }
+        if (timer_pending_ && (timer_control_ & kTimerInterruptEnable) != 0 && flag_set(kI)) {
+            raise_trap(TrapCode::TimerInterrupt, state_.r[14], false);
+            if (reason_ == StopReason::Running) timer_pending_ = false;
+        }
     }
 }
 

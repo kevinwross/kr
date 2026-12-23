@@ -38,6 +38,7 @@ constexpr std::uint16_t kN = 0x0002;
 constexpr std::uint16_t kC = 0x0004;
 constexpr std::uint16_t kV = 0x0008;
 constexpr std::uint16_t kI = 0x0010;
+constexpr std::uint16_t kT = 0x0020;
 
 // Process CPU time in milliseconds, so the sleep case can tell a host sleep
 // (little CPU used) from a host spin (CPU time close to wall time).
@@ -384,6 +385,117 @@ void test_sys_and_system() {
     check(!h.flag(kI), "DI clears I after EI");
 }
 
+void test_sys_buffer_validation() {
+    constexpr std::uint16_t kFault = 0xFFF2;
+
+    const auto fill_sys = [](Fixture& fixture) {
+        for (std::uint16_t pc = 0x0200; pc < 0x0300; ++pc) {
+            fixture.machine.write_memory(pc, 0x73);  // sys
+        }
+    };
+    const auto sys_call = [](Fixture& fixture, std::uint16_t number, std::uint16_t r2,
+                             std::uint16_t r3, std::uint16_t r4) {
+        fixture.set(7, number);
+        fixture.set(2, r2);
+        fixture.set(3, r3);
+        fixture.set(4, r4);
+        fixture.run(1);
+    };
+
+    // SYS 1 write: valid buffers still work; a bad range is EFAULT with no output.
+    {
+        Fixture w({0x73});
+        fill_sys(w);
+        w.machine.write_memory(0x3000, 'o');
+        w.machine.write_memory(0x3001, 'k');
+        w.machine.write_memory(0xFEFF, 0xEE);
+        w.machine.set_console_input("xy");
+        sys_call(w, 1, 1, 0x3000, 2);
+        check(w.get(2) == 2 && w.machine.console_output() == "ok",
+              "SYS 1 valid buffer still writes");
+        sys_call(w, 1, 1, 0x0000, 2);
+        check(w.get(2) == kFault, "SYS 1 null buffer returns EFAULT");
+        sys_call(w, 1, 1, 0xFEFF, 2);
+        check(w.get(2) == kFault, "SYS 1 cross-window buffer returns EFAULT");
+        check(w.machine.read_memory(0xFEFF) == 0xEE, "SYS 1 rejected buffer reads no byte");
+        sys_call(w, 1, 1, 0xFF02, 1);
+        check(w.get(2) == kFault, "SYS 1 I/O-window buffer returns EFAULT");
+        check(w.machine.console_output() == "ok", "SYS 1 rejected buffers append nothing");
+        check(!w.machine.trap().valid, "SYS 1 rejected buffers raise no trap");
+        sys_call(w, 1, 1, 0x0000, 0);
+        check(w.get(2) == 0, "SYS 1 zero length is valid at a null address");
+        sys_call(w, 2, 1, 0x3000, 2);
+        check(w.get(2) == 2 && w.machine.read_memory(0x3000) == 'x' &&
+                  w.machine.read_memory(0x3001) == 'y',
+              "SYS 1 bad buffers consumed no console input");
+    }
+
+    // SYS 2 read: bad ranges leave the console input position untouched.
+    {
+        Fixture r({0x73});
+        fill_sys(r);
+        r.machine.set_console_input("abc");
+        for (int i = 0; i < 8; ++i) {
+            r.machine.write_memory(static_cast<std::uint16_t>(0x3000 + i), 0xEE);
+        }
+        r.machine.write_memory(0xFEFF, 0xEE);
+        sys_call(r, 2, 1, 0x0000, 2);
+        check(r.get(2) == kFault, "SYS 2 null buffer returns EFAULT");
+        sys_call(r, 2, 1, 0xFEFF, 2);
+        check(r.get(2) == kFault, "SYS 2 cross-window buffer returns EFAULT");
+        check(r.machine.read_memory(0xFEFF) == 0xEE, "SYS 2 rejected buffer writes no byte");
+        sys_call(r, 2, 1, 0xFF22, 1);
+        check(r.get(2) == kFault, "SYS 2 I/O-window buffer returns EFAULT");
+        check(r.machine.reason() == kr216::StopReason::Running && r.get(14) == 0x0203,
+              "SYS 2 I/O-window buffer does not reset the machine");
+        check(!r.machine.trap().valid, "SYS 2 rejected buffers raise no trap");
+        sys_call(r, 2, 1, 0x0000, 0);
+        check(r.get(2) == 0 && r.get(14) == 0x0204,
+              "SYS 2 zero length is valid at a null address");
+        sys_call(r, 2, 1, 0x3000, 2);
+        check(r.get(2) == 2 && r.machine.read_memory(0x3000) == 'a' &&
+                  r.machine.read_memory(0x3001) == 'b',
+              "SYS 2 rejected reads consume no console input");
+        sys_call(r, 2, 1, 0x3002, 2);
+        check(r.get(2) == 1 && r.machine.read_memory(0x3002) == 'c',
+              "SYS 2 valid read returns the remaining input");
+    }
+
+    // SYS 4 debug_write: bad ranges append nothing to the debug buffer.
+    {
+        Fixture d({0x73});
+        fill_sys(d);
+        d.machine.write_memory(0x3000, 'd');
+        d.machine.write_memory(0x3001, 'b');
+        d.machine.write_memory(0xFEFF, 0xEE);
+        sys_call(d, 4, 0x3000, 2, 0);
+        check(d.get(2) == 0 && d.machine.debug_output() == "db",
+              "SYS 4 valid buffer still writes");
+        sys_call(d, 4, 0x0000, 2, 0);
+        check(d.get(2) == kFault, "SYS 4 null buffer returns EFAULT");
+        sys_call(d, 4, 0xFEFF, 2, 0);
+        check(d.get(2) == kFault, "SYS 4 cross-window buffer returns EFAULT");
+        check(d.machine.read_memory(0xFEFF) == 0xEE, "SYS 4 rejected buffer reads no byte");
+        d.machine.set_console_input("q");
+        sys_call(d, 4, 0xFF02, 1, 0);
+        check(d.get(2) == kFault, "SYS 4 I/O-window buffer returns EFAULT");
+        sys_call(d, 4, 0x0000, 0, 0);
+        check(d.get(2) == 0, "SYS 4 zero length is valid at a null address");
+        check(d.machine.debug_output() == "db", "SYS 4 rejected buffers append nothing");
+        check(!d.machine.trap().valid, "SYS 4 rejected buffers raise no trap");
+    }
+
+    // A rejected SYS 2 read must not call the console refill callback.
+    {
+        Fixture r({0x73});
+        int refills = 0;
+        r.machine.set_console_input_refill([&refills] { ++refills; });
+        sys_call(r, 2, 1, 0x0000, 1);
+        check(r.get(2) == kFault && refills == 0,
+              "a rejected console read does not refill the input queue");
+    }
+}
+
 void test_sleep() {
     // SYS 64 (ADR 0081): R2:R3 carries the 32-bit millisecond long, low word in
     // R2; the call retires after the host sleeps with the CPU released and
@@ -494,6 +606,295 @@ void test_fpu() {
     conv.run(3);
     check(conv.get(2) == 0xFFFB, "I2F and F2I round-trip a negative value");
 }
+
+void test_reset_register() {
+    // A store to the system reset word (ISA section 14) resets the machine and resumes
+    // at the reset vector, PC = word at 0x0100 (ISA section 2.4, section 11.1 vector 0).
+    Fixture w({0xE2, 0x22, 0xFF});  // st [0xFF22], r2
+    w.poke(0x0100, 0x0300);
+    w.poke(0x4000, 0x5A5A);
+    w.set(2, 0x1111);
+    w.set(3, 0x2222);
+    w.set(12, 0xFEEA);
+    w.set(13, 0x4321);
+    w.set(11, kZ | kI | kT);
+    w.machine.state().cycles = 123;
+    w.machine.state().retired = 45;
+    w.run(1);
+    check(w.machine.reason() == kr216::StopReason::Running,
+          "a reset store leaves the machine running");
+    check(w.get(14) == 0x0300, "a reset store resumes at the reset vector");
+    check(w.get(15) == 0xFEF0, "reset restores the initial SP");
+    check(w.get(13) == 0 && w.get(12) == 0, "reset clears FP and EFP");
+    check(w.machine.state().r[11] == 0, "reset clears the flags");
+    check(w.get(2) == 0 && w.get(3) == 0, "reset clears the general registers");
+    check(w.machine.state().cycles == 0 && w.machine.state().retired == 0,
+          "the resetting store is not retired and adds no cycle");
+    check(!w.machine.trap().valid, "a reset store raises no trap");
+    check(w.mem(0x4000) == 0x5A5A, "reset preserves memory");
+
+    // The first instruction at the reset vector executes and observes a zero timer
+    // counter: the resetting store added no tick either.
+    w.machine.write_memory(0x0300, 0x62);  // ld r2, [0xFF10]
+    w.machine.write_memory(0x0301, 0x10);
+    w.machine.write_memory(0x0302, 0xFF);
+    w.run(1);
+    check(w.get(2) == 0, "the timer counter is zero at the reset vector");
+    check(w.machine.state().cycles == 1 && w.machine.state().retired == 1,
+          "the first instruction after reset counts normally");
+
+    // The I/O window takes aligned 16-bit accesses only: a byte store to the reset
+    // register traps vector 4 before any side effect and does not reset the machine.
+    Fixture b({0x92, 0x23});  // stb [r3], r2
+    b.vector(kr216::TrapCode::AddressError, 0x0320);
+    b.poke(0x0100, 0x0300);
+    b.set(3, 0xFF22);
+    b.set(2, 0x0042);
+    b.set(11, kT);
+    b.machine.state().cycles = 7;
+    b.machine.state().retired = 3;
+    b.run(1);
+    check(b.get(14) == 0x0320, "a byte reset store enters vector 4");
+    check(b.machine.trap().valid &&
+              b.machine.trap().code == kr216::TrapCode::AddressError &&
+              b.machine.trap().address == 0xFF22 && b.machine.trap().width == 1 &&
+              b.machine.trap().write,
+          "a byte reset store records an address error at 0xFF22");
+    check(b.get(15) == 0xFEF0 - 6 && b.get(12) == 0xFEF0 - 6,
+          "a byte reset store pushes a trap frame instead of resetting");
+    check(b.machine.state().cycles == 7 && b.machine.state().retired == 3,
+          "a byte reset store is not retired and does not reset the counters");
+    check(b.get(2) == 0x0042, "a byte reset store does not reset the registers");
+    check(b.mem(0xFEF0 - 6 + 2) == 0x0200, "the byte reset trap saves the faulting PC");
+
+    // A post-increment store applies the reset after the access, so the incremented base
+    // register does not survive into the reset state.
+    Fixture p({0x94, 0x23});  // st [r3]+, r2
+    p.poke(0x0100, 0x0300);
+    p.set(3, 0xFF22);
+    p.set(2, 0x0042);
+    p.run(1);
+    check(p.get(14) == 0x0300 && p.get(3) == 0,
+          "a post-increment reset store leaves the base register zeroed");
+
+    // A direct checked byte write to the reset word is likewise an address error:
+    // no instruction boundary exists, and the byte access is not a defined MMIO access.
+    Fixture d({0x52, 0x2A, 0x00});  // ld r2, #42 (never reached at 0x0200)
+    d.vector(kr216::TrapCode::AddressError, 0x0320);
+    d.poke(0x0100, 0x0300);
+    d.set(11, kZ | kI | kT);
+    d.machine.state().cycles = 9;
+    d.machine.state().retired = 4;
+    check(!d.machine.write_guest_byte(0xFF22, 0x01),
+          "a direct checked byte write to the reset word is rejected");
+    check(d.get(14) == 0x0320, "a direct byte reset write enters vector 4");
+    check(d.machine.trap().valid && d.machine.trap().width == 1 &&
+              d.machine.trap().address == 0xFF22 && d.machine.trap().write,
+          "a direct byte reset write records the address error");
+    check(d.get(15) == 0xFEF0 - 6 && d.get(12) == 0xFEF0 - 6,
+          "a direct byte reset write pushes a trap frame instead of resetting");
+    check(d.machine.state().cycles == 9 && d.machine.state().retired == 4,
+          "a direct byte reset write does not reset the machine");
+}
+
+void test_timer_registers() {
+    // The counter is free-running (CONTROL bit 0 does not gate it) and readable;
+    // CONTROL and COMPARE read as zero.
+    Fixture c({0x53, 0x10, 0xFF,  // ld r3, #0xFF10
+               0x52, 0x34, 0x12,  // ld r2, #0x1234
+               0x8F, 0x23,        // st [r3], r2: counter = 0x1234
+               0x8E, 0x23,        // ld r2, [r3]: 0x1235 after the retire tick
+               0x53, 0x12, 0xFF,  // ld r3, #0xFF12
+               0x52, 0x05, 0x00,  // ld r2, #5
+               0x8F, 0x23,        // st [r3], r2: compare = 5
+               0x8E, 0x23,        // ld r2, [r3]: COMPARE reads 0
+               0x53, 0x14, 0xFF,  // ld r3, #0xFF14
+               0x52, 0x02, 0x00,  // ld r2, #2
+               0x8F, 0x23,        // st [r3], r2: CONTROL = 2
+               0x8E, 0x23});      // ld r2, [r3]: CONTROL reads 0
+    c.run(4);
+    check(c.get(2) == 0x1235,
+          "the timer counter is readable and free-running with CONTROL bit 0 clear");
+    c.run(4);
+    check(c.get(2) == 0, "the timer compare register reads as zero");
+    c.run(4);
+    check(c.get(2) == 0, "the timer control register reads as zero");
+    check(c.get(14) == 0x021E, "the timer register program ran to its end");
+}
+
+void test_timer_interrupt() {
+    // A compare match is delivered at the end of the instruction whose retire tick
+    // reaches COMPARE when CONTROL.bit1 and I are set; the frame saves the next PC.
+    {
+        Fixture f({0x53, 0x14, 0xFF,  // ld r3, #0xFF14
+                   0x52, 0x02, 0x00,  // ld r2, #2
+                   0x8F, 0x23,        // st [r3], r2: CONTROL = 2
+                   0x74,              // ei
+                   0x53, 0x12, 0xFF,  // ld r3, #0xFF12
+                   0x52, 0x08, 0x00,  // ld r2, #8
+                   0x8F, 0x23,        // st [r3], r2: COMPARE = 8
+                   0x71,              // nop: counter 8, match and deliver
+                   0x71});
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);  // iret
+        f.run(7);
+        check(f.get(14) == 0x0211 && f.flag(kI),
+              "no timer interrupt before the compare match");
+        f.run(1);
+        check(f.get(14) == 0x0400, "a compare match enters vector 6 after the instruction");
+        check(f.get(15) == 0xFEF0 - 6 && f.get(12) == 0xFEF0 - 6,
+              "the timer interrupt pushes the existing trap frame");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0212,
+              "the timer interrupt saves the next instruction's PC");
+        check(f.mem(0xFEF0 - 6 + 4) == kI, "the timer frame saves I");
+        check(!f.flag(kI), "timer entry clears I");
+        check(!f.machine.trap().valid, "a delivered timer interrupt is not a fault record");
+        f.run(1);
+        check(f.get(14) == 0x0212 && f.flag(kI) && f.get(15) == 0xFEF0 && f.get(12) == 0,
+              "IRET returns from the timer interrupt and restores I");
+    }
+
+    // I masks delivery: the latch survives until EI retires, then delivers.
+    {
+        Fixture f({0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x53, 0x12, 0xFF, 0x52, 0x07, 0x00, 0x8F, 0x23,
+                   0x71, 0x74, 0x71});
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);
+        f.run(7);
+        check(f.get(14) == 0x0211 && !f.flag(kI),
+              "a compare match stays pending while I is clear");
+        f.run(1);
+        check(f.get(14) == 0x0400, "EI delivers the pending timer interrupt");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0212, "the masked match saved the next PC on delivery");
+        check(f.mem(0xFEF0 - 6 + 4) == kI, "the frame saved the newly set I");
+        f.run(1);
+        check(f.get(14) == 0x0212 && f.flag(kI),
+              "IRET from the timer handler restores I");
+    }
+
+    // CONTROL.bit1 masks delivery: the latch survives until bit 1 is set.
+    {
+        Fixture f({0x74,
+                   0x53, 0x12, 0xFF, 0x52, 0x04, 0x00, 0x8F, 0x23,
+                   0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x71});
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);
+        f.run(4);
+        check(f.get(14) == 0x0209 && f.flag(kI),
+              "a compare match stays pending while CONTROL.bit1 is clear");
+        f.run(3);
+        check(f.get(14) == 0x0400, "setting CONTROL.bit1 delivers the pending timer interrupt");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0211, "the timer frame saves the next PC");
+    }
+
+    // COMPARE = 0 matches when the free-running counter wraps through zero.
+    {
+        Fixture f({0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x74,
+                   0x53, 0x10, 0xFF, 0x52, 0xFE, 0xFF, 0x8F, 0x23,
+                   0x71, 0x71});
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);
+        f.run(7);
+        check(f.get(14) == 0x0211, "a counter written to 0xFFFE has not wrapped yet");
+        f.run(1);
+        check(f.get(14) == 0x0400, "COMPARE=0 matches when the counter wraps to zero");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0212, "the wrap match saves the next PC");
+    }
+
+    // Repeated matches coalesce into one latch, and delivery clears it.
+    {
+        Fixture f({0x53, 0x12, 0xFF, 0x52, 0x05, 0x00, 0x8F, 0x23,
+                   0x53, 0x10, 0xFF, 0x52, 0x04, 0x00,
+                   0x8F, 0x23, 0x8F, 0x23, 0x8F, 0x23,
+                   0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x74, 0x71, 0x71});
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);
+        f.run(12);
+        check(f.get(14) == 0x0400, "one latch delivers a single timer interrupt");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x021D, "the coalesced delivery saves the next PC");
+        f.run(1);
+        check(f.get(14) == 0x021D, "delivery clears the latch so IRET is not re-interrupted");
+        f.run(1);
+        check(f.get(14) == 0x021E,
+              "a second timer interrupt does not fire after the latch was cleared");
+    }
+
+    // The vector-1 trace breakpoint wins over a pending timer and leaves it pending.
+    {
+        Fixture f({0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x53, 0x12, 0xFF, 0x52, 0x06, 0x00, 0x8F, 0x23,
+                   0x5B, 0x30, 0x00,  // ld r11, #0x0030: I and T
+                   0x71});
+        f.vector(kr216::TrapCode::Breakpoint, 0x0400);
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0440);
+        f.machine.write_memory(0x0400, 0x77);  // iret
+        f.machine.write_memory(0x0440, 0x77);  // iret
+        f.run(7);
+        check(f.get(14) == 0x0400, "the trace breakpoint wins over the pending timer");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0213, "the trace frame saves the next PC");
+        check(f.mem(0xFEF0 - 6 + 4) == (kI | kT), "the trace frame keeps I and T");
+        f.machine.write_memory_word(0xFEF0 - 6 + 4, kI);  // handler clears T in the frame
+        f.run(1);
+        check(f.get(14) == 0x0440, "the pending timer delivers after the trace IRET");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0213, "the timer frame saves the restored PC");
+        check(!f.flag(kI), "timer entry clears the I restored by IRET");
+    }
+
+    // An address fault wins over the pending timer and leaves it pending; enabling
+    // CONTROL.bit1 later delivers it.
+    {
+        Fixture f({0x74,
+                   0x53, 0x12, 0xFF, 0x52, 0x04, 0x00, 0x8F, 0x23,
+                   0x8E, 0x20,        // ld r2, [r0] at 0x0209: address error
+                   0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+                   0x71});
+        f.vector(kr216::TrapCode::AddressError, 0x0460);
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0440);
+        f.machine.write_memory(0x0460, 0x77);  // iret
+        f.machine.write_memory(0x0440, 0x77);  // iret
+        f.run(5);
+        check(f.get(14) == 0x0460, "an address fault wins over the pending timer");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0209, "the fault frame saves the faulting PC");
+        check(f.mem(0xFEF0 - 6 + 4) == kI, "the fault frame saves I");
+        f.machine.write_memory_word(0xFEF0 - 6 + 2, 0x020B);  // skip the faulting load
+        f.run(1);
+        check(f.get(14) == 0x020B && f.flag(kI),
+              "the fault handler returns with I restored and the timer still masked");
+        f.run(3);
+        check(f.get(14) == 0x0440, "the pending timer delivers once CONTROL.bit1 is set");
+        check(f.mem(0xFEF0 - 6 + 2) == 0x0213, "the delayed timer frame saves the next PC");
+    }
+
+    // Reset clears a pending compare latch as well as the timer registers.
+    {
+        Fixture f({0x53, 0x12, 0xFF, 0x52, 0x03, 0x00, 0x8F, 0x23,
+                   0x53, 0x22, 0xFF, 0x52, 0x01, 0x00, 0x8F, 0x23,
+                   0x71});
+        f.poke(0x0100, 0x0300);
+        f.vector(kr216::TrapCode::TimerInterrupt, 0x0400);
+        f.machine.write_memory(0x0400, 0x77);
+        const std::uint8_t after_reset[] = {
+            0x53, 0x14, 0xFF, 0x52, 0x02, 0x00, 0x8F, 0x23,
+            0x74, 0x71, 0x71};
+        for (std::size_t i = 0; i < sizeof after_reset; ++i) {
+            f.machine.write_memory(static_cast<std::uint16_t>(0x0300 + i), after_reset[i]);
+        }
+        f.run(6);
+        check(f.get(14) == 0x0300, "a reset store resumes at the reset vector");
+        check(f.get(15) == 0xFEF0 && f.machine.state().r[11] == 0,
+              "reset restores SP and clears flags");
+        check(f.machine.state().cycles == 0 && f.machine.state().retired == 0,
+              "reset clears the timer and cycle state");
+        f.run(6);
+        check(f.get(14) == 0x030B && f.flag(kI),
+              "a pending compare latch does not survive reset");
+        check(!f.machine.trap().valid, "no timer interrupt fires from the cleared latch");
+    }
+}
 }  // namespace
 
 int main() {
@@ -512,8 +913,12 @@ int main() {
     test_calls_and_branches();
     test_traps_and_iret();
     test_sys_and_system();
+    test_sys_buffer_validation();
     test_sleep();
     test_fpu();
+    test_reset_register();
+    test_timer_registers();
+    test_timer_interrupt();
 
     if (failures != 0) {
         std::fprintf(stderr, "machine_test: %d failure(s)\n", failures);

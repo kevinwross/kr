@@ -207,7 +207,7 @@ enum class TextButton : std::uint16_t {
     Middle = 4,
 };
 
-enum class StopKind { Retired, Halted, Fault, Budget, Interrupted };
+enum class StopKind { Retired, Halted, Fault, Budget, Interrupted, Unresolved };
 struct StopResult {
     StopKind kind = StopKind::Retired;
     std::string message;

@@ -40,7 +40,7 @@ void console_putc(char character) {
 
     while ((serial->status & SERIAL_TX_READY) == 0) {
     }
-    serial->data = (unsigned int)character;
+    serial->tx = (unsigned int)character;
 
     if (!display_ready) {
         return;
@@ -112,7 +112,7 @@ int console_getc(void) {
     if ((serial->status & SERIAL_RX_READY) == 0) {
         return -1;
     }
-    return (int)(serial->data & SERIAL_DATA_MASK);
+    return (int)(serial->rx & SERIAL_DATA_MASK);
 }
 
 void console_clear(void) {
@@ -123,7 +123,7 @@ void console_clear(void) {
 
     while ((serial->status & SERIAL_TX_READY) == 0) {
     }
-    serial->data = (unsigned int)'\f';
+    serial->tx = (unsigned int)'\f';
 
     if (!display_ready) {
         return;

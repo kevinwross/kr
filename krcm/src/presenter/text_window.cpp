@@ -39,16 +39,18 @@ void TextWindowPolicy::on_resize(const Event& event) {
 
 void TextWindowPolicy::apply() {
     const bool locked = text_ && display_.grid_locked();
-    if (!applied_ || text_ != last_text_ || locked != locked_) {
+    // The resize step is the cell size at the current font scale, so a runtime
+    // set_font_scale() must refresh it just like a text/grid change does.
+    const int cell_width = text_ ? presenter_.text_cell_width() : 0;
+    const int cell_height = text_ ? presenter_.text_cell_height() : 0;
+    if (!applied_ || text_ != last_text_ || locked != locked_ ||
+        cell_width != resize_unit_width_ || cell_height != resize_unit_height_) {
         applied_ = true;
         last_text_ = text_;
         locked_ = locked;
-        if (text_) {
-            presenter_.set_resize_unit(presenter_.text_cell_width(),
-                                       presenter_.text_cell_height());
-        } else {
-            presenter_.set_resize_unit(0, 0);
-        }
+        resize_unit_width_ = cell_width;
+        resize_unit_height_ = cell_height;
+        presenter_.set_resize_unit(cell_width, cell_height);
         presenter_.set_resizable(!locked);
     }
     if (text_) {

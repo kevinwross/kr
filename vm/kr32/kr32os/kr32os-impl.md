@@ -169,9 +169,10 @@ These are shared by M1-M4 and must be implemented in order.
 
   | Offset | Register |
   | --- | --- |
-  | `0x00` | data: read consumes RX, write transmits TX |
-  | `0x04` | status: RX-ready, TX-ready, overrun |
+  | `0x00` | RX: read consumes one byte; a write is ignored |
+  | `0x04` | status: RX-ready, TX-ready, overrun (write bit 2 to clear) |
   | `0x08` | peek: next RX byte, `0xFFFFFFFF` empty |
+  | `0x0C` | TX: write transmits; reads return 0 |
 
 - 4 KiB RX FIFO; drop new bytes when full and set overrun.
 - Expose test helpers to enqueue input and drain TX.

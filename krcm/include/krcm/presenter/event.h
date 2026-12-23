@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -72,7 +73,9 @@ enum class EventType : std::uint8_t {
     Resize,
     KeyDown,
     KeyUp,
-    // Text input: codepoint holds the first Unicode code point of the input.
+    // Text input: codepoint holds one printable BMP code point (see
+    // kFirstTextCodepoint..kLastTextCodepoint); non-BMP input is dropped by both
+    // backends rather than emitted partially.
     TextInput,
     MouseMove,
     MouseDown,
@@ -88,7 +91,8 @@ struct Event {
     // KeyDown/KeyUp only. Key::None means the event carries text instead.
     Key key = Key::None;
     Modifiers modifiers{};
-    // TextInput: the first Unicode code point of the input, 0 when none.
+    // TextInput: one printable BMP code point in kFirstTextCodepoint..kLastTextCodepoint,
+    // 0 when the input is absent, malformed, or outside that range.
     // KeyDown/KeyUp: for a printable key that produced no TextInput (a chord such
     // as Ctrl+C), the key's ASCII value, else 0.
     std::uint32_t codepoint = 0;
@@ -107,6 +111,56 @@ struct Event {
         return type == EventType::KeyDown || type == EventType::KeyUp;
     }
 };
+
+// The TextInput model is one printable BMP code point in this range on every backend.
+// SDL2 delivers UTF-8 and Win32 delivers UTF-16 code units from WM_CHAR, where a non-BMP
+// character arrives as two surrogate halves; both backends drop what lies outside this
+// range explicitly instead of emitting a partial code point. A TextInput is character
+// (cell) input, so it follows the display ABI's 16-bit cell model; a guest-visible key is
+// narrower (0x0000-0x7FFE, because the negative range reports "no key"), and
+// TextDisplay::push_key ignores codes above it. The embedded font covers ASCII only, so
+// codes above that still draw as blank rather than a substitute glyph.
+inline constexpr std::uint32_t kFirstTextCodepoint = 0x20u;
+inline constexpr std::uint32_t kLastTextCodepoint = 0xD7FFu;
+
+// The TextInput code point for a Win32 WM_CHAR code unit, or 0 when the unit is a
+// control character or a surrogate half (and so not a single printable BMP code point).
+[[nodiscard]] inline std::uint32_t text_codepoint_from_win32(std::uint32_t unit) noexcept {
+    return unit >= kFirstTextCodepoint && unit <= kLastTextCodepoint ? unit : 0u;
+}
+
+// The TextInput code point for the first UTF-8 sequence of an SDL_TEXTINPUT payload,
+// or 0 when the payload is empty, malformed, a 4-byte (non-BMP) sequence, or outside
+// kFirstTextCodepoint..kLastTextCodepoint. The whole first sequence is decoded: a
+// 4-byte sequence is rejected rather than reported as its lead byte.
+[[nodiscard]] inline std::uint32_t text_codepoint_from_utf8(std::string_view text) noexcept {
+    if (text.empty()) return 0u;
+    const auto byte = [&text](std::size_t index) noexcept -> std::uint32_t {
+        return static_cast<unsigned char>(text[index]);
+    };
+    const std::uint32_t lead = byte(0);
+    std::uint32_t codepoint = 0u;
+    if (lead < 0x80u) {
+        codepoint = lead;
+    } else if ((lead & 0xE0u) == 0xC0u) {
+        if (text.size() < 2 || (byte(1) & 0xC0u) != 0x80u) return 0u;
+        codepoint = ((lead & 0x1Fu) << 6) | (byte(1) & 0x3Fu);
+        if (codepoint < 0x80u) return 0u;  // overlong encoding
+    } else if ((lead & 0xF0u) == 0xE0u) {
+        if (text.size() < 3 || (byte(1) & 0xC0u) != 0x80u ||
+            (byte(2) & 0xC0u) != 0x80u) {
+            return 0u;
+        }
+        codepoint = ((lead & 0x0Fu) << 12) | ((byte(1) & 0x3Fu) << 6) |
+                    (byte(2) & 0x3Fu);
+        if (codepoint < 0x800u) return 0u;  // overlong encoding
+    } else {
+        return 0u;  // a 4-byte (non-BMP) sequence or an invalid lead byte
+    }
+    return codepoint >= kFirstTextCodepoint && codepoint <= kLastTextCodepoint
+               ? codepoint
+               : 0u;
+}
 
 // Maps a Win32 virtual-key code (VK_*) to the neutral key. A key that produces
 // text is Key::None, because the backend delivers its character as TextInput

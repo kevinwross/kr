@@ -11,6 +11,33 @@ namespace {
 // keeps the limit explicit so a 32-bit guest cannot make a host read an unbounded buffer.
 constexpr std::uint32_t kMaximumTransfer = kMaximumFieldValue;
 
+// Whether `command` is one of the ABI's commands. `required_words` returns 0 for an
+// unknown number too, so the dispatcher cannot tell the two apart through that table.
+[[nodiscard]] bool known_command(Command command) noexcept {
+    switch (command) {
+    case Command::Info:
+    case Command::Clear:
+    case Command::SetColor:
+    case Command::GetColor:
+    case Command::PutChar:
+    case Command::PutString:
+    case Command::Cursor:
+    case Command::ReadLine:
+    case Command::GetKey:
+    case Command::GetClick:
+    case Command::SetGrid:
+    case Command::ClearCells:
+    case Command::ClearToEol:
+    case Command::GetCursor:
+    case Command::ReadLinePrefill:
+    case Command::SetViewport:
+    case Command::GetViewport:
+    case Command::ResetViewport:
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::uint32_t DisplayService::required_words(Command command) noexcept {
@@ -58,6 +85,11 @@ std::uint32_t DisplayService::required_words(Command command) noexcept {
 std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory,
                                      Command command, std::uint32_t* block,
                                      std::uint32_t words) {
+    // An unknown command is -3 whatever words the caller supplies (docs/display-abi.md
+    // section 4); the exact-word-count rule applies only to a known command.
+    if (!known_command(command)) {
+        return kStatusUnknownCommand;
+    }
     if (words != required_words(command)) {
         return kStatusBadArgument;
     }
@@ -157,8 +189,11 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
                 // The prefill must be a NUL-terminated printable-ASCII line that leaves room
                 // for the output terminator and fits the remaining columns.
                 for (std::uint32_t offset = 0; offset < capacity; ++offset) {
-                    if (offset > memory.size() ||
-                        prefill_address > memory.size() - offset) {
+                    // The byte at prefill_address + offset must be inside guest memory.
+                    // This strict form rejects the one-past-end address before read();
+                    // the DisplayMemory contract is a backstop, not the only check.
+                    if (prefill_address >= memory.size() ||
+                        offset >= memory.size() - prefill_address) {
                         return kStatusBadArgument;
                     }
                     std::uint8_t byte = 0;

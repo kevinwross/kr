@@ -50,10 +50,10 @@ public:
     // unknown command number.
     [[nodiscard]] static std::uint32_t required_words(Command command) noexcept;
 
-    // Executes one command. words must equal required_words(command) for a known command;
-    // otherwise the answer is kStatusBadArgument (an unknown command is
-    // kStatusUnknownCommand). The return value is the status or result the VM puts in its
-    // result register.
+    // Executes one command. An unknown command number answers kStatusUnknownCommand
+    // whatever words it is given. For a known command, words must equal
+    // required_words(command); otherwise the answer is kStatusBadArgument. The return value
+    // is the status or result the VM puts in its result register.
     static std::int32_t execute(TextDisplay& display, DisplayMemory& memory, Command command,
                                 std::uint32_t* block, std::uint32_t words);
 };

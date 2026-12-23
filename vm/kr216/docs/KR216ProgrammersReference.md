@@ -785,9 +785,10 @@ file-backed `printf`) is deferred; the file API of §11.4 is the shipped surface
 | `F0`–`F3` | 64 | 4 | binary64 registers; not addressable by any address mode |
 
 There are no control registers, no paging mode, no transform stack (`TSP`), no
-tile/matrix registers, no atomics and no hardware interrupt sources. The machine
-is a 64 KiB flat machine; the only enforced windows are the null page, the I/O
-window and the reserved window (§8.1).
+tile/matrix registers, no atomics and no hardware interrupt sources other than
+the timer compare interrupt (§8.3). The machine is a 64 KiB flat machine; the
+only enforced windows are the null page, the I/O window and the reserved window
+(§8.1).
 
 `R0` and `R1` read as constants and discard writes even through an address mode
 or `POP`. `R11`–`R15` are ordinary 16-bit registers with these exceptions:
@@ -894,22 +895,29 @@ One step:
    2) with `PC` unchanged.
 4. Execute. A retiring instruction sets `PC` to the next instruction or a branch
    target; a trap or halt stops before the next instruction.
-5. Increment the retired and cycle counters for a retiring or halting
-   instruction; increment the timer counter; if `T` is set and the machine is
-   still running, raise the breakpoint trap with the next `PC`.
+5. On a retired instruction (while the machine is still running), increment the
+   retired and cycle counters, increment the timer counter, and set the compare
+   latch when the new counter equals `COMPARE` (COMPARE = 0 matches the wrap to
+   0). If `T` is set, raise the vector-1 trace breakpoint with the next `PC`;
+   otherwise, if the latch is pending, `CONTROL` bit 1 is set, and `I` is set,
+   deliver the timer interrupt (vector 6). Faults and the trace breakpoint take
+   precedence over the timer and leave its latch pending.
 
 `cycles` and `retired` are equal on this machine (one per retired instruction);
 `RDCYCLE` returns the low word of `cycles` before the instruction retires. There
 is no instruction cache, no branch predictor and no speculative state; a fault
 is precise. `SYS` is a hypercall, not a trap: it enters the host dispatcher
-directly and does not push a trap frame or change flags (§11). There are no
-interrupts: `I` is a flag bit only, `EI`/`DI` set and clear it, and no device or
-external line raises a vector. Vectors 5–7 and 8–15 are reserved and have no
-source.
+directly and does not push a trap frame or change flags (§11). The timer
+compare interrupt is the only interrupt source: `EI`/`DI` set and clear `I`, which
+gates delivery along with `CONTROL` bit 1. Vectors 5 and 7 and 8–15 are reserved
+and have no source.
 
 Trap priority is lowest vector first after the ordering illegal instruction
 (2) < illegal operand (3) < address error (4); the first cause recorded wins, so
-a cascade of fetch faults does not replace the original fault.
+a cascade of fetch faults does not replace the original fault. The timer
+interrupt (vector 6) is delivered only after a retired instruction; a fault from
+the instruction or the vector-1 trace breakpoint takes precedence and leaves the
+timer pending.
 
 ### 5.5 Endianness and data
 
@@ -917,7 +925,7 @@ The machine is little-endian: a 16-bit load is `b0 | b1<<8`, a 32-bit value is
 two little-endian words, a 64-bit value four. Byte loads zero- or sign-extend
 into the 16-bit register (`LDBU`/`LDBS`). An FP load/store moves 8 bytes as four
 little-endian words; `FLDS`/`FSTS` move 4 bytes and convert between binary32 and
-binary64. Unaligned accesses execute correctly; the ABI still aligns multi-byte
+binary64. In RAM, unaligned accesses execute correctly; the ABI still aligns multi-byte
 objects to 2 bytes and records to their widest field.
 
 ---
@@ -932,7 +940,7 @@ objects to 2 bytes and records to their widest field.
 | 1 | `N` | result bit 15 |
 | 2 | `C` | carry out, or "no borrow" for a subtraction |
 | 3 | `V` | signed overflow; `FCMP` sets it when the operands are unordered |
-| 4 | `I` | interrupts enabled (no source in v1; `EI`/`DI` only change the bit) |
+| 4 | `I` | interrupts enabled: gates timer interrupt delivery (§8.3) |
 | 5 | `T` | single-step trace: raise the breakpoint trap after each instruction |
 | 6–15 | — | reserved; the ISA says read as zero and writes ignored, but see §16 |
 
@@ -990,8 +998,10 @@ are a separate software mechanism (§9.6) and do not use `EFP`.
 | 1 | breakpoint | `BRK`, or the single-step trap when `T` is set |
 | 2 | illegal instruction | reserved/unallocated encoding, non-zero reserved field |
 | 3 | illegal operand | divide by zero, invalid float↔integer conversion, unknown `SYS` number |
-| 4 | address error | access in the null page, the reserved window, or an undefined I/O register |
-| 5–7 | external/timer/console interrupt | reserved; no source in v1 |
+| 4 | address error | access in the null page, the reserved window, an undefined I/O register, or an I/O access that is not aligned 16-bit to a listed register |
+| 5 | external interrupt | reserved; no source in v1 |
+| 6 | timer interrupt | pending timer compare match, delivered after a retired instruction (§8.3) |
+| 7 | console interrupt | reserved; no source in v1 |
 | 8–15 | reserved | no source in v1 |
 
 The vector table is 16 16-bit words at `0x0100`: word 0 is the reset vector and
@@ -1004,8 +1014,10 @@ non-zero handler address.
 
 Delivery, in order:
 
-1. Record the cause (`Trap` record: vector, faulting PC, access address, width,
-   direction, fetch) if none is recorded yet; the first cause wins.
+1. For a fault or the trace breakpoint, record the cause (`Trap` record: vector,
+   faulting PC, access address, width, direction, fetch) if none is recorded
+   yet; the first cause wins. The timer interrupt is delivered without claiming
+   that record, so a later fault in its handler still reports normally.
 2. Compute `frame = SP - 6`. If any of the six bytes of the frame lies in the
    null page, the I/O window or the reserved window, stop the machine as
    `Faulted`; there is no double-fault path.
@@ -1035,13 +1047,14 @@ The saved `PC` depends on the cause:
 | `#ILL`, `#OPERAND`, `#ADDR` | the faulting instruction | retries it |
 | `BRK` | the `BRK` instruction itself | retries `BRK` unless the handler advances it by 1 |
 | trace trap (`T`) | the instruction that would run next | continues after the traced instruction; `T` is restored, so the trace re-arms |
+| timer interrupt (vector 6) | the instruction that would run next | continues after the interrupted instruction; the pending latch was cleared on delivery |
 | `SYS` unknown call | the `SYS` instruction (after the call's operand check) | retries it |
 
 `BRK`'s saved PC is its own address; a handler that returns `IRET` without
-adding 1 to `[EFP+2]` will trap again. The trace trap is raised after the
-instruction completes, so its saved PC is already the next address and `IRET`
-resumes there. A trap handler that uses `F0`–`F3` must save them itself: the
-hardware frame saves only `EFP`, `PC` and flags. A handler that wants
+adding 1 to `[EFP+2]` will trap again. The trace trap and the timer interrupt are
+raised after the instruction completes, so their saved PC is already the next
+address and `IRET` resumes there. A trap handler that uses `F0`–`F3` must save
+them itself: the hardware frame saves only `EFP`, `PC` and flags. A handler that wants
 `T`-stepping to continue into the handler should be aware that `IRET` restores
 `T`; a traced `IRET` immediately re-enters the handler.
 
@@ -1064,13 +1077,15 @@ The machine is 64 KiB, byte-addressable, with all address arithmetic modulo
 | --- | --- | --- |
 | `0x0000`–`0x00FF` | null guard | any read, write or fetch raises `#ADDR` (vector 4) |
 | `0x0100`–`0xFEFF` | RAM / data window | read, write, execute; 64 KiB flat backing |
-| `0xFF00`–`0xFF7F` | I/O window | defined registers in §8.3; an undefined address raises `#ADDR` |
+| `0xFF00`–`0xFF7F` | I/O window | defined registers in §8.3; only aligned 16-bit accesses to listed registers are valid, anything else raises `#ADDR` |
 | `0xFF80`–`0xFFFF` | reserved | any access raises `#ADDR` |
 
 RAM is the whole `0x0100`–`0xFEFF` range; there is no paging and no protection
 between code, data, heap and stack. The 16-bit address wraps: `0xFFFF + 1` is
-`0x0000`, which is in the null guard. Unaligned 8/16-bit accesses execute; an
-instruction fetch may cross any byte boundary. The data window used by `SYS 5`,
+`0x0000`, which is in the null guard. In RAM, unaligned 8/16-bit accesses execute; an
+instruction fetch may cross any byte boundary. The I/O window is different: only an
+aligned 16-bit access to a listed register is defined, and every other access whose
+span touches `0xFF00`–`0xFF7F` traps `#ADDR` (§8.3). The data window used by `SYS 5`,
 `SYS 6` and the loader is exactly `0x0100`–`0xFEFF`: a guest buffer must satisfy
 `address + length <= 0xFF00` (`0x0100 <= address`); a zero length touches
 nothing and is valid at any address.
@@ -1158,36 +1173,56 @@ initial stack.
 
 ### 8.3 Memory-mapped I/O
 
-Registers are 16-bit; an access to an undefined address in `0xFF00`–`0xFF7F`
-raises `#ADDR`. Reads of `OUT`, the halt/reset words return 0; `IN` returns the
+Registers are 16-bit. Only aligned 16-bit accesses to the listed even registers in
+`0xFF00`–`0xFF7F` are defined; any other access to the window raises `#ADDR`. Reads
+of `OUT`, `CONTROL`, `COMPARE` and the halt/reset words return 0; `IN` returns the
 next queued console byte or 0.
 
 | Address | Device | Register |
 | --- | --- | --- |
-| `0xFF00` | Console | `OUT`: write the low byte to the console output stream |
-| `0xFF02` | Console | `IN`: read the next console input byte, zero-extended |
-| `0xFF04` | Console | `STATUS`: bit 0 `RX_READY`, bit 1 `TX_READY` (always 1), bit 2 `OVERRUN` (not set by this implementation) |
-| `0xFF10` | Timer | 16-bit counter |
-| `0xFF12` | Timer | 16-bit compare |
-| `0xFF14` | Timer | control: bit 0 enable, bit 1 interrupt enable (stored only; see §16) |
+| `0xFF00` | Console | `OUT`: write-only; a 16-bit store writes the low byte to the console output stream once |
+| `0xFF02` | Console | `IN`: a 16-bit load consumes the next console input byte, zero-extended; writes are ignored |
+| `0xFF04` | Console | `STATUS`: a 16-bit load returns bit 0 `RX_READY`, bit 1 `TX_READY` (always 1), bit 2 `OVERRUN` (not set by this implementation); writes are ignored |
+| `0xFF10` | Timer | 16-bit counter; readable, a write sets it; free-running |
+| `0xFF12` | Timer | 16-bit compare; write-only, reads 0 |
+| `0xFF14` | Timer | control: bit 1 interrupt enable, bit 0 reserved (no effect); write-only, reads 0 |
 | `0xFF20` | System | write any value to stop the machine as `Halted` |
-| `0xFF22` | System | write any value to reset registers and devices (see §16 for PC behaviour) |
+| `0xFF22` | System | write any value to reset registers and devices and resume at the reset vector `[0x0100]` |
 | `0xFF24` | System | free-running cycle counter, low word |
 | `0xFF26` | System | free-running cycle counter, high word |
 | `0xFF30`–`0xFF7F` | future | reserved; traps |
 
 The console is the debug serial port: its bytes are the CLI `console:` stream
-and the debugger's COM view; they are not stdio. The timer counter increments on
-every retired instruction in this implementation regardless of the control bit;
-`COMPARE` and `CONTROL` read back their stored values, and no timer interrupt is
-raised. The cycle counter is the same `cycles` count reported by `--stats`;
-`RDCYCLE` writes its low word into `R2`.
+and the debugger's COM view; they are not stdio. The timer compare interrupt is
+the only interrupt source (§14.1 of the ISA):
 
-A 16-bit access to an MMIO register is performed as two byte accesses in this
-implementation, so a 16-bit store to `0xFF00` emits two console bytes and reads
-of adjacent bytes are not atomic. Use the intended 16-bit accesses where the
-device is a word register; the console `OUT` is a byte register in practice
-(write one byte at `0xFF00`).
+- `COUNTER` increments by one after every retired instruction while the machine
+  is running, regardless of `CONTROL` bit 0; a write sets the counter and that
+  instruction's own increment still follows it.
+- A compare event occurs when the new counter is equal to `COMPARE` after a
+  retired increment; `COMPARE = 0` therefore matches when the counter wraps to
+  0. The event sets one pending latch, regardless of the masks; repeated matches
+  while the latch is set coalesce into it.
+- The latch is delivered as vector 6 after a retired instruction when
+  `CONTROL` bit 1 and `I` are both set, and is cleared on delivery. A fault from
+  the instruction or the vector-1 trace breakpoint takes precedence and leaves
+  the latch pending. Reset clears the counter, compare, control and latch.
+- `COMPARE` and `CONTROL` read as 0; `COUNTER` remains readable.
+
+The cycle counter is the same `cycles` count reported by `--stats`; `RDCYCLE`
+writes its low word into `R2`.
+
+A store to `0xFF22` resets the machine at the end of the instruction and resumes at the
+reset vector, `PC = [0x0100]` (ISA §2.4). The resetting store does not retire, and the
+cycle, retired-instruction and timer counters are zero in the reset state.
+
+Only aligned 16-bit accesses to the listed even registers in `0xFF00`–`0xFF7F` are
+defined. A byte access, an odd or unlisted address, a 32- or 64-bit access, or an
+access straddling either window boundary traps `#ADDR` (vector 4) with the requested
+base address, width and direction before any register side effect. A 16-bit access
+calls the register handler once: a store to `OUT` emits its low byte once, and a
+load of `IN` consumes one input byte. Reads of `OUT`, `CONTROL`, `COMPARE` and the
+halt/reset registers return 0; `COUNTER` and `STATUS` remain readable.
 
 ### 8.4 The `K216` container
 
@@ -1348,8 +1383,8 @@ makes `alloca` and variable-length frames unwindable; it pops the mask, restores
 15 are illegal, and the frame size must be even. A leaf with no locals and no
 saved registers can use `push fp; mov fp, sp` and `pop fp; ret`. A tail call is
 `leave #mask; jmp target` (or `call` where a return is needed). `ENTER` is
-atomic with respect to interrupts (there are none in v1) and neither instruction
-touches flags or exception state.
+atomic with respect to interrupts (the timer is delivered only between
+instructions) and neither instruction touches flags or exception state.
 
 Frame layout (higher addresses at the top):
 
@@ -1592,10 +1627,10 @@ built into the machine.
 | Call | Number | Arguments | Result |
 | ---: | --- | --- | --- |
 | `exit` | 0 | `R2` = status | never returns; `StopReason::Exited`, status passed to the process |
-| `write` | 1 | `R2` = fd (ignored), `R3` = address, `R4` = length | bytes appended to the console, `R2` = length |
-| `read` | 2 | `R2` = fd (ignored), `R3` = address, `R4` = length | bytes from the console input queue, `R2` = count |
+| `write` | 1 | `R2` = fd (ignored), `R3` = address, `R4` = length | bytes appended to the console, `R2` = length, or `-14` EFAULT for a bad buffer |
+| `read` | 2 | `R2` = fd (ignored), `R3` = address, `R4` = length | bytes from the console input queue, `R2` = count, or `-14` EFAULT for a bad buffer |
 | `time` | 3 | — | `R2:R3` = the machine's 32-bit time value, low word `R2` |
-| `debug_write` | 4 | `R2` = address, `R3` = length | `R2 = 0`; bytes go to the debug buffer, not the CLI stream |
+| `debug_write` | 4 | `R2` = address, `R3` = length | `R2 = 0`, or `-14` EFAULT for a bad buffer; bytes go to the debug buffer, not the CLI stream |
 | `display` | 5 | `R2` = command, `R3` = block, `R4` = block bytes | status/result; §11.2 |
 | `memory` | 6 | `R2` = request block, `R3` = 12 | byte count or `-1`; §11.3 |
 | file API | 35–39 | `R2`–`R4`; §11.4 | result or negative error |
@@ -1621,6 +1656,12 @@ request and the byte count on success. `SYS 5` answers 0, a positive result, or
 `-1`–`-5` as listed in §11.2. A `display` call validates its guest block and
 every pointer inside it before touching memory; a bad block is `-1`, never a
 trap.
+
+A guest buffer for `SYS 1`, `2`, `4`, `37` or `38` must lie wholly inside the
+data window `0x0100`–`0xFEFF`, with no wrap at the top of memory (a zero length
+touches nothing and is valid at any address). A range outside that window is
+answered with `0xFFF2` = `-14` (`EFAULT`) in `R2` before any console, debug,
+file or quota side effect, and raises no trap.
 
 ### 11.2 The text display (`SYS 5`)
 
@@ -1696,8 +1737,8 @@ answers `-3` for the version-4 viewport commands.
   echo and Enter scroll stay inside the viewport. `GET_KEY` returns queued key codes
   (`0x08`, `0x09`, `0x0D`, `0x1B`, printable ASCII, `0x0102` Left, `0x0103`
   Right) or `-2`/`-4`; `GET_CLICK` returns absolute screen cell row/column and a
-  button mask (left 1, right 2, middle 4) or `-2`. Input is polled: no device raises
-  an interrupt.
+  button mask (left 1, right 2, middle 4) or `-2`. Input is polled: no input
+  device raises an interrupt (the timer compare interrupt is separate, §8.3).
 - **Viewport.** Version 4 adds `SET_VIEWPORT` (15), `GET_VIEWPORT` (16) and
   `RESET_VIEWPORT` (17): an absolute rectangle `row, col, rows, cols` in 0-based
   screen cells, default the full grid. A zero extent or a rectangle outside the
@@ -1761,8 +1802,12 @@ Open flags are kr32's: bits 0–1 select read (0), write (1) or read/write (2);
 bit 2 creates; bit 3 truncates; bit 4 appends. Errors are the low 16 bits of
 kr32's values: `0xFFFF` = `-1` I/O failure, `0xFFFC` = `-4` invalid argument
 (e.g. a bad descriptor or an unreadable/unwritable descriptor), `0xFFFB` = `-5`
-quota exhausted. The path is a NUL-terminated guest string; the sandbox is the
-same as kr32's:
+quota exhausted, `0xFFF2` = `-14` (`EFAULT`) for a `read`/`write` guest buffer
+outside `0x0100`–`0xFEFF`. The path is a NUL-terminated guest string in the same
+window; a bad path pointer is `-4` in `R2`, not a trap. `read` and `write`
+validate the complete buffer before moving bytes or consuming quota, so a
+rejected call leaves the file position and contents unchanged. The sandbox is
+the same as kr32's:
 
 - every path is relative to one root (`--fs-root`, default `.`); absolute paths
   and `..` components are rejected, and the canonical target must remain inside
@@ -2040,8 +2085,9 @@ Notes:
   `ld` to an absolute address as the Register-class `[addr16]` form.
 - The assembler's `mov` is the two-byte Compact `MOV Rd, Rb`; it has no
   immediate form. Use `ld Rd, #imm16` for a 16-bit constant.
-- `LD`/`ST` are byte-granular and need no alignment. A 16-bit access to an MMIO
-  register is two byte accesses in this implementation (§8.3).
+- `LD`/`ST` are byte-granular and need no alignment in RAM. The I/O window accepts
+  only aligned 16-bit accesses to its listed registers; any other access traps
+  `#ADDR` (§8.3).
 - `ST [Rb+d8], Rs` names the address first in assembly; the data register is
   the `Rd` field. In the generic `F0` store, the data register is specifier 1
   and the address specifier 2.
@@ -2660,9 +2706,10 @@ runs it.
   only) and `ADDC`/`SUBB`; there is no `MULHU`, remainder or 32/64-bit ALU.
 - **No indexed addressing** (`[Rb+Ri]` is mode 7, reserved); shift and add.
 - **No bit operations** (`BTST`/`BSET`/`BCLR`), no block-move instruction (the
-  family `SYS 6` hypercall performs copy/move/fill), no interrupts and no
-  I/O-driven devices that raise one. Timer `COMPARE`/`CONTROL` are stored words
-  with no interrupt effect; the counter increments every retired instruction.
+  family `SYS 6` hypercall performs copy/move/fill), and no I/O-driven devices
+  that raise an interrupt: the timer compare interrupt is the only source
+  (§8.3). Timer `COMPARE`/`CONTROL` read as 0 and the free-running `COUNTER`
+  remains readable.
 - **No `MULHU` and no remainder instruction**; the ISA's deferred list names
   both, and neither is an instruction on this machine. There are no rotate
   instructions either; the KR32 shift set's `ROL`/`ROR` do not exist here.
@@ -2695,9 +2742,7 @@ reading [../kr216-isa.md](../kr216-isa.md) or the ABI appendix:
 | Same-register post-increment | the base is read before the data register is written | `ld rN, [rN]+` writes the loaded word to `rN` and then adds the step to that loaded value; `lea rN, [rN]+` leaves the effective address plus 1. Use a different base register when the base update matters |
 | `R11` reserved bits | bits 6–15 read as zero, writes ignored | a direct write (`ld r11,#...`, `pop`, `iret`) stores all 16 bits; condition tests read only `Z`, `N`, `C` and `V`; reserved bits can be read back |
 | Reading `R14` as a register | `PC` is the current instruction's address | register reads yield the next instruction's address; PC-relative memory operands use the current instruction's address |
-| 16-bit MMIO access | architectural 16-bit register access | performed as two byte accesses; a 16-bit store to `0xFF00` emits two console bytes; timer reads/writes split likewise |
-| Timer `COMPARE`/`CONTROL` reads | read 0 | read back the stored values; the counter increments every retired instruction regardless of the control bit; no interrupt is raised |
-| Store to `0xFF22` (system reset) | reset the machine | resets registers, SP and devices, but the store's own retire writes `PC = next instruction`, so execution continues after the store rather than at the reset vector |
+| Guest buffers for `SYS 1`/`2`/`4` and file `read`/`write` | §13: a failed call returns a negative value in `R2`; §13.1 names `-1`/`-4`/`-5` | a buffer outside `0x0100`–`0xFEFF` is `-14` (`0xFFF2`, `EFAULT`) in `R2`, with no side effect and no trap; zero length is valid at any address |
 | `DIV`/`DIVS` length | Normal class is three bytes | they are two bytes (`0xD9`/`0xDA`, then `RRRR BBBB`) |
 | Assembler coverage | the ISA's Appendix A presents its encodings as assembler input | the current krc assembler emits compact/Normal/Register/FP forms and `LEA` generic/F1 forms, but not `set<cond>`, `clr`, generic `mov Rd,#imm16`, absolute `LDBU`/`LDBS`/`STB`, memory-target `jmp`/`call`, or non-`LEA` generic `F0` forms; those are decode-only (§13.1). `bal` is the assembler spelling for `CALL rel9` |
 | `BRK` saved PC | saved PC is the faulting instruction | matches: `BRK` saves its own address; add 1 in the handler to resume after it |

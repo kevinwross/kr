@@ -205,12 +205,18 @@ preflight() {
             /^\[/ { inside = 0 }
             inside && $1 == "total" { print $2; exit }
         ' "$ROOT/scripts/row-counts.tsv")"
+        LINUX_TOTAL="$(awk -v section='[linux]' '
+            $0 == section { inside = 1; next }
+            /^\[/ { inside = 0 }
+            inside && $1 == "total" { print $2; exit }
+        ' "$ROOT/scripts/row-counts.tsv")"
+        [ -n "$LINUX_TOTAL" ] && DEFAULT_TOTAL="$LINUX_TOTAL"
         SANITIZE_TOTAL="$(awk -v section='[sanitize]' '
             $0 == section { inside = 1; next }
             /^\[/ { inside = 0 }
             inside && $1 == "total" { print $2; exit }
         ' "$ROOT/scripts/row-counts.tsv")"
-        [ -n "$DEFAULT_TOTAL" ] || problem "scripts/row-counts.tsv has no [default] total; the row-count assertion cannot run"
+        [ -n "$DEFAULT_TOTAL" ] || problem "scripts/row-counts.tsv has no [default] or [linux] total; the row-count assertion cannot run"
         [ -n "$SANITIZE_TOTAL" ] || problem "scripts/row-counts.tsv has no [sanitize] total; the row-count assertion cannot run"
     fi
 

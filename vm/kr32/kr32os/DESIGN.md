@@ -345,9 +345,10 @@ The OS-facing tty is a separate MMIO device at `0xFFF0_5000`:
 
 | Offset | Register |
 | --- | --- |
-| `0x00` | data: read consumes RX, write transmits TX |
-| `0x04` | status: RX-ready, TX-ready, overrun |
+| `0x00` | RX: read consumes one byte; a write is ignored |
+| `0x04` | status: RX-ready, TX-ready, overrun (write bit 2 to clear) |
 | `0x08` | peek: next RX byte without consuming it; `0xFFFFFFFF` when empty |
+| `0x0C` | TX: write transmits; reads return 0 |
 
 The RX FIFO is 4 KiB. When full, new bytes are dropped and the overrun bit is
 reported. The first shell polls status/peek; an RX interrupt comes later.
@@ -632,9 +633,14 @@ The orchestrator:
    sidecars.
 3. Builds `bios.bin` from `bios/entry.S` at `0xFFFF0000` and `kernel.bin` at
    `0x00020000`, plus the `.kr32` containers that carry debug information.
-4. Runs with `kr32 os kernel.bin --bios bios.bin`.
+4. Runs with the retired `kr32 os kernel.bin --bios bios.bin` command.
 
 ## Booting from the CLI
+
+> The `kr32 os` command, its `--os`/`--bios` options and the embedded-image
+> loader have been removed from the host tree. This section records the boot
+> interface for the future kernel-mode implementation; the current `kr32`
+> command line has no OS boot path.
 
 `kr32 os` boots the default kernel and BIOS. Explicit images are also allowed:
 

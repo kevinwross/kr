@@ -24,18 +24,36 @@ Devices live in the 960 KiB window at `0xFFF0_0000`:
 | `0xFFF0_9000` | graphics commands (host-rendered drawing, see [terminal.md](terminal.md) §3.1) | 9 |
 
 Accesses go through the normal load/store path. `Machine` checks the device
-window before RAM/ROM and forwards aligned 32-bit accesses to the `DeviceBus`;
-byte accesses use a read/modify/write of the containing word.
+register window before RAM/ROM. Only aligned 32-bit accesses to the window
+(`0xFFF0_0000..0xFFFE_FFFF`) are valid: an 8- or 16-bit access, an unaligned
+32-bit access, or an access crossing the window boundary raises `#GP`
+(vector 5, code 0, `Fault.address` = the virtual address, `width` = 1/2/4,
+`write` set for stores) before any device handler or side effect. Narrow
+accesses are never synthesized as a read/modify/write. An aligned 32-bit
+access to a device page with no register at the offset raises `#GP`, except on
+the framebuffer-control, terminal and graphics pages, which read zero for
+unknown offsets and ignore such writes. The framebuffer aperture
+(`0xFC00_0000..0xFDFF_FFFF`) is separate and stays byte, halfword and
+unaligned addressable.
+
+The debugger's memory view uses the guest's narrow access path
+(`Machine::read8`/`write8`), so it excludes the word-only register window; RAM,
+ROM and the byte-addressable VRAM aperture remain visible.
 
 ## Serial tty
 
 The serial device provides a raw byte stream for KR32OS:
 
-| Offset | Register |
-| --- | --- |
-| `0x00` | data: read consumes RX, write transmits TX |
-| `0x04` | status: bit 0 RX-ready, bit 1 TX-ready, bit 2 overrun |
-| `0x08` | peek: next RX byte without consuming it; `0xFFFF_FFFF` when empty |
+| Offset | Register | Read | Write |
+| --- | --- | --- | --- |
+| `0x00` | RX | pop one byte (refill first; `0` when empty) | ignored: no transmit, no consume |
+| `0x04` | STATUS | bit 0 RX-ready, bit 1 TX-ready, bit 2 overrun | bit 2 clears overrun (W1C); other bits ignored |
+| `0x08` | PEEK | next RX byte without consuming it; `0xFFFF_FFFF` when empty; no refill | ignored: no transmit, no consume |
+| `0x0C` | TX | `0` | append the low 8 bits to the output stream; never touches RX |
+
+All four are word registers: only an aligned 32-bit access is accepted (see
+the MMIO map above). RX and TX are separate, so a write can never perform the
+consuming read. A 32-bit write at `0x00` is ignored, and TX reads zero.
 
 The RX queue is 4 KiB. If it fills, new bytes are dropped and the overrun bit is
 set. The shell performs line editing and echo. The existing console device
@@ -141,6 +159,8 @@ The backing store is 4 KiB. A start command copies through
 `Machine::read/write_physical8`; on completion the configured IRQ line is
 raised. The current model completes immediately, which keeps tests
 deterministic.
+A start whose `guest physical DMA address + byte count` exceeds 2^32 is
+rejected with the status error bit; the transfer never wraps around.
 
 ## Debug console (page 2)
 

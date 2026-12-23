@@ -8,6 +8,22 @@
 
 namespace kr32::core {
 
+namespace {
+
+// A DRAW_LINE whose endpoints are further apart than this on either axis would
+// make Bresenham iterate for billions of steps inside one MMIO command. No
+// drawable segment on a surface approaches the cap; such a request is rejected
+// with the status error bit instead of hanging the VM thread.
+constexpr std::int64_t kMaximumLineSpan = std::int64_t{1} << 20;
+
+// Each glyph costs 10x20 pixel checks. A string long enough to make DRAW_TEXT
+// loop over millions of pixels inside one MMIO command is rejected with the
+// status error bit, like an over-long DRAW_LINE; 4096 characters bounds the
+// work below the line cap.
+constexpr std::uint32_t kMaximumTextLength = 1U << 12;
+
+} // namespace
+
 bool TimerDevice::read(std::uint32_t offset, std::uint32_t& value) {
     switch (offset) {
     case Control:
@@ -124,7 +140,8 @@ bool BlockDevice::write(std::uint32_t offset, std::uint32_t value) {
 void BlockDevice::start_dma() {
     status_ = 1U << 1;
     const bool to_guest = (command_ & 2U) == 0;
-    if (machine_ == nullptr || count_ > storage_.size()) {
+    if (machine_ == nullptr || count_ > storage_.size() ||
+        static_cast<std::uint64_t>(address_) + count_ > 0x1'0000'0000ULL) {
         status_ = (1U << 1) | (1U << 2);
         return;
     }
@@ -183,7 +200,7 @@ void ConsoleDevice::reset() {
 
 bool SerialDevice::read(std::uint32_t offset, std::uint32_t& value) {
     switch (offset) {
-    case Data:
+    case Rx:
         if (rx_.empty() && input_refill_) {
             input_refill_();
         }
@@ -201,6 +218,9 @@ bool SerialDevice::read(std::uint32_t offset, std::uint32_t& value) {
     case Peek:
         value = rx_.empty() ? 0xFFFF'FFFFU : rx_.front();
         return true;
+    case Tx:
+        value = 0;
+        return true;
     default:
         return false;
     }
@@ -208,8 +228,14 @@ bool SerialDevice::read(std::uint32_t offset, std::uint32_t& value) {
 
 bool SerialDevice::write(std::uint32_t offset, std::uint32_t value) {
     switch (offset) {
-    case Data:
+    case Rx:
+        // Reads consume; a write to RX is ignored and never transmits.
+        return true;
+    case Tx:
         output_.push_back(static_cast<char>(value & 0xFFU));
+        return true;
+    case Peek:
+        // PEEK is read-only; writing it neither consumes nor transmits.
         return true;
     case Status:
         if ((value & Overrun) != 0) {
@@ -1012,7 +1038,8 @@ void GraphicsDevice::execute() {
         const std::uint32_t height = arguments_[2];
         const std::uint32_t stride = arguments_[3];
         if ((offset & 3U) != 0 || width == 0 || height == 0 ||
-            stride < width * 4U) {
+            static_cast<std::uint64_t>(stride) <
+                static_cast<std::uint64_t>(width) * 4U) {
             error_ = true;
             return;
         }
@@ -1188,7 +1215,8 @@ void GraphicsDevice::copy_rect_strided(std::uint32_t source,
                                        std::uint32_t width,
                                        std::uint32_t height) {
     if (framebuffer_ == nullptr || !framebuffer_->enabled() ||
-        source_stride < width * 4U) {
+        static_cast<std::uint64_t>(source_stride) <
+            static_cast<std::uint64_t>(width) * 4U) {
         error_ = true;
         return;
     }
@@ -1248,19 +1276,30 @@ void GraphicsDevice::draw_line(int x0, int y0, int x1, int y1,
     std::uint32_t clip_width = 0;
     std::uint32_t clip_height = 0;
     effective_clip(clip_x, clip_y, clip_width, clip_height);
-    const int dx = std::abs(x1 - x0);
-    const int dy = -std::abs(y1 - y0);
+    const std::int64_t tx = x1;
+    const std::int64_t ty = y1;
+    std::int64_t x = x0;
+    std::int64_t y = y0;
+    const std::int64_t span_x = tx >= x ? tx - x : x - tx;
+    const std::int64_t span_y = ty >= y ? ty - y : y - ty;
+    if (span_x > kMaximumLineSpan || span_y > kMaximumLineSpan) {
+        error_ = true;
+        return;
+    }
+    const std::int64_t dx = span_x;
+    const std::int64_t dy = -span_y;
     const int sx = x0 < x1 ? 1 : -1;
     const int sy = y0 < y1 ? 1 : -1;
-    int error = dx + dy;
+    std::int64_t error = dx + dy;
+    const std::int64_t left = clip_x;
+    const std::int64_t top = clip_y;
+    const std::int64_t right = static_cast<std::int64_t>(clip_x) + clip_width;
+    const std::int64_t bottom = static_cast<std::int64_t>(clip_y) + clip_height;
     while (true) {
-        if (x0 >= static_cast<int>(clip_x) &&
-            y0 >= static_cast<int>(clip_y) &&
-            static_cast<std::uint32_t>(x0) < clip_x + clip_width &&
-            static_cast<std::uint32_t>(y0) < clip_y + clip_height) {
+        if (x >= left && y >= top && x < right && y < bottom) {
             const std::size_t offset = surface_offset +
-                                       static_cast<std::size_t>(y0) * surface_stride +
-                                       static_cast<std::size_t>(x0) * 4U;
+                                       static_cast<std::size_t>(y) * surface_stride +
+                                       static_cast<std::size_t>(x) * 4U;
             if (offset + 4U > framebuffer_->vram().size()) {
                 error_ = true;
                 return;
@@ -1270,17 +1309,17 @@ void GraphicsDevice::draw_line(int x0, int y0, int x1, int y1,
             framebuffer_->vram()[offset + 2] = static_cast<std::uint8_t>((color >> 16) & 0xFFU);
             framebuffer_->vram()[offset + 3] = 0;
         }
-        if (x0 == x1 && y0 == y1) {
+        if (x == tx && y == ty) {
             break;
         }
-        const int doubled = 2 * error;
+        const std::int64_t doubled = 2 * error;
         if (doubled >= dy) {
             error += dy;
-            x0 += sx;
+            x += sx;
         }
         if (doubled <= dx) {
             error += dx;
-            y0 += sy;
+            y += sy;
         }
     }
 }
@@ -1289,6 +1328,10 @@ void GraphicsDevice::draw_text(std::uint32_t x, std::uint32_t y,
                                std::uint32_t address, std::uint32_t length,
                                std::uint32_t fg, std::uint32_t bg) {
     if (framebuffer_ == nullptr || !framebuffer_->enabled()) {
+        error_ = true;
+        return;
+    }
+    if (length > kMaximumTextLength) {
         error_ = true;
         return;
     }
@@ -1315,15 +1358,20 @@ void GraphicsDevice::draw_text(std::uint32_t x, std::uint32_t y,
         } else if (character != ' ') {
             glyph = '?' - kFont10x20First;
         }
-        const std::uint32_t origin_x = x + index * kTerminalCellWidth;
+        const std::uint64_t origin_x =
+            static_cast<std::uint64_t>(x) +
+            static_cast<std::uint64_t>(index) * kTerminalCellWidth;
         for (int line = 0; line < kFont10x20Height; ++line) {
             const std::uint16_t bits = kFont10x20[glyph * kFont10x20Height + line];
             for (int pixel = 0; pixel < kFont10x20Width; ++pixel) {
-                const std::uint32_t px = origin_x + static_cast<std::uint32_t>(pixel);
-                const std::uint32_t py = y + static_cast<std::uint32_t>(line);
-                if (px < clip_x || py < clip_y || px >= clip_x + clip_width ||
-                    py >= clip_y + clip_height || px >= surface_width ||
-                    py >= surface_height) {
+                const std::uint64_t px =
+                    origin_x + static_cast<std::uint64_t>(pixel);
+                const std::uint64_t py =
+                    static_cast<std::uint64_t>(y) + static_cast<std::uint64_t>(line);
+                if (px < clip_x || py < clip_y ||
+                    px >= static_cast<std::uint64_t>(clip_x) + clip_width ||
+                    py >= static_cast<std::uint64_t>(clip_y) + clip_height ||
+                    px >= surface_width || py >= surface_height) {
                     continue;
                 }
                 const bool set = (bits & (1U << (kFont10x20Width - 1 - pixel))) != 0;
@@ -1368,6 +1416,9 @@ bool DeviceBus::contains(std::uint32_t address) const {
 }
 
 bool DeviceBus::read32(std::uint32_t address, std::uint32_t& value) {
+    if (spans_register_window(address, 4U) && !is_register_word(address)) {
+        return false;
+    }
     if (address >= kFramebufferBase && address < kFramebufferBase + kFramebufferSize) {
         return framebuffer_.read_pixel(address - kFramebufferBase, value);
     }
@@ -1403,6 +1454,9 @@ bool DeviceBus::read32(std::uint32_t address, std::uint32_t& value) {
 }
 
 bool DeviceBus::write32(std::uint32_t address, std::uint32_t value) {
+    if (spans_register_window(address, 4U) && !is_register_word(address)) {
+        return false;
+    }
     if (address >= kFramebufferBase && address < kFramebufferBase + kFramebufferSize) {
         return framebuffer_.write_pixel(address - kFramebufferBase, value);
     }

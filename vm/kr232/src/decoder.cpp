@@ -106,6 +106,7 @@ Bracket compact_bracket(unsigned op) {
         case 19:
         case 20:
         case 21:
+        case 22:
         case 23:
             return Bracket::PostIncrement;
         case 24:

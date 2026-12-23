@@ -20,6 +20,13 @@ constexpr std::uint16_t kTypeNobits = 8;
 constexpr std::uint32_t kFirstUsable = 0x0100;
 constexpr std::uint32_t kLastUsable = 0xFF00;  // exclusive
 
+// A section's end is a bound in the 64 KiB address space, not a 16- or 32-bit quantity:
+// a crafted size must not wrap the window check. Keep the sum in 64 bits so an oversized
+// nobits section is rejected before `load` can run its zero-fill loop.
+std::uint64_t section_end(const ImageSection& section) noexcept {
+    return static_cast<std::uint64_t>(section.address) + section.size;
+}
+
 std::uint16_t read_u16(const std::uint8_t* data, std::size_t offset) noexcept {
     return static_cast<std::uint16_t>(data[offset] | (data[offset + 1] << 8));
 }
@@ -128,7 +135,7 @@ bool Image::parse(const std::uint8_t* data, std::size_t size, Image& out, std::s
     for (const ImageSection& section : out.sections) {
         if (!section.allocated()) continue;
         const std::uint32_t start = section.address;
-        const std::uint32_t end = start + section.size;
+        const std::uint64_t end = section_end(section);
         if (start < kFirstUsable || end > kLastUsable) {
             return fail(error, "image: allocated section is outside 0x0100-0xFEFF");
         }
@@ -140,10 +147,10 @@ bool Image::parse(const std::uint8_t* data, std::size_t size, Image& out, std::s
         if (!out.sections[a].allocated()) continue;
         for (std::size_t b = a + 1; b < out.sections.size(); ++b) {
             if (!out.sections[b].allocated()) continue;
-            const std::uint32_t a_start = out.sections[a].address;
-            const std::uint32_t a_end = a_start + out.sections[a].size;
-            const std::uint32_t b_start = out.sections[b].address;
-            const std::uint32_t b_end = b_start + out.sections[b].size;
+            const std::uint64_t a_start = out.sections[a].address;
+            const std::uint64_t a_end = section_end(out.sections[a]);
+            const std::uint64_t b_start = out.sections[b].address;
+            const std::uint64_t b_end = section_end(out.sections[b]);
             if (a_start < b_end && b_start < a_end) {
                 return fail(error, "image: allocated sections overlap");
             }
@@ -152,7 +159,7 @@ bool Image::parse(const std::uint8_t* data, std::size_t size, Image& out, std::s
     bool entry_inside = false;
     for (const ImageSection& section : out.sections) {
         if (!section.allocated() || !section.executable() || section.nobits()) continue;
-        if (out.entry >= section.address && out.entry < section.address + section.size) {
+        if (out.entry >= section.address && out.entry < section_end(section)) {
             entry_inside = true;
         }
     }
@@ -166,6 +173,11 @@ bool load(const Image& image, const std::uint8_t* data, Machine& machine,
     if (data == nullptr) return fail(error, "image: no data");
     for (const ImageSection& section : image.sections) {
         if (!section.allocated()) continue;
+        // Defence in depth: parse has already checked this, but the loops below must not
+        // trust a section's declared size if a caller built an Image without parse.
+        if (section.address < kFirstUsable || section_end(section) > kLastUsable) {
+            return fail(error, "image: allocated section is outside 0x0100-0xFEFF");
+        }
         if (section.nobits()) {
             for (std::uint32_t index = 0; index < section.size; ++index) {
                 machine.write_memory(static_cast<std::uint16_t>(section.address + index), 0);

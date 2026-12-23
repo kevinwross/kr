@@ -81,6 +81,14 @@ section payloads follow after 16-byte alignment. Section payloads are aligned to
 their declared alignment. The CRC covers everything after the header, including
 the tables, strings, and payloads.
 
+The reader rejects a section, symbol, or relocation count whose table does not
+fit the file. A loaded `alloc` section must lie entirely within RAM and must not
+overlap the 64 KiB stack reservation at the top of RAM (which contains the TCB
+window and the initial argument block); the loader refuses an image whose
+section address falls outside that region.
+The `.tls` template is captured rather than loaded; it must fit the 992 bytes
+available from TCB offset 32, and a larger template is refused.
+
 ## Linker contract
 
 - `.text` is allocated, executable, and read-only.

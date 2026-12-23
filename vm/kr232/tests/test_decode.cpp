@@ -155,6 +155,14 @@ TEST_CASE(a_compact_unary_operand_must_name_r0) {
     CHECK(!kr232::decode(neg_bad).ok);
 }
 
+TEST_CASE(a_compact_jump_operand_must_name_r0) {
+    // JMP R3 is `9F 30`; `9F 31` sets Rb = R1 and is illegal.
+    const std::uint8_t jmp_ok[] = {0x9Fu, 0x30u};
+    const std::uint8_t jmp_bad[] = {0x9Fu, 0x31u};
+    CHECK(kr232::decode(jmp_ok).ok);
+    CHECK(!kr232::decode(jmp_bad).ok);
+}
+
 TEST_CASE(f4_is_three_bytes_before_its_displacement_and_four_after) {
     // `fst f1, [r2]` is `F4 14 20`: no displacement byte.
     const std::uint8_t no_disp[] = {0xF4u, 0x14u, 0x20u};
@@ -522,6 +530,29 @@ TEST_CASE(disassembly_formats_memory_displacements_as_signed_hex) {
     // keeps the signed-hex immediate form it already had.
     const std::uint8_t branch[] = {0xA0, 0x06};
     CHECK(kr232::decode(branch).text == "beq +0x6");
+}
+
+TEST_CASE(all_five_post_increment_compacts_print_the_bracket_suffix) {
+    // Ops 19-23 are LD+, ST+, LDBU+, LDBS+, STB+ (ISA §6.1); each prints the
+    // post-increment bracket with the same operand order the plain forms use.
+    struct Expected {
+        std::uint8_t first;
+        const char* text;
+    };
+    const Expected expected[] = {
+        {0x93u, "ld r4, [r2]+"},
+        {0x94u, "st [r2]+, r4"},
+        {0x95u, "ldbu r4, [r2]+"},
+        {0x96u, "ldbs r4, [r2]+"},
+        {0x97u, "stb [r2]+, r4"},
+    };
+    for (const Expected& item : expected) {
+        const std::uint8_t bytes[] = {item.first, 0x42u};
+        const auto decoded = kr232::decode(bytes);
+        CHECK(decoded.ok);
+        CHECK(decoded.length == 2u);
+        CHECK(decoded.text == item.text);
+    }
 }
 
 TEST_CASE(disassembly_resolves_branch_targets_when_the_address_is_known) {

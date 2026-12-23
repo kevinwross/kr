@@ -1121,7 +1121,7 @@ void validate_references(const TargetCatalog& catalog,
             by_id.emplace(parsed.item.id, &parsed);
         }
     }
-    const auto items_field = [&catalog](std::size_t group_index,
+    const auto items_field = [](std::size_t group_index,
                                         std::size_t item_index) {
         return index_field(index_field("groups", group_index) + ".items",
                            item_index);

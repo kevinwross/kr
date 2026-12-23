@@ -135,6 +135,56 @@ TEST_CASE("byte loads sign extend and byte stores keep the low byte") {
     CHECK(byte == 0x34);
 }
 
+TEST_CASE("physical 32-bit accesses fast-path aligned words and keep unaligned ones") {
+    Machine machine = make_machine();
+    const std::uint32_t aligned = kr32::core::kRamBase + 0x300;
+    REQUIRE(machine.write_physical32(aligned, 0x1122'3344U));
+
+    std::uint8_t byte = 0;
+    REQUIRE(machine.read_physical8(aligned + 0, byte));
+    CHECK(byte == 0x44);
+    REQUIRE(machine.read_physical8(aligned + 1, byte));
+    CHECK(byte == 0x33);
+    REQUIRE(machine.read_physical8(aligned + 2, byte));
+    CHECK(byte == 0x22);
+    REQUIRE(machine.read_physical8(aligned + 3, byte));
+    CHECK(byte == 0x11);
+
+    std::uint32_t value = 0;
+    REQUIRE(machine.read_physical32(aligned, value));
+    CHECK(value == 0x1122'3344U);
+
+    // Unaligned accesses keep the byte-wise path and the little-endian layout.
+    REQUIRE(machine.write_physical32(aligned + 1, 0xA1B2'C3D4U));
+    REQUIRE(machine.read_physical32(aligned + 1, value));
+    CHECK(value == 0xA1B2'C3D4U);
+    for (std::uint32_t index = 0; index < 5; ++index) {
+        REQUIRE(machine.read_physical8(aligned + index, byte));
+        const std::uint8_t expected[] = {0x44, 0xD4, 0xC3, 0xB2, 0xA1};
+        CHECK(byte == expected[index]);
+    }
+
+    const std::uint32_t half = kr32::core::kRamBase + 0x340;
+    REQUIRE(machine.write_physical16(half, 0xBEEFU));
+    REQUIRE(machine.read_physical8(half, byte));
+    CHECK(byte == 0xEF);
+    REQUIRE(machine.read_physical8(half + 1, byte));
+    CHECK(byte == 0xBE);
+    std::uint16_t half_value = 0;
+    REQUIRE(machine.read_physical16(half, half_value));
+    CHECK(half_value == 0xBEEFU);
+
+    REQUIRE(machine.write_physical16(half + 1, 0x1234U));
+    REQUIRE(machine.read_physical16(half + 1, half_value));
+    CHECK(half_value == 0x1234U);
+    REQUIRE(machine.read_physical8(half, byte));
+    CHECK(byte == 0xEF);
+    REQUIRE(machine.read_physical8(half + 1, byte));
+    CHECK(byte == 0x34);
+    REQUIRE(machine.read_physical8(half + 2, byte));
+    CHECK(byte == 0x12);
+}
+
 TEST_CASE("PUSH and POP use the stack pointer") {
     Machine machine = make_machine();
     write_instruction(machine, kr32::core::kRamBase, make(0x3C, 1));

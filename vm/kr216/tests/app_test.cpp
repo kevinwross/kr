@@ -4,6 +4,7 @@
 #include <krcm/surface2/parse.h>
 
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -82,6 +83,65 @@ int main(int argc, char** argv) {
         check(run_line({"kr216", "size", image}) == 0, "size exits 0");
         check(run_line({"kr216", "vm", "--display", "null", "--max-steps", "1000000", image}) == 0,
               "vm runs the hello image to its guest exit");
+        check(run_line({"kr216", "vm", "--display", "headless", "--max-steps", "1", image}) ==
+                  125,
+              "the retired --display headless spelling is a usage error");
+
+        // An out-of-range function range in --symbols is a host error, not a silent
+        // truncation to 16 bits.
+        const char* symbols = "kr216_app_out_of_range.sym";
+        {
+            std::ofstream file(symbols, std::ios::binary | std::ios::trunc);
+            if (file) {
+                file << "function huge 0x10000-0x10010\n";
+                file.close();
+                check(run_line({"kr216", "vm", "--display", "null", "--max-steps", "1",
+                                "--symbols", symbols, image}) == 125,
+                      "an out-of-range symbol range is rejected");
+                std::remove(symbols);
+            } else {
+                check(false, "cannot create the out-of-range symbol fixture");
+            }
+        }
+        {
+            std::ofstream file(symbols, std::ios::binary | std::ios::trunc);
+            if (file) {
+                file << "function huge 0x10000000000000000-0x10000000000000002\n";
+                file.close();
+                check(run_line({"kr216", "vm", "--display", "null", "--max-steps", "1",
+                                "--symbols", symbols, image}) == 125,
+                      "a symbol range overflowing strtoul is rejected");
+                std::remove(symbols);
+            } else {
+                check(false, "cannot create the overflowing symbol fixture");
+            }
+        }
+        {
+            std::ofstream file(symbols, std::ios::binary | std::ios::trunc);
+            if (file) {
+                file << "function huge 0x10000-0xzz\n";
+                file.close();
+                check(run_line({"kr216", "vm", "--display", "null", "--max-steps", "1",
+                                "--symbols", symbols, image}) == 125,
+                      "an out-of-range symbol start with a malformed end is rejected");
+                std::remove(symbols);
+            } else {
+                check(false, "cannot create the malformed symbol fixture");
+            }
+        }
+        {
+            std::ofstream file(symbols, std::ios::binary | std::ios::trunc);
+            if (file) {
+                file << "function bad not-a-range\n";
+                file.close();
+                check(run_line({"kr216", "vm", "--display", "null", "--max-steps", "1",
+                                "--symbols", symbols, image}) == 125,
+                      "a function line without a range is rejected");
+                std::remove(symbols);
+            } else {
+                check(false, "cannot create the range-less symbol fixture");
+            }
+        }
     }
 
     // Usage and host errors are data, not crashes.
