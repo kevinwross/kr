@@ -8,9 +8,10 @@
  * and prints its name; deactivate() restores the viewport, colours and cursor
  * that were current before activation.
  *
- * The grid is 140 columns by 70 rows: the lower control starts at row 50 and is
- * 20 rows tall, so it ends at row 69.  Coordinates are absolute screen cells,
- * with x as the column and y as the row.
+ * The grid is 140 columns by 40 rows.  Coordinates are absolute screen cells,
+ * with x as the column and y as the row: ctrlUpperLeft covers x=10..39,
+ * y=10..14; ctrlUpperRight covers x=100..129, y=10..14; ctrlLower covers
+ * x=40..99, y=35..39.
  *
  * Build and link it like ttt.c, with the display runtime, then run it on a VM
  * that provides the display ABI (for example kr32 with a null display and
@@ -32,15 +33,19 @@ const uint32_t kYellow = 0xFFFFFF00u;
 const uint32_t kGrey = 0xFF808080u;
 const uint32_t kGreen = 0xFF00FF00u;
 
-const int kGridRows = 70;
+const int kGridRows = 40;
 const int kGridCols = 140;
 
 class krControl {
 public:
     krControl(int x, int y, int width, int height, uint32_t fg, uint32_t bg)
         : x_(x), y_(y), width_(width), height_(height), fg_(fg), bg_(bg),
-          savedFg_(fg), savedBg_(bg), active_(false) {
+          savedFg_(fg), savedBg_(bg), active_(false), name_("krControl") {
         display_get_viewport(&tempCurrent);
+
+        cursor_.row = static_cast<uint16_t>(y_);
+        cursor_.col = static_cast<uint16_t>(x_);
+        cursor_.visible = 1;
 
         display_cursor_info previousCursor;
         const bool hadCursor = display_get_cursor(&previousCursor) == DISPLAY_OK;
@@ -48,7 +53,10 @@ public:
         display_set_viewport(static_cast<uint16_t>(y_), static_cast<uint16_t>(x_),
                              static_cast<uint16_t>(height_), static_cast<uint16_t>(width_));
         display_set_color(fg_, bg_);
+        display_cursor(&cursor_);
         display_clear();
+
+        // Restore saved viewport and cursor
         display_set_viewport(tempCurrent.row, tempCurrent.col, tempCurrent.rows,
                              tempCurrent.cols);
         if (hadCursor) {
@@ -56,7 +64,7 @@ public:
         }
     }
 
-    int activate(const char* name) {
+    int activate() {
         if (!active_) {
             if (display_get_viewport(&tempCurrent) != DISPLAY_OK ||
                 display_get_color(&savedFg_, &savedBg_) != DISPLAY_OK ||
@@ -74,10 +82,8 @@ public:
             return DISPLAY_BAD_ARGUMENT;
         }
 
-        const display_cursor_info cursor = {static_cast<uint16_t>(y_),
-                                             static_cast<uint16_t>(x_), 1};
-        display_cursor(&cursor);
-        display_puts(name);
+        display_cursor(&cursor_);
+        display_puts(name_);
         return display_putc('\n');
     }
 
@@ -91,6 +97,7 @@ public:
         }
         display_set_color(savedFg_, savedBg_);
         display_cursor(&savedCursor_);
+
         active_ = false;
         return DISPLAY_OK;
     }
@@ -115,6 +122,8 @@ public:
     uint32_t get_fg() const { return fg_; }
     uint32_t get_bg() const { return bg_; }
 
+    void set_name(const char* name) { name_ = name; }
+
 private:
     int x_;
     int y_;
@@ -122,11 +131,13 @@ private:
     int height_;
     uint32_t fg_;
     uint32_t bg_;
+    display_cursor_info cursor_;
     display_viewport tempCurrent;
     display_cursor_info savedCursor_;
     uint32_t savedFg_;
     uint32_t savedBg_;
     bool active_;
+    const char* name_;
 };
 
 }  // namespace
@@ -140,20 +151,32 @@ int main(void) {
 
     krControl ctrlUpperLeft(10, 10, 30, 5, kWhite, kBlue);
     krControl ctrlUpperRight(100, 10, 30, 5, kYellow, kGrey);
-    krControl ctrlLower(40, 50, 80, 20, kGreen, kGrey);
+    krControl ctrlLower(40, 35, 60, 5, kGreen, kGrey);
 
-    ctrlUpperLeft.activate("ctrlUpperLeft");
+    ctrlUpperLeft.set_name("ctrlUpperLeft");
+    ctrlUpperRight.set_name("ctrlUpperRight");
+    ctrlLower.set_name("ctrlLower");
+
+    ctrlUpperLeft.activate();
     ctrlUpperLeft.puts("x=10 y=10 w=30 h=5");
     ctrlUpperLeft.deactivate();
 
-    ctrlUpperRight.activate("ctrlUpperRight");
+    ctrlUpperRight.activate();
     ctrlUpperRight.puts("x=100 y=10 w=30 h=5");
     ctrlUpperRight.deactivate();
 
-    ctrlLower.activate("ctrlLower");
-    ctrlLower.puts("x=40 y=50 w=80 h=20\n");
-    ctrlLower.puts("Three independent viewports on a 140x70 grid.");
+    ctrlLower.activate();
+    ctrlLower.puts("x=40 y=35 w=60 h=5\n");
+    ctrlLower.puts("Three independent viewports on a 140x40 grid.");
     ctrlLower.deactivate();
+
+
+    ctrlUpperLeft.activate();
+    for(int i = 0 ; i < 10 ; i++)
+    {
+        printf("Upper %d\n",i);
+    }
+    ctrlUpperLeft.deactivate();
 
     return 0;
 }
