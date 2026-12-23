@@ -495,6 +495,46 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-22T19:53:28-08:00 — 2026-12 code-review remediation, x64 clean gate
+Revision: 5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669 (5c8cdc0)
+
+windows-msvc-debug    PASS 1735/1735
+windows-msvc-release  PASS 1735/1735
+linux-gcc-debug       PASS 1736/1736
+linux-clang-debug     PASS 1736/1736
+linux-sanitize        PASS 1734/1734
+linux-gcc-release     PASS 1736/1736
+canonical Windows     PASS (bin, bin/debug at 5c8cdc0)
+canonical Linux       PASS (mirror bin, bin/debug at 5c8cdc0)
+ARM64                 separate split-host run at 5c8cdc0 PASS (block below)
+
+Rows: krc_ 1459, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43 (41 sanitize), kr32_ 74,
+krdbg_ 46 Windows / 47 Linux x64, other 4; 1735 Windows, 1736 Linux x64, 1734
+sanitize. Four Linux presets ran one at a time from clean build trees at
+`5c8cdc0`; logs in `build/gate-x64/20261223T035328Z/`. The clean-gate sequence
+found and fixed a clang unused-lambda-capture in `target_catalog.cpp` and a
+pre-existing kr232 filesystem test-sandbox race; both are included in the final
+verified revision `5c8cdc0`. This gate record is a docs-only commit after it.
+
+2026-12-22T19:55:38-08:00 — 2026-12 code-review remediation, ARM64 clean gate (BitWhiz + Bitsplit)
+Revision: 5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669 (5c8cdc0)
+
+linux-sanitize        PASS 1731/1731 (BitWhiz)
+linux-gcc-debug       PASS 1733/1733 (Bitsplit)
+linux-clang-debug     PASS 1733/1733 (Bitsplit)
+linux-gcc-release     PASS 1733/1733 (Bitsplit)
+canonical ARM64       PASS (Bitsplit bin/debug and bin at 5c8cdc0; 5 executables + 87 sysroot files each)
+
+Rows: krc_ 1459, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43 (41 sanitize), kr32_ 74,
+krdbg_ 44, other 4; `[arm64]` 1733 and `[sanitize-arm64]` 1731. Each host used
+detached clean worktrees at `5c8cdc0`; host mains stayed untouched, status was
+empty before and after, and no preset build trees pre-existed. Rows used
+`--no-collect`; canonicals were refreshed/checked only after all four passed.
+BOINC (4 tasks) ran on both hosts; throttling was 0. Evidence:
+`build/gate-arm64/{bitwhiz,bitsplit}/5c8cdc0/` (summary, row logs, preflight,
+canonical logs/stamps; local copies match remote), with the b26dedb/45f2f65
+attempts retained as history.
+
 2026-12-17T09:10:00-08:00 — Final Windows gate for the P1/P2 program
 Revision: df47be8 (code b149b12 + two-line sema.h Linux default-initializer fix)
 

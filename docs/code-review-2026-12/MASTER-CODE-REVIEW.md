@@ -638,3 +638,30 @@ the owner rules on the table above.
   `kr232-fs-tests/kr232-fs-outside.txt`. `TempRoot` now uses a PID-qualified
   sandbox parent; the formerly racy pair passed 20/20 concurrent repeats.
   Clean gates will rerun at the amended revision.
+
+- **2026-12-22T20:49:42-08:00 — x64 clean gate PASS at `5c8cdc0`.** Evidence:
+  `build/gate-x64/20261223T035328Z/` (`summary.txt` and per-row logs).
+  - windows-msvc-debug 1735/1735
+  - windows-msvc-release 1735/1735
+  - linux-gcc-debug 1736/1736
+  - linux-clang-debug 1736/1736
+  - linux-sanitize 1734/1734
+  - linux-gcc-release 1736/1736
+  - canonical Windows `bin`/`bin/debug` and Linux mirror canonical collections
+    refreshed/checked at `5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669`; tree clean.
+  - ARM64 (separate split hosts): Bitsplit gcc-debug 1733/1733,
+    clang-debug 1733/1733, gcc-release 1733/1733 PASS; BitWhiz
+    linux-sanitize still running.
+
+- **2026-12-22T21:23:31-08:00 — ARM64 clean gate PASS at `5c8cdc0`; all gates
+  complete.** Evidence `build/gate-arm64/{bitwhiz,bitsplit}/5c8cdc0/` and the
+  gate blocks added to `krc/implementation.md`.
+  - BitWhiz linux-sanitize 1731/1731 (`[sanitize-arm64]`).
+  - Bitsplit linux-gcc-debug 1733/1733, linux-clang-debug 1733/1733,
+    linux-gcc-release 1733/1733 (`[arm64]`).
+  - Canonical ARM64 collections refreshed/checked on Bitsplit after all four
+    rows passed; worktrees clean at `5c8cdc0`, host mains untouched.
+  - Together with `build/gate-x64/20261223T035328Z/`, every required Windows,
+    Linux x64 and ARM64 row passes at the same verified code revision
+    `5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669`, with canonical collections
+    refreshed and checked.
