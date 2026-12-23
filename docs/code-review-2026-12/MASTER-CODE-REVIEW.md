@@ -11,6 +11,10 @@ approval.
 some are disputed or await an owner decision. See
 [Lead triage and remediation goal](#lead-triage-and-remediation-goal).
 
+**Remediation:** complete at code revision `5c8cdc0` (docs record `d3255d1`) — all
+accepted findings landed, clean Windows/Linux x64/ARM64 gates passed, and an
+independent read-only audit found no mismatch. See the progress log below.
+
 **Method:** five parallel read-only reviewers (kr32, kr232, kr216, krdbg debugger, krcm
 display stack), each cross-referenced against `AGENTS.md`, `cli-contract.md`, `gaps.md`,
 and the relevant ISA/spec docs. Items already registered in `gaps.md` are referenced by
@@ -665,3 +669,14 @@ the owner rules on the table above.
     Linux x64 and ARM64 row passes at the same verified code revision
     `5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669`, with canonical collections
     refreshed and checked.
+
+- **2026-12-22T21:25:45-08:00 — independent final audit PASS.** The read-only
+  gate verifier (task-16) confirmed repo state at `d3255d1` (parent `5c8cdc0`,
+  clean tree, only the two Markdown gate records changed after the code
+  revision): all six x64 rows and all four ARM64 rows match the row-count
+  sections and pass, canonical Windows/Linux/ARM64 collections match
+  `5c8cdc0`, and the local/remote evidence hashes agree. It found no mismatch
+  or stale-log problem. The only qualifications were minor/pre-existing: ARM64
+  canonical stamps say `platform=linux-x64` on aarch64, and the x64 row logs
+  rely on the gate wrapper's clean-tree/revision headers rather than embedding
+  the SHA in every row.
