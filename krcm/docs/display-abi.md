@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Status | **Proposed, version 4** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
+| Status | **Current, version 4** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
 | Date | 2026-11-27T21:56:53-08:00 |
 | Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. Version 4 adds the absolute text-output viewport and its commands (ADR 0084). |
 | Applies to | KRCompiler's `krcm::display` host library and `<krc/display.h>` guest header, each VM that binds the display family to a hypercall, and the debugger surfaces that render it |
-| Related | `../kr216/kr216-display.md` records the kr216 binding and its ISA 1.x extension proposal |
+| Related | `../../vm/kr216/kr216-display.md` records the kr216 binding and its ISA 1.x extension proposal |
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -20,7 +20,7 @@ The host owns the grid, the active viewport, the cursor, the line editor and the
 |---|---|
 | Command numbers, statuses, block field layouts, key and button codes, device semantics | This document |
 | The hypercall number, the registers that carry command/block/length/result, and the mechanics of entering the host | Each VM (see §2) |
-| The guest C API `<krc/display.h>` and the `display_*` wrappers | KRCompiler, implemented per VM under `targets/<vm>/runtime/` |
+| The guest C API `<krc/display.h>` and the `display_*` wrappers | KRCompiler, implemented per VM under `krc/targets/<vm>/runtime/` |
 | The host device, dispatcher and framebuffer core | KRCompiler's `krcm::display` package (§7) |
 | Rendering the cells and forwarding input | A debugger front end (later task), not this ABI |
 
@@ -44,14 +44,14 @@ command numbers.
    wide sign-extends the status into its result register.
 
 `kr216` is the reference binding: SYS 5, R2 = command then result, R3 = block address,
-R4 = block length, 16-bit little-endian words (`../kr216/kr216-display.md`).
+R4 = block length, 16-bit little-endian words (`../../vm/kr216/kr216-display.md`).
 
 `kr232` binds the family to SYS 5 with the canonical 32-bit block in R2/R3/R4
-(`../kr232/kr232-devices.md` §7.5). `kr32` binds it to SYS 60 (its `SYSCALL` immediate
+(`../../vm/kr232/kr232-devices.md` §7.5). `kr32` binds it to SYS 60 (its `SYSCALL` immediate
 must be 32–255 and 32–43 are its other host services): R0 = command then status/result,
 R1 = block address, R2 = block byte length, 32-bit little-endian words; the guest
-runtime is `targets/kr32/runtime/display.c` with the trampoline in `display_call.s`
-(`../vm/kr32/docs/display-abi.md`).
+runtime is `krc/targets/kr32/runtime/display.c` with the trampoline in `display_call.s`
+(`../../vm/kr32/docs/display-abi.md`).
 
 ## 3. Canonical argument block
 
@@ -480,8 +480,9 @@ cursor to its top-left cell, and its cursor reads the viewport-clamped position 
 
 ### 7.1 `Surface`
 
-The framebuffer core is API and tests only in version 2: no VM adopts it yet and the 16-bit
-machines stay text-only. It owns two XRGB8888 buffers, validates a mode before allocating,
+The framebuffer core is used by the shared presenter's text pipeline and by its own API
+tests; no VM adopts it as its guest framebuffer yet, and the 16-bit machines stay text-only.
+It owns two XRGB8888 buffers, validates a mode before allocating,
 clips every drawing call, commits with `flip()`, hashes the committed frame deterministically
 (independently of host endianness), and composes a `TextDisplay` through a `GlyphSource`.
 The package carries no font: a consumer supplies one. The shared host presenter
@@ -565,11 +566,11 @@ int display_get_click(int *row, int *col, int *buttons);
 Every declaration is specified individually in [§8.1](#81-programmer-reference): purpose,
 parameters, return values, and the statuses and edge cases that apply.
 
-The header lives in the common sysroot (`sysroot/include/krc/display.h`) and is staged and
+The header lives in the common sysroot (`krc/sysroot/include/krc/display.h`) and is staged and
 installed with the rest of the sysroot. The wrappers are per VM: `kr216`'s live in
-`targets/kr216/runtime/display.c` and call the `__krc_display` trampoline in
-`targets/kr216/runtime/syscalls.s`; `kr232`'s live in `targets/kr232/runtime/display.c`
-over `display_call.s`; `kr32`'s live in `targets/kr32/runtime/display.c` over the SYS 60
+`krc/targets/kr216/runtime/display.c` and call the `__krc_display` trampoline in
+`krc/targets/kr216/runtime/syscalls.s`; `kr232`'s live in `krc/targets/kr232/runtime/display.c`
+over `display_call.s`; `kr32`'s live in `krc/targets/kr32/runtime/display.c` over the SYS 60
 trampoline in `display_call.s`, and the staged `kr32/lib` carries `display.kro` beside
 `libkrcrt.kro` so a guest links `display_*` with the runtime. A VM with a display adds
 its own wrapper file with the same names and statuses.
