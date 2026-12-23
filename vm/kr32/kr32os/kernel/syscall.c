@@ -162,6 +162,8 @@ static int display_required_words(int command) {
     if (command == 15) return 4;  /* SET_VIEWPORT */
     if (command == 16) return 4;  /* GET_VIEWPORT */
     if (command == 17) return 0;  /* RESET_VIEWPORT */
+    if (command == 18) return 5;  /* CHANGE_COLOR_BG */
+    if (command == 19) return 5;  /* CHANGE_COLOR_FG */
     return -1;
 }
 
@@ -224,7 +226,7 @@ static int display_prefill_ok(unsigned int prefill, unsigned int capacity) {
 
 int sys_display(int command, unsigned int address, int length) {
     const int words = display_required_words(command);
-    unsigned int block[4];
+    unsigned int block[5];
     unsigned int index = 0;
 
     // No block: a no-block command ignores the registers, and an unknown command

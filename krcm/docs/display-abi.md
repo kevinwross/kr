@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | **Current, version 4** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
+| Status | **Current, version 5** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
 | Date | 2026-11-27T21:56:53-08:00 |
-| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. Version 4 adds the absolute text-output viewport and its commands (ADR 0084). |
+| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. Version 4 adds the absolute text-output viewport and its commands (ADR 0084). Version 5 adds the range-colour commands (ADR 0085). |
 | Applies to | KRCompiler's `krcm::display` host library and `<krc/display.h>` guest header, each VM that binds the display family to a hypercall, and the debugger surfaces that render it |
 | Related | `../../vm/kr216/kr216-display.md` records the kr216 binding and its ISA 1.x extension proposal |
 
@@ -80,19 +80,24 @@ fields it marshals (§5.2).
 | `SET_VIEWPORT` | 15 | 4 | row, col, rows, cols | — |
 | `GET_VIEWPORT` | 16 | 4 | — | row, col, rows, cols |
 | `RESET_VIEWPORT` | 17 | 0 | — | — |
+| `CHANGE_COLOR_BG` | 18 | 5 | row, col, width, height, colour | — |
+| `CHANGE_COLOR_FG` | 19 | 5 | row, col, width, height, colour | — |
 
 Canonical block, word by word:
 
-| Word | `INFO` | `SET_COLOR` / `GET_COLOR` | `PUT_STRING` | `CURSOR` / `GET_CURSOR` | `READ_LINE` | `READ_LINE_PREFILL` | `GET_CLICK` | `SET_GRID` | `SET_VIEWPORT` / `GET_VIEWPORT` | `CLEAR_CELLS` |
-|---:|---|---|---|---|---|---|---|---|---|---|
-| 0 | abi version | foreground | address | row | buffer | buffer | row | rows | row | count |
-| 1 | rows | background | byte count | column | capacity | capacity | column | cols | col | |
-| 2 | cols | | | visible | | prefill address | buttons | locked | rows | |
-| 3 | reserved (0) | | | | | | | | cols | |
+| Word | `INFO` | `SET_COLOR` / `GET_COLOR` | `PUT_STRING` | `CURSOR` / `GET_CURSOR` | `READ_LINE` | `READ_LINE_PREFILL` | `GET_CLICK` | `SET_GRID` | `SET_VIEWPORT` / `GET_VIEWPORT` | `CLEAR_CELLS` | `CHANGE_COLOR_BG` / `CHANGE_COLOR_FG` |
+|---:|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | abi version | foreground | address | row | buffer | buffer | row | rows | row | count | row |
+| 1 | rows | background | byte count | column | capacity | capacity | column | cols | col | | col |
+| 2 | cols | | | visible | | prefill address | buttons | locked | rows | | width |
+| 3 | reserved (0) | | | | | | | | cols | | height |
+| 4 | | | | | | | | | | | colour |
 
 `PUT_CHAR` word 0 is the cell code. `CLEAR`, `GET_KEY` and `RESET_VIEWPORT` carry no block; the
 VM ignores its block registers for them. `SET_VIEWPORT`'s and `GET_VIEWPORT`'s four words are
-absolute 0-based screen cells (§6.17, §6.18).
+absolute 0-based screen cells (§6.17, §6.18). `CHANGE_COLOR_BG`'s and `CHANGE_COLOR_FG`'s
+`row`, `col`, `width` and `height` are viewport-relative cells or extents and each is a 16-bit
+quantity in every binding (§5.2, §6.21); the fifth word is the full 32-bit XRGB8888 colour.
 
 ## 4. Statuses
 
@@ -152,6 +157,8 @@ canonical word count.
 | `SET_VIEWPORT` | 4 | in: row, col, rows, cols |
 | `GET_VIEWPORT` | 4 | out: row, col, rows, cols |
 | `RESET_VIEWPORT` | 0 | — |
+| `CHANGE_COLOR_BG` | 6 | in: row, col, width, height, colour low, colour high |
+| `CHANGE_COLOR_FG` | 6 | in: row, col, width, height, colour low, colour high |
 
 A field that fits 16 bits — `rows`, `cols`, `code`, `row`, `column`, `col`, `visible`, `locked`,
 `count`, `buttons`, and every address, length and capacity — is one 16-bit word: its low 16
@@ -164,22 +171,24 @@ the paragraph below.
 
 The 16-bit-quantity fields in every binding, not only in the 16-bit one, are `PUT_CHAR`'s
 `code`, `READ_LINE`/`READ_LINE_PREFILL`'s `capacity`, and `SET_VIEWPORT`/`GET_VIEWPORT`'s
-`row`, `col`, `rows` and `cols`. A `code` or `capacity` below 0 or above `0xFFFF` is
+`row`, `col`, `rows` and `cols`, plus `CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`'s `row`, `col`,
+`width` and `height`. A `code` or `capacity` below 0 or above `0xFFFF` is
 `DISPLAY_BAD_ARGUMENT` on every VM, and each C wrapper rejects it before the hypercall, so a
 16-bit VM never truncates it to a word. The four viewport fields are `uint16_t` in the C API,
-and a canonical viewport word above `0xFFFF` is `DISPLAY_BAD_ARGUMENT` from the service. A
-`CLEAR_CELLS` `count` has no upper bound: the host erases at most the cells left in the
-cursor's row, so a larger count clips at the last column of the active viewport rather than
-failing (§6.13).
+as are the four range-colour fields, and a canonical viewport or range-colour field word above
+`0xFFFF` is `DISPLAY_BAD_ARGUMENT` from the service. A `CLEAR_CELLS` `count` has no upper
+bound: the host erases at most the cells left in the cursor's row, so a larger count clips at
+the last column of the active viewport rather than failing (§6.13).
 
 ## 6. Command semantics
 
 ### 6.1 `INFO`
 
-Answers the ABI version and geometry. Version 4 is this document; it adds the viewport commands
-(§6.17–§6.19) and their scope (§6.20). A guest MUST read the version and MUST NOT assume a
-layout it does not know. A new command or a changed block layout takes the next version; new
-key or cell codes do not.
+Answers the ABI version and geometry. Version 5 is this document; it adds the range-colour
+commands `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21), on top of the version-4 viewport
+commands (§6.17–§6.19) and their scope (§6.20). A guest MUST read the version and MUST NOT
+assume a layout it does not know. A new command or a changed block layout takes the next
+version; new key or cell codes do not.
 
 ### 6.2 `CLEAR`
 
@@ -194,6 +203,8 @@ there is no alpha blending. The default foreground is `0xFFFFFFFF` (white), the 
 background `0xFF000000` (black). The colours apply to text written afterwards, to `CLEAR`, to
 scrolling and to the line editor's echo. The viewport changes where output goes, not the
 colours: cells inside and outside it use the same colour state.
+`CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21) recolour existing cells only; they do not
+change the current colours used by later text, `CLEAR`, scrolling or the editor echo.
 
 ### 6.4 `PUT_CHAR`
 
@@ -271,7 +282,7 @@ ABI version change.
 Returns `0` with row, column and button mask when a click is queued, or `-2` with the block
 untouched. Row and column are absolute screen cell coordinates, and a click queued outside the
 grid is returned unchanged rather than clamped. The viewport does not clip, offset or filter a
-click. Buttons: left 1, right 2, middle 4. There is no wheel event in version 4.
+click. Buttons: left 1, right 2, middle 4. There is no wheel event in version 5.
 
 ### 6.10 Line editor
 
@@ -424,6 +435,9 @@ grid geometry or the command set. Its effects are:
   cells without clipping or offsetting them by the viewport. `GET_KEY`, the input queues, the
   input-close rule and the line editor's keys are unchanged. The viewport is not a second grid:
   `INFO` always reports the full grid, not the viewport.
+- **Range colour.** `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21) take coordinates relative
+  to the viewport's top-left and clip their rectangle to the viewport; cells outside the
+  viewport are never recoloured by them.
 
 The viewport is shared state of the one `TextDisplay` a host exposes: one display has one
 viewport. On kr232 the terminal page (page 8) and the `SYS 5` display commands are two front
@@ -431,6 +445,27 @@ ends over the same `TextDisplay` (§7), so a viewport set through `SET_VIEWPORT`
 terminal-page output; the terminal's clear clears only the active viewport and homes the cursor
 to its top-left cell, and the terminal cursor follows the viewport-clamped position. A
 committed mode change installs a new grid and so restores the full-grid viewport.
+
+### 6.21 `CHANGE_COLOR_BG` / `CHANGE_COLOR_FG`
+
+Recolours a rectangle of existing cells. The five-word block is
+`row, col, width, height, colour`: the rectangle starts at cell `(row, col)` relative to the
+active viewport's top-left cell and spans `width` columns and `height` rows. `row`, `col`,
+`width` and `height` are 16-bit quantities in every binding: a canonical value above
+`0xFFFF` is `-1`, and the 32-bit colour is stored verbatim (the high byte is not interpreted,
+§6.3). `CHANGE_COLOR_BG` changes only each cell's background; `CHANGE_COLOR_FG` changes only
+its foreground. Every cell in the clipped rectangle changes, blank cells included, while
+each cell keeps its cell code and its other colour.
+
+The requested rectangle is clipped to the active viewport: `row .. row + height - 1` and
+`col .. col + width - 1` are intersected with the viewport, parts outside it are ignored, and
+the call still answers `0`. A rectangle wholly outside the viewport, or one whose `width` or
+`height` is 0, is a success no-op. No other cell changes. These commands do not move the
+cursor, cancel or change an active line editor, clear any cell, or touch the key or click
+queues. They leave the viewport, the grid, the current colours and the completed-line state
+unchanged. The host primitives behind them take absolute grid coordinates and clip to the
+grid; `DisplayService` performs the viewport-relative conversion and viewport clipping
+(§7).
 
 ## 7. Host library: `krcm::display`
 
@@ -451,7 +486,7 @@ target_link_libraries(my_target PRIVATE krcm::display)
 | Header | Contents |
 |---|---|
 | `krcm/display/display_abi.h` | command numbers, statuses, key/button codes, `Viewport`, `Cell`, `Click`, `Info`, defaults |
-| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, viewport (`viewport()`, `viewport_full()`, `set_viewport()`, `reset_viewport()`, `clear_viewport()`), line editor, key/click queues, polled results, `close_input()`, `resize`/`set_grid`, `set_grid_fixed` (the fixed-policy hook behind `DISPLAY_GRID_FIXED`), `clear_cells`/`clear_to_eol` |
+| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, viewport (`viewport()`, `viewport_full()`, `set_viewport()`, `reset_viewport()`, `clear_viewport()`), line editor, key/click queues, polled results, `close_input()`, `resize`/`set_grid`, `set_grid_fixed` (the fixed-policy hook behind `DISPLAY_GRID_FIXED`), `clear_cells`/`clear_to_eol`, `change_color_bg`/`change_color_fg` |
 | `krcm/display/display_service.h` | `DisplayMemory` (the VM's memory view) and `DisplayService::execute`, which implements the whole command set |
 | `krcm/display/surface.h` | `Surface`: XRGB8888 back/front buffers, mode validation, clipping, flip, frame hash, text overlay composition through a consumer-supplied `GlyphSource` |
 
@@ -472,11 +507,19 @@ the viewport. `TextDisplay::clear()` remains the host's full-screen clear and do
 active viewport; the `CLEAR` command calls `clear_viewport()`, and `TextDisplay::reset()`
 restores the full-grid viewport. In
 `display_abi.h` the commands are `Command::SetViewport` (15), `Command::GetViewport` (16) and
-`Command::ResetViewport` (17), and `kAbiVersion` is 4 (`INFO` reports it). A front
+`Command::ResetViewport` (17), and `kAbiVersion` is 5 (`INFO` reports it). A front
 end that shares one `TextDisplay` between the command surface and a device page shares the
 viewport too: on kr232 the terminal page (page 8) is such a front end, so terminal output wraps
 and scrolls inside the viewport, the page's clear clears the active viewport and homes the
 cursor to its top-left cell, and its cursor reads the viewport-clamped position (§6.20).
+
+`TextDisplay::change_color_bg(row, col, width, height, color)` and
+`TextDisplay::change_color_fg(...)` are the absolute-coordinate host primitives behind
+`CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`: they recolour every cell of the rectangle clipped to the
+grid (blank cells included) and change no code, other colour, cursor, editor, viewport or
+queue state. `DisplayService` converts the viewport-relative block to absolute coordinates and
+clips it to the active viewport before calling them (§6.21). In `display_abi.h` the commands
+are `Command::ChangeColorBg` (18) and `Command::ChangeColorFg` (19).
 
 ### 7.1 `Surface`
 
@@ -501,11 +544,16 @@ cancellation, `DISPLAY_GRID_FIXED`, host resize visibility) and — since ABI ve
 viewport (defaults, `SET_VIEWPORT` round trip and invalid/no-op/changed cases, absolute
 `CURSOR`/`GET_CURSOR`, viewport-local `CLEAR`, output wrap and scroll, control offsets,
 erases, line-editor width and bottom scroll, the unaffected key/click paths, grid-resize
-follow and intersection, `RESET_VIEWPORT`, and a block carrying fields above one byte). The
-viewport cases marshal the four-field block in the binding's own word width (four
-zero-extended 16-bit words on kr216, four 32-bit words on the 32-bit bindings), so both guest
-layouts are exercised end to end. Each case asserts the shared `TextDisplay` state and the
-binding's statuses, so it is the whole guest-visible contract, not one VM's reading of it.
+follow and intersection, `RESET_VIEWPORT`, and a block carrying fields above one byte) and —
+since ABI version 5 — range colour (`CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`: background and
+foreground change only, code and the other colour preserved, blank cells recoloured,
+viewport-relative coordinates, clipping, zero/outside no-ops, cursor/editor/queue
+preservation, 16-bit fields above a byte, the colour split, and above-`0xFFFF` rejection on
+the wide bindings). The viewport and range-colour cases marshal their blocks in the binding's
+own word width (zero-extended 16-bit words on kr216, 32-bit words on the 32-bit bindings),
+so both guest layouts are exercised end to end; kr216's 12-byte range-colour block splits the
+32-bit colour into low and high words. Each case asserts the shared `TextDisplay` state and
+the binding's statuses, so it is the whole guest-visible contract, not one VM's reading of it.
 
 The same table runs on four bindings. `krcm/tests/unit/test_display_parity.cpp` runs it on the
 reference service binding (canonical 32-bit block over a flat guest memory) as the row
@@ -538,6 +586,10 @@ int display_get_viewport(struct display_viewport *viewport);
 int display_reset_viewport(void);
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
+int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
+int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
 int display_putc(int code);
 int display_puts(const char *text);
 int display_cursor(const struct display_cursor_info *cursor);
@@ -557,7 +609,8 @@ int display_get_click(int *row, int *col, int *buttons);
 - [`display_get_grid`](#display_get_grid), [`display_set_grid`](#display_set_grid)
 - [`display_set_viewport`](#display_set_viewport), [`display_get_viewport`](#display_get_viewport)
 - [`display_reset_viewport`](#display_reset_viewport), [`display_set_color`](#display_set_color)
-- [`display_get_color`](#display_get_color), [`display_putc`](#display_putc)
+- [`display_get_color`](#display_get_color), [`display_change_color_bg`](#display_change_color_bg),
+  [`display_change_color_fg`](#display_change_color_fg), [`display_putc`](#display_putc)
 - [`display_puts`](#display_puts), [`display_cursor`](#display_cursor)
 - [`display_get_cursor`](#display_get_cursor), [`display_clear_cells`](#display_clear_cells)
 - [`display_clear_to_eol`](#display_clear_to_eol), [`display_read_line`](#display_read_line)
@@ -565,6 +618,17 @@ int display_get_click(int *row, int *col, int *buttons);
 
 Every declaration is specified individually in [§8.1](#81-programmer-reference): purpose,
 parameters, return values, and the statuses and edge cases that apply.
+
+**Colour names.** The header also defines convenience macros for common XRGB8888 colours:
+`DISPLAY_COLOR_BLACK` (`0xFF000000`), `DISPLAY_COLOR_WHITE` (`0xFFFFFFFF`),
+`DISPLAY_COLOR_RED` (`0xFFFF0000`), `DISPLAY_COLOR_GREEN` (`0xFF00FF00`),
+`DISPLAY_COLOR_BLUE` (`0xFF0000FF`), `DISPLAY_COLOR_YELLOW` (`0xFFFFFF00`),
+`DISPLAY_COLOR_CYAN` (`0xFF00FFFF`), `DISPLAY_COLOR_MAGENTA` (`0xFFFF00FF`),
+`DISPLAY_COLOR_GREY` (`0xFF808080`) with `DISPLAY_COLOR_GRAY` as an alias,
+`DISPLAY_COLOR_LIGHT_GREY` (`0xFFC0C0C0`), `DISPLAY_COLOR_DARK_GREY` (`0xFF404040`),
+`DISPLAY_COLOR_ORANGE` (`0xFFFFA500`) and `DISPLAY_COLOR_PURPLE` (`0xFF800080`). They are
+convenience names only: any 32-bit value is a valid colour, and the `0xFF` high byte is
+stored and returned verbatim but is not interpreted (no alpha), like every other colour.
 
 The header lives in the common sysroot (`krc/sysroot/include/krc/display.h`) and is staged and
 installed with the rest of the sysroot. The wrappers are per VM: `kr216`'s live in
@@ -594,8 +658,10 @@ call can produce. Nothing here changes the ABI.
   indices: a grid with `cols` columns has column indices `0` through `cols - 1`. Block and
   struct fields are `uint16_t`, and §5.2 gives the 16-bit marshalling of each field. The
   viewport is an absolute rectangle of that grid (§6.17): viewport fields, cursor coordinates
-  and clicks are absolute screen cells, never offsets relative to the viewport. A cell is
-  inside the active viewport while `viewport.row <= row < viewport.row + viewport.rows` and
+  and clicks are absolute screen cells, never offsets relative to the viewport. The range-
+  colour commands are the exception: their `row` and `col` are relative to the viewport's
+  top-left cell (§6.21). A cell is inside the active viewport while
+  `viewport.row <= row < viewport.row + viewport.rows` and
   `viewport.col <= col < viewport.col + viewport.cols`.
 - **Cells and strings.** A cell is a 16-bit code; code 0 is blank. Guest strings are 8-bit
   ASCII today (§6.5) and are NUL-terminated at the C boundary; each byte before the NUL
@@ -610,16 +676,17 @@ call can produce. Nothing here changes the ABI.
   output is not written.
 - **Colours.** XRGB8888, 32 bits. The high byte is stored and returned verbatim and is never
   interpreted, so there is no alpha blending (§6.3). The defaults are white `0xFFFFFFFF` on
-  black `0xFF000000`.
+  black `0xFF000000`. The `DISPLAY_COLOR_*` macros are convenience names only (§8).
 - **Input is polled.** No call blocks waiting for a key, a click or a line. `-2`
   (`DISPLAY_NOT_READY`) means "nothing yet, call again"; `-4` (`DISPLAY_END_OF_INPUT`) means
   "nothing will ever arrive again" (§6.11).
 - **Which statuses apply.** `-2` and `-4` apply only to `display_read_line` and
   `display_get_key`; `-5` applies only to `display_set_grid`. Every other call in a complete
-  version-4 binding succeeds or returns the `-1` argument failure named in its entry. `-3`
+  version-5 binding succeeds or returns the `-1` argument failure named in its entry. `-3`
   (`DISPLAY_UNKNOWN_COMMAND`) means the binding does not know the command; a version-3 host
-  answers it for the viewport commands, and a VM without the display family instead traps or
-  answers a host-defined failure, which a guest treats as "no display" (§2 rule 3, §9).
+  answers it for the viewport commands, a version-4 host for the range-colour commands, and a
+  VM without the display family instead traps or answers a host-defined failure, which a
+  guest treats as "no display" (§2 rule 3, §9).
 
 The three data structures come first: `display_grid`, `display_cursor_info` and
 `display_viewport`; the functions follow in the order of §8.
@@ -966,6 +1033,66 @@ is not an error; `-2`, `-4` and `-5` do not apply.
 high byte verbatim, or the device defaults (`0xFFFFFFFF` foreground, `0xFF000000` background)
 if the guest has not set any.
 
+#### **`display_change_color_bg`**
+
+```c
+int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
+```
+
+**Purpose.** Sets the background of every cell in a rectangle, the `CHANGE_COLOR_BG` command
+(§6.21).
+
+**Parameters.**
+
+- `row` — `uint16_t`, in. 0-based row of the rectangle's top-left cell, counted from the
+  active viewport's top-left cell. A value outside the viewport is clipped, not an error.
+- `col` — `uint16_t`, in. 0-based column of the rectangle's top-left cell, relative to the
+  viewport's top-left cell.
+- `width` — `uint16_t`, in. Rectangle width in columns. `0` is a success no-op; the rectangle
+  clips at the viewport's right edge.
+- `height` — `uint16_t`, in. Rectangle height in rows. `0` is a success no-op; the rectangle
+  clips at the viewport's bottom edge.
+- `color` — `uint32_t`, in. XRGB8888 background, stored verbatim; the high byte is not
+  interpreted and no value is rejected.
+
+**Return value.** `DISPLAY_OK` after the clipped rectangle's backgrounds are set, including
+when the rectangle lies wholly outside the viewport or has zero width or height. `-1`
+(`DISPLAY_BAD_ARGUMENT`) for a malformed block or a raw canonical `row`, `col`, `width` or
+`height` above `0xFFFF` (the `uint16_t` C parameters cannot express that); nothing changes.
+Another negative status when the exchange fails (a VM without the display family). `-2`,
+`-4` and `-5` do not apply.
+
+**Rules and edge cases.** All four coordinates are 16-bit quantities in every binding (§5.2),
+and only background changes: each covered cell keeps its cell code and foreground. Blank
+cells are recoloured too. Cells outside the intersection with the active viewport are
+untouched. The command does not move the cursor, cancel or alter a line editor, clear cells,
+or touch the key and click queues, the viewport, the grid or the current colours (§6.21). The
+host primitive `TextDisplay::change_color_bg` takes absolute grid coordinates and clips to
+the grid; `DisplayService` performs the viewport-relative conversion and viewport clipping.
+
+#### **`display_change_color_fg`**
+
+```c
+int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
+```
+
+**Purpose.** Sets the foreground of every cell in a rectangle, the `CHANGE_COLOR_FG` command
+(§6.21).
+
+**Parameters.** `row`, `col`, `width` and `height` are the viewport-relative rectangle, with
+the same units, clipping and zero-extent rule as `display_change_color_bg`; `color` is the
+XRGB8888 foreground stored verbatim.
+
+**Return value.** `DISPLAY_OK` on success, including outside-viewport and zero-extent
+no-ops; `-1` for a malformed block or raw `row`/`col`/`width`/`height` above `0xFFFF`; another
+negative status when the exchange fails. `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** Only foreground changes: each covered cell keeps its code and
+background, blank cells included. The cursor, line editor, cells outside the clipped
+viewport, viewport, grid, current colours and input queues are unchanged (§6.21).
+
 #### **`display_putc`**
 
 ```c
@@ -1249,20 +1376,21 @@ viewport.
 
 ## 9. Capability and compatibility
 
-Version 4 is additive for every VM that adopts it:
+Version 5 is additive for every VM that adopts it:
 
-- **Old guest, new host.** A program that never calls the display is unaffected. A version-3
-  guest sees `4` from `INFO` and the default full-grid viewport, so every command it knows
-  behaves as it did in version 3: the viewport starts as the whole grid and only an explicit
-  `SET_VIEWPORT` narrows it. A guest that reads input and only knows version 1 sees `-4` where
-  version 1 documented only `-2`; it must treat any negative `READ_LINE`/`GET_KEY` answer as
-  "no input" or check the `INFO` version before reading.
-- **New guest, old host.** `SET_VIEWPORT`, `GET_VIEWPORT` and `RESET_VIEWPORT` are new command
-  numbers; a version-3 host answers `-3` (`DISPLAY_UNKNOWN_COMMAND`) for them. A guest reads
-  `INFO` and uses the viewport family only when the version is at least 4. A VM without the
-  display family leaves its hypercall reserved, so a guest probes with `INFO`/`display_rows()`
-  and treats a failure as "no display".
-- **Version field.** `INFO` word 0 is the ABI version, 4 for this document. A guest compares
+- **Old guest, new host.** A program that never calls the display is unaffected. A version-4
+  guest sees `5` from `INFO`; the range-colour commands are additive, so every command it
+  knows behaves as it did in version 4: the default full-grid viewport remains, and only an
+  explicit `SET_VIEWPORT` narrows it. A guest that reads input and only knows version 1 sees
+  `-4` where version 1 documented only `-2`; it must treat any negative
+  `READ_LINE`/`GET_KEY` answer as "no input" or check the `INFO` version before reading.
+- **New guest, old host.** `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19) are new command
+  numbers; a version-4 host answers `-3` (`DISPLAY_UNKNOWN_COMMAND`) for them, and a version-3
+  host answers `-3` for the viewport commands as well. A guest reads `INFO` and uses the
+  viewport family only when the version is at least 4 and the range-colour commands only when
+  it is at least 5. A VM without the display family leaves its hypercall reserved, so a guest
+  probes with `INFO`/`display_rows()` and treats a failure as "no display".
+- **Version field.** `INFO` word 0 is the ABI version, 5 for this document. A guest compares
   it before using a command or layout it does not know. A host that never closes its input
   source answers exactly as version 1 did apart from the version number.
 
@@ -1275,3 +1403,4 @@ Version 4 is additive for every VM that adopts it:
 | 2.0 | 2026-11-27 | Adds `DISPLAY_END_OF_INPUT (-4)` and the input-closed rule (§6.11) so a host can close stdin; `INFO` reports version 2. |
 | 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). The 16-bit marshalling table (§5.2) covers every version-3 command, the fixed-grid refusal is implemented by the shared host library's policy hook, and the C-level bounds for cell codes, line capacities and clear counts are uniform on all three VMs. |
 | 4.0 | 2026-12-21 | Adds `SET_VIEWPORT (15)`, `GET_VIEWPORT (16)` and `RESET_VIEWPORT (17)` and the absolute text-output viewport: viewport-local text, wrap, scroll, erase, cursor validation and line-editor width; `INFO` reports version 4 (ADR 0084). The default full-grid viewport keeps the version-3 behaviour, and the viewport is shared state of the `TextDisplay`, including the kr232 terminal page. |
+| 5.0 | 2026-12-23 | Adds `CHANGE_COLOR_BG (18)` and `CHANGE_COLOR_FG (19)`: a viewport-relative, clipped rectangle of cells is recoloured in one colour channel only, including blanks, preserving cell codes and the other colour, with no effect on the cursor, line editor, viewport, current colours or input queues; `INFO` reports version 5 (ADR 0085). The 16-bit layout is 12 bytes with the colour split into low/high words. |

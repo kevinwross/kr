@@ -382,7 +382,7 @@ void test_bounds_and_unknown() {
     check(h.call(static_cast<std::uint16_t>(krcm::display::Command::Info), kBlock, 10) == -1,
           "INFO rejects a block of the wrong length");
 
-    check(h.call(0x0012) == -3, "an unknown display command reports -3");
+    check(h.call(0x0014) == -3, "an unknown display command reports -3");
     check(h.machine.state().r[2] == 0xFFFD, "the unknown-command status is -3 in R2");
 
     // A no-block command ignores R3/R4.
@@ -727,6 +727,9 @@ std::uint32_t ParityBinding::block_bytes(Command command) const {
         case Command::SetViewport:
         case Command::GetViewport:
             return 8;
+        case Command::ChangeColorBg:
+        case Command::ChangeColorFg:
+            return 12;
         case Command::ResetViewport:
             return 0;
     }
@@ -743,6 +746,16 @@ std::int32_t ParityBinding::execute(Command command,
         for (std::size_t index = 0; index < fields.size() && index < 2; ++index) {
             block[index * 2] = static_cast<std::uint16_t>(fields[index] & 0xFFFFu);
             block[index * 2 + 1] = static_cast<std::uint16_t>(fields[index] >> 16);
+        }
+    } else if (command == Command::ChangeColorBg || command == Command::ChangeColorFg) {
+        // row, col, width and height are one 16-bit word each; the 32-bit colour splits
+        // into low and high words, matching the runtime wrapper's 12-byte block.
+        for (std::size_t index = 0; index < fields.size() && index < 4; ++index) {
+            block[index] = static_cast<std::uint16_t>(fields[index] & 0xFFFFu);
+        }
+        if (fields.size() > 4) {
+            block[4] = static_cast<std::uint16_t>(fields[4] & 0xFFFFu);
+            block[5] = static_cast<std::uint16_t>(fields[4] >> 16);
         }
     } else {
         for (std::size_t index = 0; index < fields.size() && index < words; ++index) {

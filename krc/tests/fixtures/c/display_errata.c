@@ -42,6 +42,32 @@ int main(void) {
     check(display_get_color(0, 0) == DISPLAY_OK);
     check(display_get_click(0, 0, 0) == DISPLAY_NOT_READY);
 
+    /* Colour names: the guest header's convenience constants are XRGB8888 values and reach
+       the host verbatim; any 32-bit colour is accepted. */
+    check(DISPLAY_COLOR_BLACK == 0xFF000000UL);
+    check(DISPLAY_COLOR_WHITE == 0xFFFFFFFFUL);
+    check(DISPLAY_COLOR_RED == 0xFFFF0000UL);
+    check(DISPLAY_COLOR_GREEN == 0xFF00FF00UL);
+    check(DISPLAY_COLOR_BLUE == 0xFF0000FFUL);
+    check(DISPLAY_COLOR_YELLOW == 0xFFFFFF00UL);
+    check(DISPLAY_COLOR_CYAN == 0xFF00FFFFUL);
+    check(DISPLAY_COLOR_MAGENTA == 0xFFFF00FFUL);
+    check(DISPLAY_COLOR_GREY == 0xFF808080UL);
+    check(DISPLAY_COLOR_GRAY == DISPLAY_COLOR_GREY);
+    check(DISPLAY_COLOR_LIGHT_GREY == 0xFFC0C0C0UL);
+    check(DISPLAY_COLOR_DARK_GREY == 0xFF404040UL);
+    check(DISPLAY_COLOR_ORANGE == 0xFFFFA500UL);
+    check(DISPLAY_COLOR_PURPLE == 0xFF800080UL);
+    check(display_set_color(DISPLAY_COLOR_RED, DISPLAY_COLOR_BLUE) == DISPLAY_OK);
+    {
+        uint32_t foreground_out = 0;
+        uint32_t background_out = 0;
+        check(display_get_color(&foreground_out, &background_out) == DISPLAY_OK);
+        check(foreground_out == DISPLAY_COLOR_RED);
+        check(background_out == DISPLAY_COLOR_BLUE);
+    }
+    check(display_set_color(0xFFFFFFFFUL, 0xFF000000UL) == DISPLAY_OK);
+
     /* CURSOR: the wrapper maps any non-zero visibility to 1, and GET_CURSOR reads the
        stored flag back, on every machine. */
     shown.row = 0;
@@ -117,6 +143,18 @@ int main(void) {
     check(display_get_viewport(&viewport) == DISPLAY_OK);
     check(viewport.row == 0 && viewport.col == 0 &&
           viewport.rows == 30 && viewport.cols == 80);
+
+    /* Range colour: the wrappers marshal row, col, width, height and a 32-bit colour on
+       every target (kr216 splits the colour into low/high words). Zero extents and ranges
+       outside the viewport are success; the parity matrix asserts the changed cells. */
+    check(display_change_color_bg(0, 0, 2, 2, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
+    check(display_change_color_fg(0, 0, 2, 2, DISPLAY_COLOR_YELLOW) == DISPLAY_OK);
+    check(display_change_color_bg(0, 0, 0, 4, 0x11223344UL) == DISPLAY_OK);
+    check(display_change_color_fg(0, 0, 4, 0, 0x55667788UL) == DISPLAY_OK);
+    check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
+    check(display_change_color_bg(0, 0, 100, 100, DISPLAY_COLOR_PURPLE) == DISPLAY_OK);
+    check(display_change_color_fg(4, 5, 100, 100, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
+    check(display_reset_viewport() == DISPLAY_OK);
 
     return failures;
 }

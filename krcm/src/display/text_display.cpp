@@ -156,6 +156,40 @@ void TextDisplay::clear_to_eol() {
     clear_cells(static_cast<std::uint32_t>(viewport_.col) + viewport_.cols - cursor_col_);
 }
 
+void TextDisplay::change_color_range(std::uint16_t row, std::uint16_t col,
+                                     std::uint16_t width, std::uint16_t height,
+                                     std::uint32_t color, bool foreground) noexcept {
+    if (width == 0 || height == 0) return;
+    const std::uint32_t end_row =
+        std::min<std::uint32_t>(rows_, static_cast<std::uint32_t>(row) + height);
+    const std::uint32_t end_col =
+        std::min<std::uint32_t>(cols_, static_cast<std::uint32_t>(col) + width);
+    if (row >= end_row || col >= end_col) return;
+    for (std::uint32_t r = row; r < end_row; ++r) {
+        for (std::uint32_t c = col; c < end_col; ++c) {
+            Cell& cell = cells_[index(static_cast<std::uint16_t>(r),
+                                     static_cast<std::uint16_t>(c))];
+            if (foreground) {
+                cell.foreground = color;
+            } else {
+                cell.background = color;
+            }
+        }
+    }
+}
+
+void TextDisplay::change_color_bg(std::uint16_t row, std::uint16_t col,
+                                  std::uint16_t width, std::uint16_t height,
+                                  std::uint32_t color) noexcept {
+    change_color_range(row, col, width, height, color, false);
+}
+
+void TextDisplay::change_color_fg(std::uint16_t row, std::uint16_t col,
+                                  std::uint16_t width, std::uint16_t height,
+                                  std::uint32_t color) noexcept {
+    change_color_range(row, col, width, height, color, true);
+}
+
 const Cell& TextDisplay::cell(std::uint16_t row, std::uint16_t col) const {
     assert(row < rows_ && col < cols_);
     return cells_[index(row, col)];

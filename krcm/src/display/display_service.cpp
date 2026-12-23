@@ -33,6 +33,8 @@ constexpr std::uint32_t kMaximumTransfer = kMaximumFieldValue;
     case Command::SetViewport:
     case Command::GetViewport:
     case Command::ResetViewport:
+    case Command::ChangeColorBg:
+    case Command::ChangeColorFg:
         return true;
     }
     return false;
@@ -78,6 +80,9 @@ std::uint32_t DisplayService::required_words(Command command) noexcept {
         return 4;
     case Command::ResetViewport:
         return 0;
+    case Command::ChangeColorBg:
+    case Command::ChangeColorFg:
+        return 5;
     }
     return 0;
 }
@@ -299,6 +304,38 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
     case Command::ResetViewport:
         display.reset_viewport();
         return kStatusOk;
+    case Command::ChangeColorBg:
+    case Command::ChangeColorFg: {
+        // row, col, width and height are 16-bit quantities in every binding. The colour
+        // is a full 32-bit XRGB8888 word stored verbatim.
+        if (block[0] > kMaximumFieldValue || block[1] > kMaximumFieldValue ||
+            block[2] > kMaximumFieldValue || block[3] > kMaximumFieldValue) {
+            return kStatusBadArgument;
+        }
+        if (block[2] == 0 || block[3] == 0) return kStatusOk;
+        const Viewport viewport = display.viewport();
+        // The rectangle is relative to the active viewport's top-left and clipped to it;
+        // parts outside the viewport are ignored and the command still succeeds.
+        const std::uint32_t left = static_cast<std::uint32_t>(viewport.col) + block[1];
+        const std::uint32_t top = static_cast<std::uint32_t>(viewport.row) + block[0];
+        const std::uint32_t right = std::min<std::uint32_t>(
+            static_cast<std::uint32_t>(viewport.col) + viewport.cols, left + block[2]);
+        const std::uint32_t bottom = std::min<std::uint32_t>(
+            static_cast<std::uint32_t>(viewport.row) + viewport.rows, top + block[3]);
+        if (left >= right || top >= bottom) return kStatusOk;
+        const auto width = static_cast<std::uint16_t>(right - left);
+        const auto height = static_cast<std::uint16_t>(bottom - top);
+        if (command == Command::ChangeColorBg) {
+            display.change_color_bg(static_cast<std::uint16_t>(top),
+                                    static_cast<std::uint16_t>(left), width, height,
+                                    block[4]);
+        } else {
+            display.change_color_fg(static_cast<std::uint16_t>(top),
+                                    static_cast<std::uint16_t>(left), width, height,
+                                    block[4]);
+        }
+        return kStatusOk;
+    }
     }
     return kStatusUnknownCommand;
 }

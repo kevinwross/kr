@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Implemented; the kr32 binding of display ABI version 4 |
+| Status | Implemented; the kr32 binding of display ABI version 5 |
 | Authority | [`../../krcm/docs/display-abi.md`](../../krcm/docs/display-abi.md) owns the command set, block layout, statuses and semantics. This document owns only the kr32 binding, the host implementation and the guest packaging. |
 | Applies to | `vm/kr32` (host device, marshalling, presentation, `--dump display`), `krc/targets/kr32/runtime/display.c` and `display_call.s`, and the staged `kr32/lib` runtime |
 
@@ -44,7 +44,7 @@ The block is the canonical **32-bit little-endian word** block of
 registers are 32-bit. Word counts are exact: INFO 4, CLEAR 0, SET_COLOR 2, GET_COLOR 2,
 PUT_CHAR 1, PUT_STRING 2, CURSOR 3, READ_LINE 2, GET_KEY 0, GET_CLICK 3, SET_GRID 3,
 CLEAR_CELLS 1, CLEAR_TO_EOL 0, GET_CURSOR 3, READ_LINE_PREFILL 3, SET_VIEWPORT 4,
-GET_VIEWPORT 4, RESET_VIEWPORT 0.
+GET_VIEWPORT 4, RESET_VIEWPORT 0, CHANGE_COLOR_BG 5, CHANGE_COLOR_FG 5.
 
 Commands 15–17 are the viewport family. `SET_VIEWPORT` and `GET_VIEWPORT` carry the canonical
 four 32-bit words `row, col, rows, cols` in absolute 0-based screen cells; `RESET_VIEWPORT`
@@ -55,6 +55,15 @@ The shared `TextDisplay` owns the active rectangle and implements the rules of
 full grid, so a version-3 guest is unaffected. The four viewport fields are 16-bit quantities
 on every binding: `display_set_viewport` takes `uint16_t` arguments, and the shared service
 answers `-1` for a canonical word above `0xFFFF`.
+
+Commands 18 and 19 are the range-colour family. `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` carry
+the canonical five 32-bit words `row, col, width, height, colour`; the rectangle is relative
+to the active viewport's top-left and clipped to the viewport, a zero width or height is a
+success no-op, and only the background or only the foreground of each cell changes, keeping
+the cell code and the other colour. `row`, `col`, `width` and `height` are 16-bit quantities
+on every binding, so the service answers `-1` for a canonical word above `0xFFFF`. The
+wrappers are `display_change_color_bg` and `display_change_color_fg`; the shared rules are
+`krcm/docs/display-abi.md` §6.21.
 
 The dispatcher (in `vm/kr32/src/vm/display_bridge.cpp`, shared by the `kr32 vm` host
 and the `kr32 dbg` adapter) validates and copies the block itself:
@@ -102,7 +111,9 @@ interrupt reaches the kernel's vector table. `sys_display` then:
 
 - rejects a known command whose byte length is not its exact word count, or whose block
   is not a mapped, writable user range, with -1; the table includes the viewport commands
-  (15 `SET_VIEWPORT` and 16 `GET_VIEWPORT` are four words; 17 `RESET_VIEWPORT` has no block);
+  (15 `SET_VIEWPORT` and 16 `GET_VIEWPORT` are four words; 17 `RESET_VIEWPORT` has no block)
+  and the range-colour commands (18 `CHANGE_COLOR_BG` and 19 `CHANGE_COLOR_FG` are five
+  words);
 - validates each guest buffer the command names against the user page tables: the
   `PUT_STRING` string, the `READ_LINE` output buffer, and the `READ_LINE_PREFILL` buffer
   and seed. The walk requires the page-table present and user bits everywhere, plus the

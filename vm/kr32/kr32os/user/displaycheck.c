@@ -27,6 +27,8 @@
 #define DISPLAY_CMD_GET_CLICK 9
 #define DISPLAY_CMD_GET_CURSOR 13
 #define DISPLAY_CMD_READ_LINE_PREFILL 14
+#define DISPLAY_CMD_CHANGE_COLOR_BG 18
+#define DISPLAY_CMD_CHANGE_COLOR_FG 19
 #define DISPLAY_OK 0
 #define DISPLAY_BAD_ARGUMENT (-1)
 #define DISPLAY_NOT_READY (-2)
@@ -73,6 +75,14 @@ struct display_click_block {
     unsigned int row;
     unsigned int column;
     unsigned int buttons;
+};
+
+struct display_range_color_block {
+    unsigned int row;
+    unsigned int column;
+    unsigned int width;
+    unsigned int height;
+    unsigned int color;
 };
 
 static int failures;
@@ -130,7 +140,7 @@ int main(void) {
     info.reserved = 0;
     check(sys_display(DISPLAY_CMD_INFO, &info, (int)sizeof info) == DISPLAY_OK,
           "INFO status");
-    check(info.abi_version == 4, "INFO abi");
+    check(info.abi_version == 5, "INFO abi");
     check(info.rows == 30, "INFO rows");
     check(info.cols == 80, "INFO cols");
 
@@ -148,6 +158,27 @@ int main(void) {
     check(color.foreground == 0x00112233U, "GET_COLOR fg");
     check(color.background == 0x00445566U, "GET_COLOR bg");
     check(sys_display(DISPLAY_CMD_CLEAR, 0, 0) == DISPLAY_OK, "CLEAR status");
+
+    /* Range colour through the kernel's 5-word block table: background and foreground. */
+    {
+        struct display_range_color_block range;
+        range.row = 0;
+        range.column = 0;
+        range.width = 2;
+        range.height = 2;
+        range.color = 0xFFFF0000U;
+        check(sys_display(DISPLAY_CMD_CHANGE_COLOR_BG, &range, (int)sizeof range) ==
+                  DISPLAY_OK,
+              "CHANGE_COLOR_BG status");
+        range.color = 0xFF0000FFU;
+        check(sys_display(DISPLAY_CMD_CHANGE_COLOR_FG, &range, (int)sizeof range) ==
+                  DISPLAY_OK,
+              "CHANGE_COLOR_FG status");
+        range.width = 0;
+        check(sys_display(DISPLAY_CMD_CHANGE_COLOR_BG, &range, (int)sizeof range) ==
+                  DISPLAY_OK,
+              "zero-width range status");
+    }
 
     /* Cursor set and query through the kernel path. */
     cursor.row = 2;

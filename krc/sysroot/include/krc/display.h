@@ -24,7 +24,7 @@
 
 #include <stdint.h>
 
-#define DISPLAY_ABI_VERSION 4
+#define DISPLAY_ABI_VERSION 5
 
 #define DISPLAY_CMD_INFO 0
 #define DISPLAY_CMD_CLEAR 1
@@ -44,6 +44,8 @@
 #define DISPLAY_CMD_SET_VIEWPORT 15
 #define DISPLAY_CMD_GET_VIEWPORT 16
 #define DISPLAY_CMD_RESET_VIEWPORT 17
+#define DISPLAY_CMD_CHANGE_COLOR_BG 18
+#define DISPLAY_CMD_CHANGE_COLOR_FG 19
 
 #define DISPLAY_OK 0
 #define DISPLAY_BAD_ARGUMENT (-1)
@@ -68,6 +70,24 @@
 #define DISPLAY_BUTTON_LEFT 1
 #define DISPLAY_BUTTON_RIGHT 2
 #define DISPLAY_BUTTON_MIDDLE 4
+
+/* Convenience names for common XRGB8888 colours. The high byte is stored and returned
+   verbatim but is not interpreted (no alpha), and these are only names: any 32-bit value
+   is a valid colour. */
+#define DISPLAY_COLOR_BLACK 0xFF000000UL
+#define DISPLAY_COLOR_WHITE 0xFFFFFFFFUL
+#define DISPLAY_COLOR_RED 0xFFFF0000UL
+#define DISPLAY_COLOR_GREEN 0xFF00FF00UL
+#define DISPLAY_COLOR_BLUE 0xFF0000FFUL
+#define DISPLAY_COLOR_YELLOW 0xFFFFFF00UL
+#define DISPLAY_COLOR_CYAN 0xFF00FFFFUL
+#define DISPLAY_COLOR_MAGENTA 0xFFFF00FFUL
+#define DISPLAY_COLOR_GREY 0xFF808080UL
+#define DISPLAY_COLOR_GRAY DISPLAY_COLOR_GREY
+#define DISPLAY_COLOR_LIGHT_GREY 0xFFC0C0C0UL
+#define DISPLAY_COLOR_DARK_GREY 0xFF404040UL
+#define DISPLAY_COLOR_ORANGE 0xFFFFA500UL
+#define DISPLAY_COLOR_PURPLE 0xFF800080UL
 
 struct display_grid {
     uint16_t rows;
@@ -118,6 +138,20 @@ int display_reset_viewport(void);
 /* The colours used for new text. The high byte is stored but not interpreted. */
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
+
+/* Recolours every cell in the rectangle at (row, col) of the active viewport, of the given
+   width and height. Coordinates are relative to the viewport's top-left cell, and the
+   rectangle is clipped to the active viewport: cells outside it are ignored and the call
+   still succeeds. All cells in the rectangle change, including blanks; cell codes and the
+   other colour are preserved. A zero width or height is a no-op and succeeds.
+   display_change_color_bg changes only the background, display_change_color_fg only the
+   foreground. Neither moves the cursor, cancels the line editor, clears cells or touches
+   the input queues or the current colours. All four extents and coordinates are 16-bit
+   quantities in every binding; the colour is XRGB8888 stored verbatim. */
+int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
+int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color);
 
 /* Writes text at the cursor, wrapping and scrolling inside the active viewport. 0x08, 0x09,
    0x0A and 0x0D act as backspace, tab, newline and carriage return, not as cells. Tab stops

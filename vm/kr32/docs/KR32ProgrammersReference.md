@@ -1243,7 +1243,7 @@ retained KR32OS kernel leaves them to the host.
 
 ### 10.4 Common display, input and presentation
 
-Vector 60 is the common display family (display ABI version 4). On entry `R0`
+Vector 60 is the common display family (display ABI version 5). On entry `R0`
 is the command, `R1` the guest address of the canonical 32-bit argument block
 and `R2` its byte length; `R0` returns the status or result and `R3` is
 untouched. One vector covers every command; the command numbers, block layout
@@ -1255,7 +1255,8 @@ returns `-1` (`DISPLAY_BAD_ARGUMENT`) without running the command; an unknown
 command returns `-3`; neither traps. The guest API is `<krc/display.h>`
 (`display_puts`, `display_putc`, `display_read_line`, `display_get_key`,
 `display_get_cursor`, `display_set_viewport`, `display_get_viewport`,
-`display_reset_viewport`, ...), implemented in `krc/targets/kr32/runtime/display.c`
+`display_reset_viewport`, `display_change_color_bg`, `display_change_color_fg`, ...),
+implemented in `krc/targets/kr32/runtime/display.c`
 with `__krc_display` in `display_call.s`. `libkrcrt.kro` references that runtime, so
 link `display.kro` and `display_call.s` with it (§1.4).
 
@@ -1279,6 +1280,13 @@ and otherwise intersects a custom rectangle with the new grid; `RESET_VIEWPORT`
 restores the full grid. The window and `--dump display` still show the whole grid.
 The rules are in [`krcm/docs/display-abi.md`](../../../krcm/docs/display-abi.md)
 §6.17–§6.20 and [display-abi.md](display-abi.md) §2.
+
+The version-5 range-colour commands, `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19),
+change the background or foreground of every cell in a rectangle `row, col, width, height`
+relative to the active viewport's top-left and clipped to that viewport; blank cells are
+included, codes and the other colour are preserved, and zero extents and wholly outside
+rectangles are success no-ops. The cursor, line editor, viewport, current colours and
+input queues are unchanged. The rules are in `krcm/docs/display-abi.md` §6.21.
 
 Input is the key queue, the click queue and the line editor (`READ_LINE`,
 `READ_LINE_PREFILL`, `GET_KEY`, `GET_CLICK`). Scripted input comes from

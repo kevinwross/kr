@@ -17,8 +17,9 @@ namespace krcm::display {
 // GET_CURSOR and READ_LINE_PREFILL, and the kStatusGridFixed refusal; a host enables the
 // fixed-policy refusal with TextDisplay::set_grid_fixed. Version 4 adds SET_VIEWPORT,
 // GET_VIEWPORT and RESET_VIEWPORT; the default full-screen viewport preserves version-3
-// behaviour.
-inline constexpr std::uint16_t kAbiVersion = 4;
+// behaviour. Version 5 adds CHANGE_COLOR_BG and CHANGE_COLOR_FG, which recolour a
+// viewport-relative rectangle of cells without changing their codes or the other colour.
+inline constexpr std::uint16_t kAbiVersion = 5;
 
 // Reference geometry and colours. The surface is host state; these are the defaults a device
 // starts with and the values the reference machines use.
@@ -47,6 +48,8 @@ enum class Command : std::uint16_t {
     SetViewport = 15,  // in: row, col, rows, cols (absolute screen cells)
     GetViewport = 16,  // out: row, col, rows, cols
     ResetViewport = 17,  // no block; restore the full-grid viewport
+    ChangeColorBg = 18,  // in: row, col, width, height, colour (viewport-relative, clipped)
+    ChangeColorFg = 19,  // in: row, col, width, height, colour (viewport-relative, clipped)
 };
 
 // Status or result in R2/the VM's result register, sign-extended. A non-negative READ_LINE or
@@ -91,7 +94,7 @@ inline constexpr std::uint16_t kButtonMiddle = 4;
 
 // The canonical argument block has at most this many 32-bit words; a command names the exact
 // word count it carries (CommandTable in display_service.h).
-inline constexpr std::size_t kCanonicalWords = 4;
+inline constexpr std::size_t kCanonicalWords = 5;
 
 struct Cell {
     std::uint16_t code = 0;

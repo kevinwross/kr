@@ -1697,12 +1697,15 @@ ranges must be in `0x0100`–`0xFEFF`; a zero length is valid at any address.
 | 15 | `SET_VIEWPORT` | in: 8 bytes (row, col, rows, cols) | 0 or `-1` |
 | 16 | `GET_VIEWPORT` | out: 8 bytes (row, col, rows, cols) | 0; block written |
 | 17 | `RESET_VIEWPORT` | none | 0 |
+| 18 | `CHANGE_COLOR_BG` | in: 12 bytes (row, col, width, height, color lo/hi) | 0 or `-1` |
+| 19 | `CHANGE_COLOR_FG` | in: 12 bytes (row, col, width, height, color lo/hi) | 0 or `-1` |
 
 Statuses: `0` success; `-1` bad block/pointer/length/value (including an invalid
 viewport); `-2` not ready (no key or click queued, or a line is still being edited);
 `-3` unknown command; `-4` end of input (`READ_LINE`/`GET_KEY` only); `-5` grid
 fixed (`SET_GRID` only). Any other command number is `-3`, and a version-3 host
-answers `-3` for the version-4 viewport commands.
+answers `-3` for the version-4 viewport commands; a version-4 host answers `-3` for
+the version-5 range-colour commands.
 
 - **Text and colours.** The default grid is 80 columns by 30 rows; a cell is
   `{u16 code, u32 fg, u32 bg}`, XRGB8888; the high byte of a colour is stored and
@@ -1750,14 +1753,27 @@ answers `-3` for the version-4 viewport commands.
   `SET_COLOR`/`GET_COLOR`, `GET_KEY` and the input queues are unaffected.
   `RESET_VIEWPORT` — and a device reset — restores the full grid. The full rules are
   `krcm/docs/display-abi.md` §6.17–§6.20 and `../kr216-display.md` §4.15–§4.18.
+- **Range colour.** Version 5 adds `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG`
+  (19): a 12-byte block of six 16-bit words `row, col, width, height, color lo,
+  color hi`. The rectangle is relative to the active viewport's top-left and clipped
+  to that viewport; parts outside are ignored and the call succeeds. Every cell in
+  the clipped rectangle changes, blank cells included, keeping its code and the
+  other colour: `CHANGE_COLOR_BG` changes only the background and `CHANGE_COLOR_FG`
+  only the foreground. A zero width or height is a success no-op. `row`, `col`,
+  `width` and `height` are 16-bit quantities (a canonical value above `0xFFFF` is
+  `-1`); the colour is a 32-bit XRGB8888 word stored verbatim, split low word first.
+  The cursor, line editor, viewport, current colours and input queues are unchanged.
+  The full rules are `krcm/docs/display-abi.md` §6.21 and `../kr216-display.md`
+  §4.19–§4.20.
 - **No readback, no UTF-8.** There is no command that returns a cell; every
   write is a hypercall, and the host renders. Cell codes are 16-bit, but guest
   strings are 8-bit bytes today; UTF-8 strings are deferred.
 - **Capability probe.** A guest that wants to detect the display issues `INFO`
-  and compares the ABI version (4 for this binding) or treats a failed call as
+  and compares the ABI version (5 for this binding) or treats a failed call as
   "no display". An old host traps `SYS 5` as an unknown call; a new host and an
   old image are unaffected. A version-3 host answers `-3` to `SET_VIEWPORT`,
-  `GET_VIEWPORT` and `RESET_VIEWPORT`, so a guest reads `INFO` before using them.
+  `GET_VIEWPORT` and `RESET_VIEWPORT`; a version-4 host answers `-3` to
+  `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG`. A guest reads `INFO` before using them.
 
 ### 11.3 The family memory hypercall (`SYS 6`)
 

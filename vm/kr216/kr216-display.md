@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed extension, version 4** — this is the kr216 binding of the common display ABI (version 4). The host device is KRCompiler's `krc::display` package and the guest side is the common `<krc/display.h>` API with the kr216 runtime; `kr216` contributes only the SYS 5 front end. It claims an ISA 1.x reserved SYS number; freezing it takes the ISA revision described in §6 |
+| Status | **Proposed extension, version 5** — this is the kr216 binding of the common display ABI (version 5). The host device is KRCompiler's `krc::display` package and the guest side is the common `<krc/display.h>` API with the kr216 runtime; `kr216` contributes only the SYS 5 front end. It claims an ISA 1.x reserved SYS number; freezing it takes the ISA revision described in §6 |
 | Date | 2026-11-27T22:05:00-08:00 |
 | Authority | `kr216-isa.md` §13 fixes the SYS register roles and §15.13 reserves calls 5 and above; `kr216-plan.md` §14 fixes the device model; `..\krcompiler\docs\display-abi.md` fixes the common command set, canonical block and statuses |
 | Applies to | `kr216`'s `Machine` SYS 5 front end and guest tests, KRCompiler's `krc::display` package and kr216 runtime, and the krdbg kr216 adapter's DISPLAY surface |
@@ -125,6 +125,8 @@ accessors: a display call MUST NOT consume console input or fault.
 | 15 | `SET_VIEWPORT` | in: 8 bytes | 8 | 0, or `-1` |
 | 16 | `GET_VIEWPORT` | out: 8 bytes | 8 | 0; block written |
 | 17 | `RESET_VIEWPORT` | ignored | ignored | 0 |
+| 18 | `CHANGE_COLOR_BG` | in: 12 bytes | 12 | 0, or `-1` |
+| 19 | `CHANGE_COLOR_FG` | in: 12 bytes | 12 | 0, or `-1` |
 
 Any other command number returns `-3`.
 
@@ -132,7 +134,7 @@ Any other command number returns `-3`.
 
 | Word | Out |
 |---:|---|
-| 0 | ABI version, 4 for this document |
+| 0 | ABI version, 5 for this document |
 | 1 | rows |
 | 2 | cols |
 | 3 | reserved, 0 |
@@ -264,7 +266,7 @@ listed here MAY be added without an ABI change as long as they stay in `0x0000�
 Returns `0` with the block written when a click is queued, or `-2` with the block untouched.
 Rows and columns are absolute screen cell coordinates; the viewport does not clip, offset or
 filter a click, and the host is trusted to queue coordinates inside the screen. Buttons are a
-mask: left = 1, right = 2, middle = 4. There is no wheel event in version 4.
+mask: left = 1, right = 2, middle = 4. There is no wheel event in version 5.
 
 ### 4.10 `SET_GRID` (10)
 
@@ -366,6 +368,28 @@ binding:
 - The viewport is state of the `TextDisplay`, not of the SYS 5 front end: `Machine::display()`
   exposes the same object and its `viewport()` reflects `SET_VIEWPORT`/`RESET_VIEWPORT`.
 
+### 4.19 `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19)
+
+In block, 12 bytes: `row, col, width, height, color_low, color_high` — six 16-bit words.
+The rectangle starts at viewport-relative cell `(row, col)` and spans `width` columns and
+`height` rows. It is clipped to the active viewport; parts outside are ignored and the call
+still succeeds. Every cell in the clipped rectangle changes, blank cells included, keeping
+its code and the other colour: `CHANGE_COLOR_BG` sets only the background, `CHANGE_COLOR_FG`
+only the foreground. A zero width or height is a success no-op. `row`, `col`, `width` and
+`height` are 16-bit quantities; a canonical value above `0xFFFF` is `-1`. The 32-bit colour
+is split low word then high word and stored verbatim. The cursor, line editor, viewport,
+current colours and input queues are unchanged. The full rules are
+`krcm/docs/display-abi.md` §6.21; the C wrappers are `display_change_color_bg` and
+`display_change_color_fg` (§8).
+
+### 4.20 Range colour and the viewport
+
+Range colour is relative where the viewport is absolute: `(0, 0)` is the viewport's
+top-left cell. A rectangle wholly outside the viewport, or one with zero width or height,
+succeeds without changing a cell. Unlike `CLEAR`, it cancels no editor and clears nothing;
+unlike `SET_COLOR`, it changes only the covered cells and leaves the colours used for later
+text unchanged.
+
 ## 5. Host line editor
 
 The editor is host state, not guest state. It is armed by the first `READ_LINE` that finds no
@@ -419,16 +443,17 @@ are unaffected:
 - **New host, old image.** The image never executes SYS 5, so nothing changes. An image that
   did execute SYS 5 on an ISA 1.0 host was already trapping; on the new host it now gets a
   device answer. Call numbers 6 and above still trap.
-- **Version field.** `INFO` word 0 is the ABI version, 4 for this document. A new command, a
+- **Version field.** `INFO` word 0 is the ABI version, 5 for this document. A new command, a
   changed block layout or a changed status value takes the next version; a guest MUST compare
   the version and MUST NOT use a layout or status it does not know. Adding key codes and cell
   codes is compatible and does not change the version. Version 2 added `DISPLAY_END_OF_INPUT`
   and the input-close rule of §5.1; version 3 added `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`,
   `GET_CURSOR`, `READ_LINE_PREFILL` and `DISPLAY_GRID_FIXED`; version 4 adds `SET_VIEWPORT`,
-  `GET_VIEWPORT`, `RESET_VIEWPORT` and the viewport scope of §4.15–§4.18. The default full-grid
-  viewport keeps the version-3 behaviour; a version-3 host answers `-3` to the viewport
-  commands. A version 1 guest that reads input must treat any negative answer as "no input",
-  because it has no name for `-4`.
+  `GET_VIEWPORT`, `RESET_VIEWPORT` and the viewport scope of §4.15–§4.18; version 5 adds
+  `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§4.19–§4.20). The default full-grid viewport keeps
+  the version-3 behaviour; a version-3 host answers `-3` to the viewport commands and a
+  version-4 host answers `-3` to the range-colour commands. A version 1 guest that reads input
+  must treat any negative answer as "no input", because it has no name for `-4`.
 
 Adoption into the frozen ISA takes the next `kr216-isa.md` revision: record SYS 5 in §13 and
 change "5 and above" to "6 and above" in §15.13, citing this document.
@@ -654,3 +679,4 @@ bytes.
 | 0.7 | 2026-12-02 | Display ABI version 3: `SET_GRID` (10), `CLEAR_CELLS` (11), `CLEAR_TO_EOL` (12), `GET_CURSOR` (13) and `READ_LINE_PREFILL` (14), the struct cursor C API and `DISPLAY_GRID_FIXED` (-5). The grid lock is advisory to the host window and reset clears it; erases use code 0 with the current colours, never move the cursor and never wrap (§3, §4.10–4.13). |
 | 0.8 | 2026-12-04 | Display ABI errata: the C wrapper rejects an out-of-range cell code instead of truncating it to the 16-bit word (§4.4), the line capacity is bounded 1–`0xFFFF` in every binding (§4.7, §4.14), the clear count has no upper bound and clips (§4.11), and `DISPLAY_GRID_FIXED` is the shared library's fixed-policy refusal, applied to a different geometry only (§4.10). A fixed-policy test was added to the SYS 5 host suite and the cross-VM `krc_run_display_errata_kr216` row runs the same edge checks as kr32 and kr232 (§9). |
 | 0.9 | 2026-12-21 | Display ABI version 4: `SET_VIEWPORT` (15), `GET_VIEWPORT` (16) and `RESET_VIEWPORT` (17), the absolute viewport rectangle and its scope (§3, §4.15–4.18). The default full-grid viewport keeps version-3 behaviour; `CLEAR`, text output, erase, cursor validation and the line editor are viewport-local (ADR 0084). |
+| 0.10 | 2026-12-23 | Display ABI version 5: `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19), a 12-byte 16-bit block (`row, col, width, height, color_low, color_high`) recolouring a viewport-relative clipped rectangle without changing codes, the other colour, cursor, editor or queues (ADR 0085). |

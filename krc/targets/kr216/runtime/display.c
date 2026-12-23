@@ -61,6 +61,15 @@ struct display_viewport_block {
     uint16_t cols;
 };
 
+struct display_range_color_block {
+    uint16_t row;
+    uint16_t column;
+    uint16_t width;
+    uint16_t height;
+    uint16_t color_low;
+    uint16_t color_high;
+};
+
 struct display_cells_block {
     uint16_t count;
 };
@@ -185,6 +194,30 @@ int display_get_color(uint32_t *foreground, uint32_t *background) {
                       ((uint32_t)block.background_high << 16);
     }
     return DISPLAY_OK;
+}
+
+int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color) {
+    struct display_range_color_block block;
+    block.row = row;
+    block.column = col;
+    block.width = width;
+    block.height = height;
+    block.color_low = (uint16_t)(color & 0xFFFFu);
+    block.color_high = (uint16_t)(color >> 16);
+    return __krc_display(DISPLAY_CMD_CHANGE_COLOR_BG, &block, sizeof block);
+}
+
+int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
+                            uint32_t color) {
+    struct display_range_color_block block;
+    block.row = row;
+    block.column = col;
+    block.width = width;
+    block.height = height;
+    block.color_low = (uint16_t)(color & 0xFFFFu);
+    block.color_high = (uint16_t)(color >> 16);
+    return __krc_display(DISPLAY_CMD_CHANGE_COLOR_FG, &block, sizeof block);
 }
 
 int display_putc(int code) {

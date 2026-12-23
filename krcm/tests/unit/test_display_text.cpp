@@ -54,6 +54,69 @@ TEST_CASE("clear paints the current colours and keeps the cursor") {
     CHECK(display.cursor_col() == 4);
 }
 
+TEST_CASE("range colour primitives recolour absolute rectangles and clip to the grid") {
+    TextDisplay display(4, 6, 0xFFFFFFFFu, 0xFF000000u);
+    display.put('A');  // (0, 0), default colours
+    display.set_cursor(2, 3);
+    display.push_key('k');
+    display.push_click(1, 2, krcm::display::kButtonLeft);
+
+    // Absolute rectangle rows 1..2 by columns 2..4: all cells change, including blanks.
+    display.change_color_bg(1, 2, 3, 2, 0xA1B2C3D4u);
+    for (std::uint16_t row = 1; row < 3; ++row) {
+        for (std::uint16_t col = 2; col < 5; ++col) {
+            CHECK(display.cell(row, col).background == 0xA1B2C3D4u);
+            CHECK(display.cell(row, col).foreground == 0xFFFFFFFFu);
+            CHECK(display.cell(row, col).code == 0);
+        }
+    }
+    CHECK(display.cell(0, 2).background == 0xFF000000u);
+    CHECK(display.cell(3, 2).background == 0xFF000000u);
+    CHECK(display.cell(1, 1).background == 0xFF000000u);
+    CHECK(display.cell(1, 5).background == 0xFF000000u);
+
+    // A rectangle overhanging the grid clips to rows 2..3 and columns 4..5.
+    display.change_color_fg(2, 4, 100, 100, 0x55667788u);
+    for (std::uint16_t row = 2; row < 4; ++row) {
+        for (std::uint16_t col = 4; col < 6; ++col) {
+            CHECK(display.cell(row, col).foreground == 0x55667788u);
+        }
+    }
+    CHECK(display.cell(2, 4).background == 0xA1B2C3D4u);
+    CHECK(display.cell(3, 5).background == 0xFF000000u);
+    CHECK(display.cell(1, 4).foreground == 0xFFFFFFFFu);
+    CHECK(display.cell(2, 3).foreground == 0xFFFFFFFFu);
+
+    // Zero extents and rectangles wholly outside the grid are no-ops.
+    display.change_color_bg(0, 0, 0, 4, 0x99AABBCCu);
+    display.change_color_fg(0, 0, 4, 0, 0x99AABBCCu);
+    CHECK(display.cell(0, 0).background == 0xFF000000u);
+    CHECK(display.cell(0, 0).foreground == 0xFFFFFFFFu);
+    display.change_color_bg(50, 50, 2, 2, 0x99AABBCCu);
+    CHECK(display.cell(3, 5).background == 0xFF000000u);
+    // Range colours leave the cursor and the current colours alone.
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 3);
+    CHECK(display.foreground() == 0xFFFFFFFFu);
+    CHECK(display.background() == 0xFF000000u);
+
+    // The host primitives are absolute and clip to the grid, not to the active viewport.
+    CHECK(display.set_viewport(Viewport{0, 0, 2, 2}));
+    display.change_color_bg(2, 2, 2, 2, 0x0F0E0D0Cu);
+    CHECK(display.cell(2, 2).background == 0x0F0E0D0Cu);
+    CHECK(display.cell(3, 3).background == 0x0F0E0D0Cu);
+    CHECK(display.cell(1, 1).background == 0xFF000000u);
+
+    // Range colours leave the input queues alone.
+    CHECK(display.get_key() == 'k');
+    krcm::display::Click click;
+    CHECK(display.take_click(click));
+    CHECK(click.row == 1);
+    CHECK(click.col == 2);
+    CHECK(click.buttons == krcm::display::kButtonLeft);
+    CHECK_FALSE(display.take_click(click));
+}
+
 TEST_CASE("put writes a cell, uses the current colours and advances") {
     TextDisplay display;
     display.set_color(0x00112233u, 0x00445566u);

@@ -4,7 +4,8 @@
 //
 // One behavioural table for the display family's guest binding (docs/display-abi.md):
 // line editor, end of input, keys, clicks, the grid and — since ABI version 4 — the active
-// viewport. A VM's suite supplies a Binding
+// viewport, plus — since ABI version 5 — the viewport-relative range-colour commands. A
+// VM's suite supplies a Binding
 // over its own hypercall front end (the guest block marshalling and the guest memory
 // map) plus the shared TextDisplay it drives; the matrix then asserts the documented
 // family behaviour through that binding. The same case list therefore runs on kr32, kr216,
@@ -14,6 +15,8 @@
 // The viewport cases marshal their four-field block themselves (Runner::viewport_command)
 // in the binding's own word width, so kr216's four 16-bit words and the 32-bit bindings'
 // four 32-bit words are both exercised end to end, including GET_VIEWPORT's output block.
+// The range-colour cases use the binding's canonical-field exercise path; the kr216 binding
+// splits the 32-bit colour into the low and high words of its 12-byte layout.
 //
 // The matrix is framework-neutral: it records failures in an Outcome and the hosting suite
 // converts them to its own CHECK. It is header-only so every suite includes the one table;
@@ -1539,6 +1542,247 @@ inline void viewport_block_marshals_fields_above_a_byte(Runner& r) {
                     "a cell outside the high-coordinate rectangle stays untouched");
 }
 
+inline void range_color_background_recolors_only_the_rectangle(Runner& r) {
+    r.check_equal(r.call(Command::Cursor, {2, 3, 1}), krcm::display::kStatusOk,
+                  "CURSOR moves into the range");
+    r.check_equal(r.call(Command::PutChar, {'A'}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes a code inside the range");
+    r.check_equal(r.call(Command::Cursor, {0, 0, 1}), krcm::display::kStatusOk,
+                  "CURSOR returns home");
+    const auto inside_before = r.display().cell(2, 3);
+    const auto blank_before = r.display().cell(3, 4);
+    const auto outside_before = r.display().cell(1, 3);
+    const std::uint32_t fg = r.display().foreground();
+    const std::uint32_t bg = r.display().background();
+    const std::uint16_t cursor_row = r.display().cursor_row();
+    const std::uint16_t cursor_col = r.display().cursor_col();
+    const std::uint32_t color = 0xA1B2C3D4u;  // the high byte survives verbatim
+    r.check_equal(r.call(Command::ChangeColorBg, {2, 3, 4, 2, color}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_BG recolours a rectangle");
+    for (std::uint16_t row = 2; row < 4; ++row) {
+        for (std::uint16_t col = 3; col < 7; ++col) {
+            r.check_equal_u(r.display().cell(row, col).background, color,
+                            "a cell inside the background range changes");
+        }
+    }
+    const auto inside_after = r.display().cell(2, 3);
+    r.check_equal_u(inside_after.code, inside_before.code, "the cell code survives a background range");
+    r.check_equal_u(inside_after.foreground, inside_before.foreground,
+                    "the foreground survives a background range");
+    r.check_equal_u(r.display().cell(3, 4).code, 0, "a blank cell inside the range stays blank");
+    r.check_equal_u(r.display().cell(3, 4).foreground, blank_before.foreground,
+                    "a blank cell inside the range keeps its foreground");
+    r.check_equal_u(r.display().cell(1, 3).background, outside_before.background,
+                    "a cell above the range keeps its background");
+    r.check_equal_u(r.display().cell(2, 2).background, outside_before.background,
+                    "a cell left of the range keeps its background");
+    r.check_equal_u(r.display().cell(4, 3).background, outside_before.background,
+                    "a cell below the range keeps its background");
+    r.check_equal_u(r.display().cell(2, 7).background, outside_before.background,
+                    "a cell right of the range keeps its background");
+    r.check_equal_u(r.display().foreground(), fg, "the current foreground is unchanged");
+    r.check_equal_u(r.display().background(), bg, "the current background is unchanged");
+    r.check_equal(r.display().cursor_row(), cursor_row, "the cursor row is unchanged");
+    r.check_equal(r.display().cursor_col(), cursor_col, "the cursor column is unchanged");
+}
+
+inline void range_color_foreground_recolors_only_the_rectangle(Runner& r) {
+    r.check_equal(r.call(Command::Cursor, {4, 5, 1}), krcm::display::kStatusOk,
+                  "CURSOR moves into the range");
+    r.check_equal(r.call(Command::PutChar, {'B'}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes a code inside the range");
+    const auto inside_before = r.display().cell(4, 5);
+    const auto outside_before = r.display().cell(3, 5);
+    const std::uint32_t color = 0x55667788u;
+    r.check_equal(r.call(Command::ChangeColorFg, {4, 5, 3, 1, color}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_FG recolours a rectangle");
+    for (std::uint16_t col = 5; col < 8; ++col) {
+        r.check_equal_u(r.display().cell(4, col).foreground, color,
+                        "a cell inside the foreground range changes");
+    }
+    const auto inside_after = r.display().cell(4, 5);
+    r.check_equal_u(inside_after.code, inside_before.code, "the cell code survives a foreground range");
+    r.check_equal_u(inside_after.background, inside_before.background,
+                    "the background survives a foreground range");
+    r.check_equal_u(r.display().cell(3, 5).foreground, outside_before.foreground,
+                    "a cell above the foreground range is untouched");
+    r.check_equal_u(r.display().cell(4, 4).foreground, outside_before.foreground,
+                    "a cell left of the foreground range is untouched");
+    r.check_equal_u(r.display().cell(4, 8).foreground, outside_before.foreground,
+                    "a cell right of the foreground range is untouched");
+}
+
+inline void range_color_is_viewport_relative_and_clipped(Runner& r) {
+    r.check_equal(r.call(Command::SetViewport, {5, 7, 10, 20}), krcm::display::kStatusOk,
+                  "SET_VIEWPORT narrows to rows 5..14 and columns 7..26");
+    r.check_equal(r.call(Command::Cursor, {6, 9, 1}), krcm::display::kStatusOk,
+                  "CURSOR moves inside the viewport");
+    r.check_equal(r.call(Command::PutChar, {'Q'}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes a code inside the viewport");
+    const std::uint32_t color = 0x11223344u;
+    r.check_equal(r.call(Command::ChangeColorBg, {1, 2, 4, 3, color}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_BG is relative to the viewport");
+    for (std::uint16_t row = 6; row < 9; ++row) {
+        for (std::uint16_t col = 9; col < 13; ++col) {
+            r.check_equal_u(r.display().cell(row, col).background, color,
+                            "the viewport-relative range covers its absolute cells");
+        }
+    }
+    r.check_equal_u(r.display().cell(6, 9).code, 'Q', "the code inside the range survives");
+    r.check_equal_u(r.display().cell(5, 9).background, 0xFF000000u,
+                    "a cell above the range keeps the default background");
+    r.check_equal_u(r.display().cell(9, 9).background, 0xFF000000u,
+                    "a cell below the range keeps the default background");
+    r.check_equal_u(r.display().cell(6, 8).background, 0xFF000000u,
+                    "a cell left of the range keeps the default background");
+    r.check_equal_u(r.display().cell(6, 13).background, 0xFF000000u,
+                    "a cell right of the range keeps the default background");
+    r.check_equal_u(r.display().cell(4, 9).background, 0xFF000000u,
+                    "a cell above the viewport is untouched");
+    r.check_equal_u(r.display().cell(6, 6).background, 0xFF000000u,
+                    "a cell left of the viewport is untouched");
+
+    // Relative (8, 18) on this viewport is absolute (13, 25); a 10x10 range clips to
+    // the two rows and two columns left before the viewport edges.
+    const std::uint32_t clip_color = 0x55667788u;
+    r.check_equal(r.call(Command::ChangeColorBg, {8, 18, 10, 10, clip_color}),
+                  krcm::display::kStatusOk, "a partly outside range succeeds");
+    r.check_equal_u(r.display().cell(13, 25).background, clip_color,
+                    "the top-left cell of the clipped range changes");
+    r.check_equal_u(r.display().cell(14, 26).background, clip_color,
+                    "the clipped bottom-right cell changes");
+    r.check_equal_u(r.display().cell(15, 25).background, 0xFF000000u,
+                    "clipping stops at the viewport bottom edge");
+    r.check_equal_u(r.display().cell(13, 24).background, 0xFF000000u,
+                    "the range does not reach left of its relative column");
+
+    // Ranges wholly outside the viewport, and zero extents, are success no-ops.
+    r.check_equal(r.call(Command::ChangeColorBg, {10, 0, 2, 2, 0x00000001u}),
+                  krcm::display::kStatusOk, "a range below the viewport succeeds");
+    r.check_equal_u(r.display().cell(14, 7).background, 0xFF000000u,
+                    "the below-viewport range changes no cell");
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 20, 2, 2, 0x00000002u}),
+                  krcm::display::kStatusOk, "a range right of the viewport succeeds");
+    r.check_equal_u(r.display().cell(5, 26).background, 0xFF000000u,
+                    "the right-of-viewport range changes no cell");
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0, 4, 0x00000003u}),
+                  krcm::display::kStatusOk, "zero width is a no-op success");
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 4, 0, 0x00000003u}),
+                  krcm::display::kStatusOk, "zero height is a no-op success");
+    r.check_equal_u(r.display().cell(5, 7).background, 0xFF000000u,
+                    "a zero extent changes no cell");
+
+    // 0xFFFF is a legal 16-bit extent: the range covers the whole viewport and clips.
+    const std::uint32_t fill = 0x99AABBCCu;
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0xFFFF, 0xFFFF, fill}),
+                  krcm::display::kStatusOk, "a range larger than the viewport clips and succeeds");
+    r.check_equal_u(r.display().cell(5, 7).background, fill,
+                    "the clipped range fills the viewport top-left");
+    r.check_equal_u(r.display().cell(14, 26).background, fill,
+                    "the clipped range fills the viewport bottom-right");
+    r.check_equal_u(r.display().cell(4, 7).background, 0xFF000000u,
+                    "the clipped range leaves cells above the viewport alone");
+    r.check_equal_u(r.display().cell(15, 7).background, 0xFF000000u,
+                    "the clipped range leaves cells below the viewport alone");
+    r.check_equal_u(r.display().cell(5, 6).background, 0xFF000000u,
+                    "the clipped range leaves cells left of the viewport alone");
+}
+
+inline void range_color_leaves_the_editor_cursor_and_queues_alone(Runner& r) {
+    r.display().push_key('k');
+    r.display().push_click(1, 2, krcm::display::kButtonLeft);
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
+    r.display().push_text("ab");
+    const std::uint16_t cursor_row = r.display().cursor_row();
+    const std::uint16_t cursor_col = r.display().cursor_col();
+    const std::uint32_t fg = r.display().foreground();
+    const std::uint32_t bg = r.display().background();
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 80, 30, 0x11223344u}),
+                  krcm::display::kStatusOk, "a background range applies while the editor is active");
+    r.check_equal(r.call(Command::ChangeColorFg, {0, 0, 80, 30, 0x55667788u}),
+                  krcm::display::kStatusOk, "a foreground range applies while the editor is active");
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0, 30, 0x99AABBCCu}),
+                  krcm::display::kStatusOk, "a zero-width range is a success no-op");
+    r.check(r.display().editor_active(), "the active line editor survives range colours");
+    r.check_equal_u(r.display().cell(0, 0).code, 'a', "the echo keeps its first code");
+    r.check_equal_u(r.display().cell(0, 1).code, 'b', "the echo keeps its second code");
+    r.check_equal_u(r.display().cell(0, 0).background, 0x11223344u,
+                    "the echo cell takes the background");
+    r.check_equal_u(r.display().cell(0, 0).foreground, 0x55667788u,
+                    "the echo cell takes the foreground");
+    r.check_equal(r.display().cursor_row(), cursor_row, "the cursor row is unchanged");
+    r.check_equal(r.display().cursor_col(), cursor_col, "the cursor column is unchanged");
+    r.check_equal_u(r.display().foreground(), fg, "the current foreground is unchanged");
+    r.check_equal_u(r.display().background(), bg, "the current background is unchanged");
+    r.check_equal(r.call(Command::GetKey), 'k', "the queued key is untouched");
+    std::vector<std::uint32_t> click_out;
+    r.check_equal(r.call_out(Command::GetClick, {}, click_out), krcm::display::kStatusOk,
+                  "the queued click is untouched");
+    if (click_out.size() == 3) {
+        r.check_equal_u(click_out[0], 1, "the click row is unchanged");
+        r.check_equal_u(click_out[1], 2, "the click column is unchanged");
+        r.check_equal_u(click_out[2], krcm::display::kButtonLeft, "the click buttons are unchanged");
+    }
+    r.display().push_text("\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 2,
+                  "the editor still completes its line");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 2), "ab",
+                 "the completed line is unchanged");
+}
+
+inline void range_color_block_carries_16bit_fields_above_a_byte(Runner& r) {
+    r.check_equal(r.call(Command::SetGrid, {300, 300, 0}), krcm::display::kStatusOk,
+                  "SET_GRID grows the grid to 300x300");
+    const std::uint32_t outside_bg = r.display().cell(255, 270).background;
+    const std::uint32_t bg = 0x89ABCDEFu;
+    r.check_equal(r.call(Command::ChangeColorBg, {256, 270, 2, 2, bg}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_BG carries 16-bit fields above 255");
+    r.check_equal_u(r.display().cell(256, 270).background, bg,
+                    "the top-left high-coordinate cell changes");
+    r.check_equal_u(r.display().cell(257, 271).background, bg,
+                    "the bottom-right high-coordinate cell changes");
+    r.check_equal_u(r.display().cell(255, 270).background, outside_bg,
+                    "the cell above the high-coordinate range is untouched");
+    r.check_equal_u(r.display().cell(256, 269).background, outside_bg,
+                    "the cell left of the high-coordinate range is untouched");
+    const std::uint32_t fg = 0x76543210u;
+    r.check_equal(r.call(Command::ChangeColorFg, {256, 270, 2, 2, fg}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_FG carries 16-bit fields above 255");
+    r.check_equal_u(r.display().cell(256, 270).foreground, fg,
+                    "the high-coordinate foreground changes");
+    r.check_equal_u(r.display().cell(257, 271).foreground, fg,
+                    "the bottom-right high-coordinate foreground changes");
+    r.check_equal_u(r.display().cell(256, 270).background, bg,
+                    "the foreground range keeps the background");
+    r.check_equal_u(r.display().cell(256, 270).code, 0,
+                    "the foreground range keeps the blank code");
+}
+
+inline void range_color_rejects_fields_above_a_word(Runner& r) {
+    if (!r.binding().wide_block()) return;
+    const auto before = r.display().cell(0, 0);
+    const std::uint32_t color = 0x00112233u;
+    for (std::size_t field = 0; field < 4; ++field) {
+        std::vector<std::uint32_t> fields = {0, 0, 1, 1, color};
+        fields[field] = 0x10000u;
+        r.check_equal(r.call(Command::ChangeColorBg, fields),
+                      krcm::display::kStatusBadArgument,
+                      "CHANGE_COLOR_BG rejects a field above 0xFFFF");
+        r.check_equal(r.call(Command::ChangeColorFg, fields),
+                      krcm::display::kStatusBadArgument,
+                      "CHANGE_COLOR_FG rejects a field above 0xFFFF");
+    }
+    r.check_equal_u(r.display().cell(0, 0).background, before.background,
+                    "a rejected range leaves the background alone");
+    r.check_equal_u(r.display().cell(0, 0).foreground, before.foreground,
+                    "a rejected range leaves the foreground alone");
+    // 0xFFFF itself is a legal 16-bit field and clips to the grid.
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0xFFFF, 0xFFFF, color}),
+                  krcm::display::kStatusOk, "0xFFFF is a legal 16-bit field");
+    r.check_equal_u(r.display().cell(0, 0).background, color,
+                    "the clipped 0xFFFF range recolours the visible grid");
+}
+
 }  // namespace cases
 
 inline const std::vector<Case>& all_cases() {
@@ -1627,6 +1871,18 @@ inline const std::vector<Case>& all_cases() {
          cases::viewport_reset_returns_to_the_full_viewport},
         {"viewport: the block carries fields above a byte",
          cases::viewport_block_marshals_fields_above_a_byte},
+        {"range colour: background recolours only the range",
+         cases::range_color_background_recolors_only_the_rectangle},
+        {"range colour: foreground recolours only the range",
+         cases::range_color_foreground_recolors_only_the_rectangle},
+        {"range colour: viewport-relative, clipped and no-op cases",
+         cases::range_color_is_viewport_relative_and_clipped},
+        {"range colour: leaves editor, cursor and queues alone",
+         cases::range_color_leaves_the_editor_cursor_and_queues_alone},
+        {"range colour: block carries 16-bit fields above a byte",
+         cases::range_color_block_carries_16bit_fields_above_a_byte},
+        {"range colour: fields above 0xFFFF are bad argument",
+         cases::range_color_rejects_fields_above_a_word},
     };
     return table;
 }

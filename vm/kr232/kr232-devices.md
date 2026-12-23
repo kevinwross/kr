@@ -317,7 +317,7 @@ API is the normal way a kernel-mode program uses cursor positioning and querying
 colours, cell erasure, line reading, key/click polling, and grid request/lock; `examples/ttt.c`
 is the reference user.
 
-The display ABI is version 4 (`INFO` reports 4). Version 4 adds the absolute viewport
+The display ABI is version 5 (`INFO` reports 5). Version 4 adds the absolute viewport
 (`SET_VIEWPORT` 15, `GET_VIEWPORT` 16, `RESET_VIEWPORT` 17): the rectangle `row, col, rows,
 cols` of 0-based screen cells, default the full grid. `CLEAR`, erase, text output and its
 controls, `CURSOR` validation and the line editor's row width stay inside it; cursor and click
@@ -329,8 +329,14 @@ terminal clear (`COMMAND` 1, `0x0C`, and the clear step of `COMMAND` 2) clears o
 viewport and homes the cursor to its top-left cell, and the terminal cursor is the
 viewport-clamped absolute position. `COMMAND` 2 re-applies the page's reset control and colour
 values and then runs that clear; it does not widen the viewport. A committed mode change
-installs a new grid and restores the full-grid viewport. The full rules are
-`krcm/docs/display-abi.md` §6.17–§6.20.
+installs a new grid and restores the full-grid viewport. Version 5 adds range colour:
+`CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19) carry `row, col, width, height,
+colour`, recolour a rectangle relative to the active viewport's top-left and clipped to
+that viewport (blank cells included), changing only the named colour and keeping each
+cell's code and its other colour. Zero extents and wholly outside rectangles succeed as
+no-ops; `row`, `col`, `width` and `height` are 16-bit quantities in every binding, and
+the cursor, line editor, viewport, current colours and input queues are unchanged. The
+full rules are `krcm/docs/display-abi.md` §6.17–§6.21.
 
 ## 8. Graphics commands — page 9 (`0xFFF09000`)
 

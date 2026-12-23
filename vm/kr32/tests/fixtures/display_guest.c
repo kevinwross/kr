@@ -74,6 +74,21 @@ int main(void) {
 
     /* Back to the family geometry and a known final line for the transcript. */
     check(display_set_grid(30, 80, DISPLAY_GRID_FREE) == DISPLAY_OK);
+    {
+        struct display_viewport viewport;
+        /* Range colour wrappers: viewport-relative, clipped; zero extents and outside
+           ranges succeed. The final CLEAR below restores the known transcript screen. */
+        check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
+        check(display_change_color_bg(0, 0, 4, 4, DISPLAY_COLOR_RED) == DISPLAY_OK);
+        check(display_change_color_fg(0, 0, 4, 4, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
+        check(display_change_color_bg(0, 0, 0, 4, DISPLAY_COLOR_BLUE) == DISPLAY_OK);
+        check(display_change_color_fg(0, 0, 4, 0, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
+        check(display_change_color_bg(10, 10, 4, 4, DISPLAY_COLOR_ORANGE) == DISPLAY_OK);
+        check(display_reset_viewport() == DISPLAY_OK);
+        check(display_get_viewport(&viewport) == DISPLAY_OK);
+        check(viewport.row == 0 && viewport.col == 0 &&
+              viewport.rows == 30 && viewport.cols == 80);
+    }
     check(display_set_color(0xFFFFFFFFu, 0xFF000000u) == DISPLAY_OK);
     cursor.row = 0;
     cursor.col = 0;

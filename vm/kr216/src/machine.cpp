@@ -801,7 +801,7 @@ void Machine::do_display_sys() {
 
     // The 16-bit guest layout is kr216's marshalling of the canonical 32-bit block
     // (kr216-display.md section 4): a block is the number of 16-bit words its canonical form
-    // has, except the two colour words, which each split into a low and a high word.
+    // has, except colour words, which split into a low and a high word.
     std::uint16_t block_bytes = 0;
     switch (command) {
     case krcm::display::Command::Info:
@@ -835,6 +835,10 @@ void Machine::do_display_sys() {
     case krcm::display::Command::SetViewport:
     case krcm::display::Command::GetViewport:
         block_bytes = 8;
+        break;
+    case krcm::display::Command::ChangeColorBg:
+    case krcm::display::Command::ChangeColorFg:
+        block_bytes = 12;
         break;
     default:
         finish(krcm::display::kStatusUnknownCommand);
@@ -899,6 +903,14 @@ void Machine::do_display_sys() {
         words[1] = word(static_cast<std::uint16_t>(block + 2));
         words[2] = word(static_cast<std::uint16_t>(block + 4));
         words[3] = word(static_cast<std::uint16_t>(block + 6));
+        break;
+    case krcm::display::Command::ChangeColorBg:
+    case krcm::display::Command::ChangeColorFg:
+        words[0] = word(block);
+        words[1] = word(static_cast<std::uint16_t>(block + 2));
+        words[2] = word(static_cast<std::uint16_t>(block + 4));
+        words[3] = word(static_cast<std::uint16_t>(block + 6));
+        words[4] = word32(static_cast<std::uint16_t>(block + 8));
         break;
     default:
         break;

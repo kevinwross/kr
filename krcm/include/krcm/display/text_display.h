@@ -82,6 +82,18 @@ public:
     // clear_cells() from the cursor through the viewport's last column in the current row.
     void clear_to_eol();
 
+    // ---- range colour ----------------------------------------------------------------
+    // Recolours every cell in the absolute screen rectangle [row, row + height) by
+    // [col, col + width), clipped to the grid. All cells change, including blanks; each
+    // cell keeps its code and the other colour. The cursor, viewport, line editor,
+    // current colours and input queues are untouched. A zero width or height is a no-op.
+    // DisplayService applies the viewport-relative conversion and viewport clipping for
+    // the guest commands; these primitives take absolute coordinates and clip to the grid.
+    void change_color_bg(std::uint16_t row, std::uint16_t col, std::uint16_t width,
+                         std::uint16_t height, std::uint32_t color) noexcept;
+    void change_color_fg(std::uint16_t row, std::uint16_t col, std::uint16_t width,
+                         std::uint16_t height, std::uint32_t color) noexcept;
+
     // ---- screen and colours ---------------------------------------------------------
     // Host full-screen clear: fills every cell with the current colours and code 0. The cursor,
     // viewport and input queues are left alone; reset() is the full device reset.
@@ -172,6 +184,9 @@ private:
         return static_cast<std::uint16_t>(viewport_.row + viewport_.rows - 1);
     }
     void handle_editor_key(std::uint16_t code);
+    void change_color_range(std::uint16_t row, std::uint16_t col, std::uint16_t width,
+                            std::uint16_t height, std::uint32_t color,
+                            bool foreground) noexcept;
     void render_editor_line();
     void place_editor_cursor();
     void complete_editor_line();

@@ -113,24 +113,28 @@ TEST_CASE("the canonical word counts are fixed") {
     CHECK(DisplayService::required_words(Command::SetViewport) == 4);
     CHECK(DisplayService::required_words(Command::GetViewport) == 4);
     CHECK(DisplayService::required_words(Command::ResetViewport) == 0);
+    CHECK(DisplayService::required_words(Command::ChangeColorBg) == 5);
+    CHECK(DisplayService::required_words(Command::ChangeColorFg) == 5);
 }
 
 TEST_CASE("an unknown command or a wrong block size is a status") {
     Fixture fixture;
-    CHECK(fixture.call(static_cast<Command>(18), 0) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(20), 0) == kStatusUnknownCommand);
     // An unknown command is -3 whatever word count the direct caller supplies.
-    CHECK(fixture.call(static_cast<Command>(18), 2) == kStatusUnknownCommand);
-    CHECK(fixture.call(static_cast<Command>(18), 4) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(20), 2) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(20), 4) == kStatusUnknownCommand);
     CHECK(fixture.call(static_cast<Command>(0xFFFF), 1) == kStatusUnknownCommand);
     CHECK(fixture.call(Command::Info, 3) == kStatusBadArgument);
     CHECK(fixture.call(Command::Clear, 1) == kStatusBadArgument);
     CHECK(fixture.call(Command::GetKey, 1) == kStatusBadArgument);
+    CHECK(fixture.call(Command::ChangeColorBg, 4) == kStatusBadArgument);
+    CHECK(fixture.call(Command::ChangeColorFg, 6) == kStatusBadArgument);
 }
 
 TEST_CASE("INFO answers the abi version and geometry") {
     Fixture fixture;
     CHECK(fixture.call(Command::Info, 4) == kStatusOk);
-    CHECK(krcm::display::kAbiVersion == 4);
+    CHECK(krcm::display::kAbiVersion == 5);
     CHECK(fixture.block[0] == krcm::display::kAbiVersion);
     CHECK(fixture.block[1] == 30);
     CHECK(fixture.block[2] == 80);
@@ -149,6 +153,176 @@ TEST_CASE("colours round-trip through the canonical block") {
     CHECK(fixture.call(Command::GetColor, 2) == kStatusOk);
     CHECK(fixture.block[0] == 0x11223344u);
     CHECK(fixture.block[1] == 0x55667788u);
+}
+
+TEST_CASE("range colour changes only the requested colour of every cell") {
+    Fixture fixture;
+    fixture.display.put('A');  // (0, 0): code 'A' in the default colours
+    const std::uint32_t fg_before = fixture.display.foreground();
+    const std::uint32_t bg_before = fixture.display.background();
+    const std::uint16_t cursor_row = fixture.display.cursor_row();
+    const std::uint16_t cursor_col = fixture.display.cursor_col();
+    const std::uint32_t bg_color = 0xA1B2C3D4u;  // the high byte is stored verbatim
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 2;
+    fixture.block[3] = 2;
+    fixture.block[4] = bg_color;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(0, 0).code == 'A');
+    CHECK(fixture.display.cell(0, 0).background == bg_color);
+    CHECK(fixture.display.cell(0, 0).foreground == fg_before);
+    CHECK(fixture.display.cell(1, 1).code == 0);  // a blank cell inside is recoloured too
+    CHECK(fixture.display.cell(1, 1).background == bg_color);
+    CHECK(fixture.display.cell(1, 1).foreground == fg_before);
+    CHECK(fixture.display.cell(0, 2).background == bg_before);
+    CHECK(fixture.display.cell(2, 0).background == bg_before);
+    CHECK(fixture.display.foreground() == fg_before);
+    CHECK(fixture.display.background() == bg_before);
+    CHECK(fixture.display.cursor_row() == cursor_row);
+    CHECK(fixture.display.cursor_col() == cursor_col);
+
+    const std::uint32_t fg_color = 0x55667788u;
+    fixture.block[4] = fg_color;
+    CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(0, 0).code == 'A');
+    CHECK(fixture.display.cell(0, 0).foreground == fg_color);
+    CHECK(fixture.display.cell(0, 0).background == bg_color);
+    CHECK(fixture.display.cell(1, 1).code == 0);
+    CHECK(fixture.display.cell(1, 1).foreground == fg_color);
+    CHECK(fixture.display.cell(1, 1).background == bg_color);
+    CHECK(fixture.display.cell(0, 2).foreground == fg_before);
+    CHECK(fixture.display.cell(2, 0).foreground == fg_before);
+}
+
+TEST_CASE("range colour is relative to the viewport and clipped to it") {
+    Fixture fixture;
+    fixture.block[0] = 5;   // viewport rows 5..14, columns 7..26
+    fixture.block[1] = 7;
+    fixture.block[2] = 10;
+    fixture.block[3] = 20;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+    fixture.block[0] = 1;  // relative row -> absolute 6
+    fixture.block[1] = 2;  // relative column -> absolute 9
+    fixture.block[2] = 4;
+    fixture.block[3] = 3;
+    fixture.block[4] = 0x11223344u;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    for (int row = 6; row < 9; ++row) {
+        for (int col = 9; col < 13; ++col) {
+            CHECK(fixture.display.cell(static_cast<std::uint16_t>(row),
+                                       static_cast<std::uint16_t>(col))
+                      .background == 0x11223344u);
+        }
+    }
+    CHECK(fixture.display.cell(5, 9).background == 0xFF000000u);
+    CHECK(fixture.display.cell(9, 9).background == 0xFF000000u);
+    CHECK(fixture.display.cell(6, 8).background == 0xFF000000u);
+    CHECK(fixture.display.cell(6, 13).background == 0xFF000000u);
+    CHECK(fixture.display.cell(4, 9).background == 0xFF000000u);
+    CHECK(fixture.display.cell(6, 6).background == 0xFF000000u);
+
+    // Relative (8, 18) is absolute (13, 25); a 10x10 range clips to rows 13..14 and
+    // columns 25..26, the part still inside the viewport.
+    fixture.block[0] = 8;
+    fixture.block[1] = 18;
+    fixture.block[2] = 10;
+    fixture.block[3] = 10;
+    fixture.block[4] = 0x55667788u;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(13, 25).background == 0x55667788u);
+    CHECK(fixture.display.cell(14, 26).background == 0x55667788u);
+    CHECK(fixture.display.cell(15, 25).background == 0xFF000000u);
+    CHECK(fixture.display.cell(13, 24).background == 0xFF000000u);
+
+    // Wholly outside the viewport and zero extents are success no-ops.
+    fixture.block[0] = 10;
+    fixture.block[1] = 0;
+    fixture.block[2] = 2;
+    fixture.block[3] = 2;
+    fixture.block[4] = 0x00000001u;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(14, 7).background == 0xFF000000u);
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 0;
+    fixture.block[3] = 4;
+    fixture.block[4] = 0x00000003u;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(5, 7).background == 0xFF000000u);
+    CHECK(fixture.display.cell(5, 7).foreground == 0xFFFFFFFFu);
+
+    // The foreground command uses the same relative rectangle and clipping.
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 1;
+    fixture.block[3] = 1;
+    fixture.block[4] = 0x99AABBCCu;
+    CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(5, 7).foreground == 0x99AABBCCu);
+    CHECK(fixture.display.cell(6, 9).foreground == 0xFFFFFFFFu);
+}
+
+TEST_CASE("range colour validates 16-bit fields and keeps editor, cursor and queues") {
+    Fixture fixture;
+    fixture.display.push_key('k');
+    fixture.display.push_click(1, 2, kButtonLeft);
+    fixture.display.arm_line_editor(16);
+    fixture.display.push_text("ab");
+    const std::uint32_t fg_before = fixture.display.foreground();
+    const std::uint32_t bg_before = fixture.display.background();
+    const std::uint16_t cursor_row = fixture.display.cursor_row();
+    const std::uint16_t cursor_col = fixture.display.cursor_col();
+    const std::uint16_t echo_code = fixture.display.cell(0, 0).code;
+
+    // row, col, width and height are 16-bit quantities: an above-0xFFFF field is -1.
+    for (std::size_t field = 0; field < 4; ++field) {
+        fixture.block[0] = 0;
+        fixture.block[1] = 0;
+        fixture.block[2] = 1;
+        fixture.block[3] = 1;
+        fixture.block[4] = 0x00112233u;
+        fixture.block[field] = 0x10000u;
+        CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusBadArgument);
+        CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusBadArgument);
+    }
+    CHECK(fixture.display.cell(0, 0).background == bg_before);
+    CHECK(fixture.display.cell(0, 0).foreground == fg_before);
+
+    // A valid range recolours the echo cells but keeps the editor and its echo codes.
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 2;
+    fixture.block[3] = 2;
+    fixture.block[4] = 0x11223344u;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    fixture.block[4] = 0x55667788u;
+    CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
+    CHECK(fixture.display.editor_active());
+    CHECK(fixture.display.cell(0, 0).code == echo_code);
+    CHECK(fixture.display.cell(0, 1).code == 'b');
+    CHECK(fixture.display.cell(0, 0).background == 0x11223344u);
+    CHECK(fixture.display.cell(0, 0).foreground == 0x55667788u);
+    CHECK(fixture.display.cursor_row() == cursor_row);
+    CHECK(fixture.display.cursor_col() == cursor_col);
+    CHECK(fixture.display.foreground() == fg_before);
+    CHECK(fixture.display.background() == bg_before);
+
+    // The key and click queues are untouched by range colours.
+    CHECK(fixture.call(Command::GetKey, 0) == 'k');
+    CHECK(fixture.call(Command::GetClick, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 1);
+    CHECK(fixture.block[1] == 2);
+    CHECK(fixture.block[2] == krcm::display::kButtonLeft);
+
+    // The line editor still completes the line.
+    fixture.display.push_text("\n");
+    fixture.block[0] = 0x300;
+    fixture.block[1] = 16;
+    CHECK(fixture.call(Command::ReadLine, 2) == 2);
+    CHECK(fixture.memory.bytes[0x300] == 'a');
+    CHECK(fixture.memory.bytes[0x301] == 'b');
 }
 
 TEST_CASE("PUT_CHAR writes a cell and rejects a code wider than 16 bits") {

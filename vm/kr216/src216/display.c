@@ -93,7 +93,7 @@ int main(void) {
     if (display_read_line(line, 0, 0) != DISPLAY_BAD_ARGUMENT) return 18;
 
     /* Unknown commands and bad blocks are statuses, not traps. */
-    if (__krc_display(18, 0, 0) != DISPLAY_UNKNOWN_COMMAND) return 24;
+    if (__krc_display(20, 0, 0) != DISPLAY_UNKNOWN_COMMAND) return 24;
     if (__krc_display(DISPLAY_CMD_INFO, 0, 8) != DISPLAY_BAD_ARGUMENT) return 20;
     if (__krc_display(DISPLAY_CMD_INFO, &info, 6) != DISPLAY_BAD_ARGUMENT) return 21;
 
@@ -109,6 +109,15 @@ int main(void) {
         if (display_set_viewport(0, 0, 0, 1) != DISPLAY_BAD_ARGUMENT) return 30;
         if (display_reset_viewport() != DISPLAY_OK) return 31;
     }
+
+    /* Range colour: the 12-byte kr216 block splits the 32-bit colour into low/high words. */
+    if (display_change_color_bg(0, 0, 2, 2, 0x89ABCDEFUL) != DISPLAY_OK) return 32;
+    if (display_change_color_fg(0, 0, 2, 2, 0x76543210UL) != DISPLAY_OK) return 33;
+    if (display_change_color_bg(0, 0, 0, 2, DISPLAY_COLOR_RED) != DISPLAY_OK) return 34;
+    if (display_set_viewport(1, 2, 4, 8) != DISPLAY_OK) return 35;
+    if (display_change_color_bg(10, 10, 2, 2, DISPLAY_COLOR_BLUE) != DISPLAY_OK) return 36;
+    if (display_change_color_fg(0, 0, 2, 2, DISPLAY_COLOR_GREEN) != DISPLAY_OK) return 37;
+    if (display_reset_viewport() != DISPLAY_OK) return 38;
 
     if (display_clear() != DISPLAY_OK) return 22;
 

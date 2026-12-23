@@ -26,7 +26,7 @@ Related documents, each the owner of its subject:
 | Device registers, display, framebuffer, keyboard, terminal, graphics, blitter, block device | [kr232-devices.md](../kr232-devices.md) (`vm/kr232/kr232-devices.md`) |
 | Guest ABI: data model, registers, calling convention, frames, aggregates, vtables, exceptions | [abi-kr232.md](../../../krc/docs/abi-kr232.md) (`krc/docs/abi-kr232.md`) |
 | Compiler, assembler, linker, sysroot and runtime recipes | [KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md) (current); [krc-user-manual.md](../../../krc/docs/krc-user-manual.md) is the imported pre-merge manual; [object.md](../../../krc/docs/object.md), [symbols.md](../../../krc/docs/symbols.md) |
-| Common display ABI (v4) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
+| Common display ABI (v5) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
 | CLI surface 2: grammar, option table, exit policy | [cli-contract.md](../../../cli-contract.md) |
 | In-VM debugger command, window, DAP endpoint | [KRDbgUserGuide.md](../../../debugger/docs/KRDbgUserGuide.md) (current guide), [dbg-command.md](../../../docs/dbg-command.md) (design), [dap.md](../../../debugger/docs/dap.md) |
 | Migration plan, gap register, release layout trial | [migration.md](../../../migration.md), [gaps.md](../../../gaps.md), the release tree's `examples/README.md`, `runtime/README.md`, `kros/README.md` and `docs/release-layout-trial.md` |
@@ -2138,7 +2138,7 @@ the command must be atomic. The blitter is kernel-only; user mode uses
 Reserved registers on a populated page read as zero and ignore writes; a read of
 an undefined offset on a populated page is an address error.
 
-### 10.7 Display ABI v4 and `<krc/display.h>`
+### 10.7 Display ABI v5 and `<krc/display.h>`
 
 The common guest display API lives in `<krc/display.h>` and is shared with
 kr216/kr32; [display-abi.md](../../../krcm/docs/display-abi.md) owns its command
@@ -2146,12 +2146,12 @@ semantics. Its KR232 binding is **`SYS 5`**: `R2` is the command and then the
 result, `R3` is the guest address of the canonical 32-bit word block, and `R4`
 is the block's byte length. A block of the wrong length, a bad pointer or a bad
 argument is `-1`. No-block commands (`CLEAR`, `GET_KEY`, `CLEAR_TO_EOL` and
-`RESET_VIEWPORT`) ignore `R3`/`R4`. The command set is version 4; the default
+`RESET_VIEWPORT`) ignore `R3`/`R4`. The command set is version 5; the default
 full-grid viewport keeps the version-3 behaviour.
 
 | Command | # | Block words | In / out |
 | --- | ---: | ---: | --- |
-| `INFO` | 0 | 4 | out: ABI version (4), rows, cols, reserved (0) |
+| `INFO` | 0 | 4 | out: ABI version (5), rows, cols, reserved (0) |
 | `CLEAR` | 1 | 0 | — |
 | `SET_COLOR` | 2 | 2 | in: foreground, background (XRGB8888) |
 | `GET_COLOR` | 3 | 2 | out: foreground, background |
@@ -2169,6 +2169,8 @@ full-grid viewport keeps the version-3 behaviour.
 | `SET_VIEWPORT` | 15 | 4 | in: row, col, rows, cols (absolute screen cells) |
 | `GET_VIEWPORT` | 16 | 4 | out: row, col, rows, cols |
 | `RESET_VIEWPORT` | 17 | 0 | — |
+| `CHANGE_COLOR_BG` | 18 | 5 | in: row, col, width, height, colour |
+| `CHANGE_COLOR_FG` | 19 | 5 | in: row, col, width, height, colour |
 
 Statuses are `0` (`OK`), `-1` (`BAD_ARGUMENT`), `-2` (`NOT_READY`), `-3`
 (`UNKNOWN_COMMAND`), `-4` (`END_OF_INPUT`, for `READ_LINE*`/`GET_KEY` only) and
@@ -2193,11 +2195,23 @@ coordinates stay absolute screen cells; `INFO` still reports the full grid, and
 shared with the terminal page (§10.3): the page's output, clear and cursor follow it,
 and a committed mode change restores the full-grid viewport.
 
+Version 5 adds range colour (`display-abi.md` §6.21). `CHANGE_COLOR_BG` (18) and
+`CHANGE_COLOR_FG` (19) carry five words: `row, col, width, height, colour`. The
+rectangle is relative to the active viewport's top-left cell and clipped to that
+viewport; parts outside it are ignored and the call still answers `0`. Every cell in
+the clipped rectangle changes, blank cells included, keeping its code and the other
+colour: `CHANGE_COLOR_BG` changes only the background and `CHANGE_COLOR_FG` only the
+foreground. A zero width or height is a success no-op. `row`, `col`, `width` and
+`height` are 16-bit quantities in every binding, so a canonical word above `0xFFFF`
+is `-1`; the 32-bit colour is stored verbatim. The cursor, line editor, viewport,
+current colours and input queues are unchanged.
+
 The C wrappers (`display_clear`, `display_rows`, `display_cols`,
 `display_get_grid`, `display_set_grid`, `display_set_viewport`, `display_get_viewport`,
-`display_reset_viewport`, `display_set_color`, `display_get_color`, `display_putc`,
-`display_puts`, `display_cursor`, `display_get_cursor`, `display_clear_cells`,
-`display_clear_to_eol`, `display_read_line`, `display_get_key`, `display_get_click`) are
+`display_reset_viewport`, `display_set_color`, `display_get_color`,
+`display_change_color_bg`, `display_change_color_fg`, `display_putc`, `display_puts`,
+`display_cursor`, `display_get_cursor`, `display_clear_cells`, `display_clear_to_eol`,
+`display_read_line`, `display_get_key`, `display_get_click`) are
 in `display.c` over `display_call.s` (`__krc_display`, `ld r7, #5; sys`). The guest
 struct `display_viewport { uint16_t row, col, rows, cols; }` is in `<krc/display.h>`;
 the four viewport fields are 16-bit quantities in every binding. `SYS 5` is kernel-only:

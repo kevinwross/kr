@@ -683,7 +683,7 @@ StepResult Machine::execute(const Decoded& d) {
                             const std::uint32_t length = regs_[4];
                             const std::uint32_t words =
                                 krcm::display::DisplayService::required_words(command);
-                            if (words > 4u) {
+                            if (words > krcm::display::kCanonicalWords) {
                                 regs_[2] = static_cast<std::uint32_t>(
                                     krcm::display::kStatusBadArgument);
                                 return retired;
@@ -699,7 +699,7 @@ StepResult Machine::execute(const Decoded& d) {
                             // No-block commands ignore the block registers: a
                             // caller that leaves a stale R3/R4 still gets the
                             // command's ordinary answer (display-abi §3).
-                            std::uint32_t block[4] = {};
+                            std::uint32_t block[krcm::display::kCanonicalWords] = {};
                             for (std::uint32_t word_index = 0; word_index < words;
                                  ++word_index) {
                                 if (memory_.read32(address + word_index * 4u,
