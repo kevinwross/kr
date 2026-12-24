@@ -30,18 +30,17 @@ struct window_theme
     window_style inactive;
 };
 
+extern const window_theme krwin_default_theme;
+
 class krwin
 {
 public:
     // panel gives the panel's absolute position and size in display cells.
-    krwin(const display_viewport &panel, const char *title = nullptr, bool border = false,
-          const window_theme &theme = {
-              {{DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
-               {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
-               {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLACK}},
-              {{DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
-               {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
-               {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK}}});
+    krwin(const display_viewport &panel);
+    krwin(const display_viewport &panel, const char *title);
+    krwin(const display_viewport &panel, const char *title, bool border);
+    krwin(const display_viewport &panel, const char *title, bool border,
+          const window_theme &theme);
 
     int Paint(bool clearVp = false);
     // Theme and state changes affect subsequent drawing; they do not redraw cells.
@@ -96,7 +95,7 @@ private:
     // to the correct area of the display window. Depending on the title and border, the viewport may be
     // adjusted accordingly to allow space for the title and border.
     display_viewport viewport_;
-    display_cursor_info cursor_;
+    display_cursor_info cursor_ = {0, 0, 1};
     window_theme theme_;
     std::string title_;
     bool border_;

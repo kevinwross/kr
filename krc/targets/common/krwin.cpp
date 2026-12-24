@@ -1,5 +1,22 @@
 #include <krc/krwin>
 
+const window_theme krwin_default_theme = {
+    {{DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
+     {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
+     {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLACK}},
+    {{DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
+     {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
+     {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK}}};
+
+krwin::krwin(const display_viewport &panel)
+    : krwin(panel, nullptr, false, krwin_default_theme) {}
+
+krwin::krwin(const display_viewport &panel, const char *title)
+    : krwin(panel, title, false, krwin_default_theme) {}
+
+krwin::krwin(const display_viewport &panel, const char *title, bool border)
+    : krwin(panel, title, border, krwin_default_theme) {}
+
 krwin::krwin(const display_viewport &panel, const char *title, bool border,
              const window_theme &theme)
     : panel_(panel), viewport_(panel), theme_(theme), title_(title ? title : ""),
