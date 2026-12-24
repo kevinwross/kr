@@ -80,8 +80,8 @@ fields it marshals (§5.2).
 | `SET_VIEWPORT` | 15 | 4 | row, col, rows, cols | — |
 | `GET_VIEWPORT` | 16 | 4 | — | row, col, rows, cols |
 | `RESET_VIEWPORT` | 17 | 0 | — | — |
-| `CHANGE_COLOR_BG` | 18 | 5 | row, col, width, height, colour | — |
-| `CHANGE_COLOR_FG` | 19 | 5 | row, col, width, height, colour | — |
+| `CHANGE_COLOR_BG` | 18 | 5 | row, col, rows, cols, colour | — |
+| `CHANGE_COLOR_FG` | 19 | 5 | row, col, rows, cols, colour | — |
 
 Canonical block, word by word:
 
@@ -89,15 +89,16 @@ Canonical block, word by word:
 |---:|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | abi version | foreground | address | row | buffer | buffer | row | rows | row | count | row |
 | 1 | rows | background | byte count | column | capacity | capacity | column | cols | col | | col |
-| 2 | cols | | | visible | | prefill address | buttons | locked | rows | | width |
-| 3 | reserved (0) | | | | | | | | cols | | height |
+| 2 | cols | | | visible | | prefill address | buttons | locked | rows | | rows |
+| 3 | reserved (0) | | | | | | | | cols | | cols |
 | 4 | | | | | | | | | | | colour |
 
 `PUT_CHAR` word 0 is the cell code. `CLEAR`, `GET_KEY` and `RESET_VIEWPORT` carry no block; the
 VM ignores its block registers for them. `SET_VIEWPORT`'s and `GET_VIEWPORT`'s four words are
 absolute 0-based screen cells (§6.17, §6.18). `CHANGE_COLOR_BG`'s and `CHANGE_COLOR_FG`'s
-`row`, `col`, `width` and `height` are viewport-relative cells or extents and each is a 16-bit
-quantity in every binding (§5.2, §6.21); the fifth word is the full 32-bit XRGB8888 colour.
+`row`, `col`, `rows` and `cols` are absolute 0-based grid cells or extents and each is a
+16-bit quantity in every binding (§5.2, §6.21); the fifth word is the full 32-bit XRGB8888
+colour. The active viewport does not offset or clip that rectangle.
 
 ## 4. Statuses
 
@@ -157,8 +158,8 @@ canonical word count.
 | `SET_VIEWPORT` | 4 | in: row, col, rows, cols |
 | `GET_VIEWPORT` | 4 | out: row, col, rows, cols |
 | `RESET_VIEWPORT` | 0 | — |
-| `CHANGE_COLOR_BG` | 6 | in: row, col, width, height, colour low, colour high |
-| `CHANGE_COLOR_FG` | 6 | in: row, col, width, height, colour low, colour high |
+| `CHANGE_COLOR_BG` | 6 | in: row, col, rows, cols, colour low, colour high |
+| `CHANGE_COLOR_FG` | 6 | in: row, col, rows, cols, colour low, colour high |
 
 A field that fits 16 bits — `rows`, `cols`, `code`, `row`, `column`, `col`, `visible`, `locked`,
 `count`, `buttons`, and every address, length and capacity — is one 16-bit word: its low 16
@@ -172,7 +173,7 @@ the paragraph below.
 The 16-bit-quantity fields in every binding, not only in the 16-bit one, are `PUT_CHAR`'s
 `code`, `READ_LINE`/`READ_LINE_PREFILL`'s `capacity`, and `SET_VIEWPORT`/`GET_VIEWPORT`'s
 `row`, `col`, `rows` and `cols`, plus `CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`'s `row`, `col`,
-`width` and `height`. A `code` or `capacity` below 0 or above `0xFFFF` is
+`rows` and `cols`. A `code` or `capacity` below 0 or above `0xFFFF` is
 `DISPLAY_BAD_ARGUMENT` on every VM, and each C wrapper rejects it before the hypercall, so a
 16-bit VM never truncates it to a word. The four viewport fields are `uint16_t` in the C API,
 as are the four range-colour fields, and a canonical viewport or range-colour field word above
@@ -435,9 +436,9 @@ grid geometry or the command set. Its effects are:
   cells without clipping or offsetting them by the viewport. `GET_KEY`, the input queues, the
   input-close rule and the line editor's keys are unchanged. The viewport is not a second grid:
   `INFO` always reports the full grid, not the viewport.
-- **Range colour.** `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21) take coordinates relative
-  to the viewport's top-left and clip their rectangle to the viewport; cells outside the
-  viewport are never recoloured by them.
+- **Range colour.** `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21) are independent of the
+  viewport: they name an absolute grid rectangle, which only the full grid clips; the active
+  viewport neither offsets nor limits them.
 
 The viewport is shared state of the one `TextDisplay` a host exposes: one display has one
 viewport. On kr232 the terminal page (page 8) and the `SYS 5` display commands are two front
@@ -449,23 +450,25 @@ committed mode change installs a new grid and so restores the full-grid viewport
 ### 6.21 `CHANGE_COLOR_BG` / `CHANGE_COLOR_FG`
 
 Recolours a rectangle of existing cells. The five-word block is
-`row, col, width, height, colour`: the rectangle starts at cell `(row, col)` relative to the
-active viewport's top-left cell and spans `width` columns and `height` rows. `row`, `col`,
-`width` and `height` are 16-bit quantities in every binding: a canonical value above
-`0xFFFF` is `-1`, and the 32-bit colour is stored verbatim (the high byte is not interpreted,
-§6.3). `CHANGE_COLOR_BG` changes only each cell's background; `CHANGE_COLOR_FG` changes only
-its foreground. Every cell in the clipped rectangle changes, blank cells included, while
-each cell keeps its cell code and its other colour.
+`row, col, rows, cols, colour`: the rectangle is the absolute grid rectangle starting at
+screen cell `(row, col)` and spanning `rows` rows and `cols` columns. The active viewport is
+ignored entirely: these coordinates are absolute 0-based screen cells and are never offset
+by or clipped to the viewport. `row`, `col`, `rows` and `cols` are 16-bit quantities in every
+binding: a canonical value above `0xFFFF` is `-1`, and the 32-bit colour is stored verbatim
+(the high byte is not interpreted, §6.3). `CHANGE_COLOR_BG` changes only each cell's
+background; `CHANGE_COLOR_FG` changes only its foreground. Every cell in the clipped
+rectangle changes, blank cells included, while each cell keeps its cell code and its other
+colour.
 
-The requested rectangle is clipped to the active viewport: `row .. row + height - 1` and
-`col .. col + width - 1` are intersected with the viewport, parts outside it are ignored, and
-the call still answers `0`. A rectangle wholly outside the viewport, or one whose `width` or
-`height` is 0, is a success no-op. No other cell changes. These commands do not move the
-cursor, cancel or change an active line editor, clear any cell, or touch the key or click
+The requested rectangle is clipped only to the full grid: rows `row .. row + rows - 1` and
+columns `col .. col + cols - 1` are intersected with the grid; parts outside the grid are
+ignored and the call still answers `0`. A rectangle wholly outside the grid, or one whose
+`rows` or `cols` is 0, is a success no-op. No other cell changes. These commands do not move
+the cursor, cancel or change an active line editor, clear any cell, or touch the key or click
 queues. They leave the viewport, the grid, the current colours and the completed-line state
-unchanged. The host primitives behind them take absolute grid coordinates and clip to the
-grid; `DisplayService` performs the viewport-relative conversion and viewport clipping
-(§7).
+unchanged. The host primitives behind them take the same absolute grid rectangle and clip to
+the grid; `DisplayService` validates the four 16-bit fields and passes the rectangle straight
+through (§7).
 
 ## 7. Host library: `krcm::display`
 
@@ -513,13 +516,14 @@ viewport too: on kr232 the terminal page (page 8) is such a front end, so termin
 and scrolls inside the viewport, the page's clear clears the active viewport and homes the
 cursor to its top-left cell, and its cursor reads the viewport-clamped position (§6.20).
 
-`TextDisplay::change_color_bg(row, col, width, height, color)` and
+`TextDisplay::change_color_bg(row, col, rows, cols, color)` and
 `TextDisplay::change_color_fg(...)` are the absolute-coordinate host primitives behind
 `CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`: they recolour every cell of the rectangle clipped to the
-grid (blank cells included) and change no code, other colour, cursor, editor, viewport or
-queue state. `DisplayService` converts the viewport-relative block to absolute coordinates and
-clips it to the active viewport before calling them (§6.21). In `display_abi.h` the commands
-are `Command::ChangeColorBg` (18) and `Command::ChangeColorFg` (19).
+full grid (blank cells included) and change no code, other colour, cursor, editor, viewport
+or queue state. They do not consult the active viewport. `DisplayService` validates the four
+16-bit block fields and passes the absolute rectangle straight through (§6.21). In
+`display_abi.h` the commands are `Command::ChangeColorBg` (18) and
+`Command::ChangeColorFg` (19).
 
 ### 7.1 `Surface`
 
@@ -547,9 +551,10 @@ erases, line-editor width and bottom scroll, the unaffected key/click paths, gri
 follow and intersection, `RESET_VIEWPORT`, and a block carrying fields above one byte) and —
 since ABI version 5 — range colour (`CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`: background and
 foreground change only, code and the other colour preserved, blank cells recoloured,
-viewport-relative coordinates, clipping, zero/outside no-ops, cursor/editor/queue
-preservation, 16-bit fields above a byte, the colour split, and above-`0xFFFF` rejection on
-the wide bindings). The viewport and range-colour cases marshal their blocks in the binding's
+absolute grid coordinates that ignore an active viewport, clipping to the full grid,
+zero/outside no-ops, cursor/editor/queue preservation, 16-bit fields above a byte, the
+colour split, and above-`0xFFFF` rejection on the wide bindings). The viewport and
+range-colour cases marshal their blocks in the binding's
 own word width (zero-extended 16-bit words on kr216, 32-bit words on the 32-bit bindings),
 so both guest layouts are exercised end to end; kr216's 12-byte range-colour block splits the
 32-bit colour into low and high words. Each case asserts the shared `TextDisplay` state and
@@ -586,10 +591,8 @@ int display_get_viewport(struct display_viewport *viewport);
 int display_reset_viewport(void);
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
-int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
-int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
+int display_change_color_bg(const struct display_viewport *range, uint32_t color);
+int display_change_color_fg(const struct display_viewport *range, uint32_t color);
 int display_putc(int code);
 int display_puts(const char *text);
 int display_cursor(const struct display_cursor_info *cursor);
@@ -658,9 +661,9 @@ call can produce. Nothing here changes the ABI.
   indices: a grid with `cols` columns has column indices `0` through `cols - 1`. Block and
   struct fields are `uint16_t`, and §5.2 gives the 16-bit marshalling of each field. The
   viewport is an absolute rectangle of that grid (§6.17): viewport fields, cursor coordinates
-  and clicks are absolute screen cells, never offsets relative to the viewport. The range-
-  colour commands are the exception: their `row` and `col` are relative to the viewport's
-  top-left cell (§6.21). A cell is inside the active viewport while
+  and clicks are absolute screen cells, never offsets relative to the viewport. Range colour
+  is absolute too: `range->row` and `range->col` are absolute grid cells and the active
+  viewport is ignored (§6.21). A cell is inside the active viewport while
   `viewport.row <= row < viewport.row + viewport.rows` and
   `viewport.col <= col < viewport.col + viewport.cols`.
 - **Cells and strings.** A cell is a 16-bit code; code 0 is blank. Guest strings are 8-bit
@@ -1036,62 +1039,58 @@ if the guest has not set any.
 #### **`display_change_color_bg`**
 
 ```c
-int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
+int display_change_color_bg(const struct display_viewport *range, uint32_t color);
 ```
 
-**Purpose.** Sets the background of every cell in a rectangle, the `CHANGE_COLOR_BG` command
-(§6.21).
+**Purpose.** Sets the background of every cell in the absolute grid rectangle `range`, the
+`CHANGE_COLOR_BG` command (§6.21).
 
 **Parameters.**
 
-- `row` — `uint16_t`, in. 0-based row of the rectangle's top-left cell, counted from the
-  active viewport's top-left cell. A value outside the viewport is clipped, not an error.
-- `col` — `uint16_t`, in. 0-based column of the rectangle's top-left cell, relative to the
-  viewport's top-left cell.
-- `width` — `uint16_t`, in. Rectangle width in columns. `0` is a success no-op; the rectangle
-  clips at the viewport's right edge.
-- `height` — `uint16_t`, in. Rectangle height in rows. `0` is a success no-op; the rectangle
-  clips at the viewport's bottom edge.
+- `range` — `const struct display_viewport *`, in. The absolute grid rectangle
+  `range->row`, `range->col`, `range->rows`, `range->cols`: 0-based screen cells and extents.
+  `NULL` is `DISPLAY_BAD_ARGUMENT`. The active viewport is ignored; only the full grid clips
+  the rectangle, and `range->rows` or `range->cols` equal to `0` is a success no-op.
 - `color` — `uint32_t`, in. XRGB8888 background, stored verbatim; the high byte is not
   interpreted and no value is rejected.
 
 **Return value.** `DISPLAY_OK` after the clipped rectangle's backgrounds are set, including
-when the rectangle lies wholly outside the viewport or has zero width or height. `-1`
-(`DISPLAY_BAD_ARGUMENT`) for a malformed block or a raw canonical `row`, `col`, `width` or
-`height` above `0xFFFF` (the `uint16_t` C parameters cannot express that); nothing changes.
-Another negative status when the exchange fails (a VM without the display family). `-2`,
-`-4` and `-5` do not apply.
+when the rectangle lies wholly outside the grid or has zero rows or columns. `-1`
+(`DISPLAY_BAD_ARGUMENT`) for a `NULL` `range`, a malformed block, or a raw canonical `row`,
+`col`, `rows` or `cols` above `0xFFFF` (the `uint16_t` fields cannot express that); nothing
+changes. Another negative status when the exchange fails (a VM without the display family).
+`-2`, `-4` and `-5` do not apply.
 
 **Rules and edge cases.** All four coordinates are 16-bit quantities in every binding (§5.2),
 and only background changes: each covered cell keeps its cell code and foreground. Blank
-cells are recoloured too. Cells outside the intersection with the active viewport are
-untouched. The command does not move the cursor, cancel or alter a line editor, clear cells,
-or touch the key and click queues, the viewport, the grid or the current colours (§6.21). The
-host primitive `TextDisplay::change_color_bg` takes absolute grid coordinates and clips to
-the grid; `DisplayService` performs the viewport-relative conversion and viewport clipping.
+cells are recoloured too. The active viewport does not affect the rectangle: cells are
+clipped only by the full grid, and a cell inside the viewport but outside the absolute
+rectangle is untouched. The command does not move the cursor, cancel or alter a line editor,
+clear cells, or touch the key and click queues, the viewport, the grid or the current colours
+(§6.21). The host primitive `TextDisplay::change_color_bg` takes the same absolute rectangle
+and clips to the grid; `DisplayService` validates the fields and passes it straight through.
 
 #### **`display_change_color_fg`**
 
 ```c
-int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
+int display_change_color_fg(const struct display_viewport *range, uint32_t color);
 ```
 
-**Purpose.** Sets the foreground of every cell in a rectangle, the `CHANGE_COLOR_FG` command
-(§6.21).
+**Purpose.** Sets the foreground of every cell in the absolute grid rectangle `range`, the
+`CHANGE_COLOR_FG` command (§6.21).
 
-**Parameters.** `row`, `col`, `width` and `height` are the viewport-relative rectangle, with
-the same units, clipping and zero-extent rule as `display_change_color_bg`; `color` is the
-XRGB8888 foreground stored verbatim.
+**Parameters.** `range` is the same absolute grid rectangle as `display_change_color_bg`, with
+the same `NULL`, clipping and zero-extent rules; `color` is the XRGB8888 foreground stored
+verbatim.
 
-**Return value.** `DISPLAY_OK` on success, including outside-viewport and zero-extent
-no-ops; `-1` for a malformed block or raw `row`/`col`/`width`/`height` above `0xFFFF`; another
-negative status when the exchange fails. `-2`, `-4` and `-5` do not apply.
+**Return value.** `DISPLAY_OK` on success, including outside-grid and zero-extent no-ops;
+`-1` for a `NULL` `range`, a malformed block, or raw `row`/`col`/`rows`/`cols` above `0xFFFF`;
+another negative status when the exchange fails. `-2`, `-4` and `-5` do not apply.
 
 **Rules and edge cases.** Only foreground changes: each covered cell keeps its code and
 background, blank cells included. The cursor, line editor, cells outside the clipped
-viewport, viewport, grid, current colours and input queues are unchanged (§6.21).
+full-grid rectangle, viewport, grid, current colours and input queues are unchanged; the
+active viewport does not offset or limit the range (§6.21).
 
 #### **`display_putc`**
 
@@ -1403,4 +1402,4 @@ Version 5 is additive for every VM that adopts it:
 | 2.0 | 2026-11-27 | Adds `DISPLAY_END_OF_INPUT (-4)` and the input-closed rule (§6.11) so a host can close stdin; `INFO` reports version 2. |
 | 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). The 16-bit marshalling table (§5.2) covers every version-3 command, the fixed-grid refusal is implemented by the shared host library's policy hook, and the C-level bounds for cell codes, line capacities and clear counts are uniform on all three VMs. |
 | 4.0 | 2026-12-21 | Adds `SET_VIEWPORT (15)`, `GET_VIEWPORT (16)` and `RESET_VIEWPORT (17)` and the absolute text-output viewport: viewport-local text, wrap, scroll, erase, cursor validation and line-editor width; `INFO` reports version 4 (ADR 0084). The default full-grid viewport keeps the version-3 behaviour, and the viewport is shared state of the `TextDisplay`, including the kr232 terminal page. |
-| 5.0 | 2026-12-23 | Adds `CHANGE_COLOR_BG (18)` and `CHANGE_COLOR_FG (19)`: a viewport-relative, clipped rectangle of cells is recoloured in one colour channel only, including blanks, preserving cell codes and the other colour, with no effect on the cursor, line editor, viewport, current colours or input queues; `INFO` reports version 5 (ADR 0085). The 16-bit layout is 12 bytes with the colour split into low/high words. |
+| 5.0 | 2026-12-23 | Adds `CHANGE_COLOR_BG (18)` and `CHANGE_COLOR_FG (19)`: an absolute grid rectangle of cells is recoloured in one colour channel only, including blanks, preserving cell codes and the other colour, with no effect on the cursor, line editor, viewport, current colours or input queues; the active viewport is ignored and only the full grid clips. The guest API takes a `const struct display_viewport *range` (`NULL` is bad argument). `INFO` reports version 5 (ADR 0085). The 16-bit layout is 12 bytes with the colour split into low/high words. |

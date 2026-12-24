@@ -57,12 +57,14 @@ on every binding: `display_set_viewport` takes `uint16_t` arguments, and the sha
 answers `-1` for a canonical word above `0xFFFF`.
 
 Commands 18 and 19 are the range-colour family. `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` carry
-the canonical five 32-bit words `row, col, width, height, colour`; the rectangle is relative
-to the active viewport's top-left and clipped to the viewport, a zero width or height is a
-success no-op, and only the background or only the foreground of each cell changes, keeping
-the cell code and the other colour. `row`, `col`, `width` and `height` are 16-bit quantities
-on every binding, so the service answers `-1` for a canonical word above `0xFFFF`. The
-wrappers are `display_change_color_bg` and `display_change_color_fg`; the shared rules are
+the canonical five 32-bit words `row, col, rows, cols, colour`: an absolute grid rectangle.
+The active viewport is ignored; the rectangle is clipped only to the full grid, a zero rows
+or cols or a rectangle wholly outside the grid is a success no-op, and only the background or
+only the foreground of each cell changes, keeping the cell code and the other colour. `row`,
+`col`, `rows` and `cols` are 16-bit quantities on every binding, so the service answers `-1`
+for a canonical word above `0xFFFF`. The wrappers are
+`display_change_color_bg(const struct display_viewport *range, uint32_t color)` and
+`display_change_color_fg(...)`; a `NULL` range is `-1`. The shared rules are
 `krcm/docs/display-abi.md` §6.21.
 
 The dispatcher (in `vm/kr32/src/vm/display_bridge.cpp`, shared by the `kr32 vm` host

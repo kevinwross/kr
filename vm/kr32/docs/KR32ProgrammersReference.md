@@ -1282,11 +1282,13 @@ The rules are in [`krcm/docs/display-abi.md`](../../../krcm/docs/display-abi.md)
 §6.17–§6.20 and [display-abi.md](display-abi.md) §2.
 
 The version-5 range-colour commands, `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19),
-change the background or foreground of every cell in a rectangle `row, col, width, height`
-relative to the active viewport's top-left and clipped to that viewport; blank cells are
-included, codes and the other colour are preserved, and zero extents and wholly outside
-rectangles are success no-ops. The cursor, line editor, viewport, current colours and
-input queues are unchanged. The rules are in `krcm/docs/display-abi.md` §6.21.
+change the background or foreground of every cell in an absolute grid rectangle `row, col,
+rows, cols`; the active viewport is ignored and only the full grid clips the rectangle.
+Blank cells are included, codes and the other colour are preserved, and zero rows or cols
+and wholly outside rectangles are success no-ops. The C wrappers take
+`const struct display_viewport *range` and `uint32_t color`; `NULL` is `DISPLAY_BAD_ARGUMENT`.
+The cursor, line editor, viewport, current colours and input queues are unchanged. The
+rules are in `krcm/docs/display-abi.md` §6.21.
 
 Input is the key queue, the click queue and the line editor (`READ_LINE`,
 `READ_LINE_PREFILL`, `GET_KEY`, `GET_CLICK`). Scripted input comes from

@@ -22,21 +22,21 @@ The display ABI moves to version 5 and adds two commands:
 
 | Command | # | Canonical block |
 |---|---:|---|
-| `CHANGE_COLOR_BG` | 18 | row, col, width, height, colour |
-| `CHANGE_COLOR_FG` | 19 | row, col, width, height, colour (in) |
+| `CHANGE_COLOR_BG` | 18 | row, col, rows, cols, colour |
+| `CHANGE_COLOR_FG` | 19 | row, col, rows, cols, colour (in) |
 
-The five-word canonical block is **not** absolute: `(row, col)` is relative to the active
-viewport's top-left cell, and the rectangle spans `width` columns and `height` rows. It is
-clipped to the active viewport; parts outside are ignored and the call still succeeds. Every
-cell in the clipped rectangle changes, blank cells included, while each cell keeps its cell
-code and the other colour. `CHANGE_COLOR_BG` changes only the background and
-`CHANGE_COLOR_FG` only the foreground; the colour is a full 32-bit XRGB8888 word stored
-verbatim. A zero width or height is a success no-op, and a rectangle wholly outside the
-viewport is also a success no-op.
+The five-word canonical block names an **absolute grid rectangle**: `row` and `col` are
+0-based absolute screen cells, and `rows` and `cols` are its extents. The active viewport is
+ignored entirely. The rectangle is clipped only to the full grid; parts outside the grid are
+ignored and the call still succeeds. Every cell in the clipped rectangle changes, blank
+cells included, while each cell keeps its cell code and the other colour.
+`CHANGE_COLOR_BG` changes only the background and `CHANGE_COLOR_FG` only the foreground; the
+colour is a full 32-bit XRGB8888 word stored verbatim. A zero `rows` or `cols` is a success
+no-op, and a rectangle wholly outside the grid is also a success no-op.
 
-`row`, `col`, `width` and `height` are 16-bit quantities in every binding: a canonical value
+`row`, `col`, `rows` and `cols` are 16-bit quantities in every binding: a canonical value
 above `0xFFFF` is `DISPLAY_BAD_ARGUMENT` (-1). The colour word is not range-limited. The
-kr216 16-bit layout is six words (12 bytes): `row, col, width, height, colour low, colour
+kr216 16-bit layout is six words (12 bytes): `row, col, rows, cols, colour low, colour
 high`. The 32-bit bindings carry five 32-bit words (20 bytes).
 
 The commands do not move the cursor, cancel or change an active line editor, clear any cell,
@@ -44,17 +44,18 @@ or touch the key and click queues. They leave the viewport, grid, current colour
 completed line unchanged.
 
 The host library adds absolute-coordinate primitives
-`TextDisplay::change_color_bg(row, col, width, height, color)` and
-`TextDisplay::change_color_fg(...)`, clipped to the grid; `DisplayService` performs the
-viewport-relative conversion and viewport clipping for commands 18 and 19. The guest C API
-adds:
+`TextDisplay::change_color_bg(row, col, rows, cols, color)` and
+`TextDisplay::change_color_fg(...)`, clipped to the grid; `DisplayService` validates the
+16-bit fields and passes the absolute rectangle straight through. The guest C API takes an
+absolute `struct display_viewport` and adds:
 
 ```c
-int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
-int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
+int display_change_color_bg(const struct display_viewport *range, uint32_t color);
+int display_change_color_fg(const struct display_viewport *range, uint32_t color);
 ```
+
+A `NULL` `range` is `DISPLAY_BAD_ARGUMENT`. `range->row`, `range->col`, `range->rows` and
+`range->cols` are absolute grid coordinates and extents; the active viewport is not read.
 
 The header also defines `DISPLAY_COLOR_*` convenience macros for common XRGB8888 names;
 they are names only, and the high byte remains stored but not interpreted.
@@ -69,19 +70,21 @@ they are names only, and the high byte remains stored but not interpreted.
   The kr216 `SYS 5` marshalling gains the 12-byte block and splits the colour; the kr32OS
   kernel display table gains the two five-word commands.
 - The parity matrix gains cases for both colours, preserved codes and other colour, blank
-  cells, viewport-relative clipping, zero/outside no-ops, cursor/editor/queue preservation,
-  16-bit fields above a byte and above-`0xFFFF` rejection on the wide bindings.
+  cells, absolute coordinates with an active viewport that does not affect the range,
+  clipping to the full grid, zero/outside no-ops, cursor/editor/queue preservation, 16-bit
+  fields above a byte and above-`0xFFFF` rejection on the wide bindings.
 - No ISA encoding, object format, symbol format or target-descriptor change is involved.
 
 ## Alternatives considered
 
-- **Absolute coordinates like `CLEAR`.** The viewport already defines the guest's writing
-  area; a relative rectangle follows the established viewport-relative text model and makes
-  the clipped range a single rectangle in the viewport. Absolute coordinates would also
-  require callers to add the viewport origin themselves.
-- **Reject out-of-viewport requests.** Clipping matches `CLEAR_CELLS`/`CLEAR_TO_EOL` and lets
-  a host or guest size the range without synchronising every viewport change. Zero extents
-  are a natural no-op rather than an error.
+- **Viewport-relative coordinates.** A coordinate relative to the active viewport would
+  change meaning whenever `SET_VIEWPORT` or `SET_GRID` changes the viewport, and would
+  prevent a guest from addressing a cell outside that viewport. Absolute grid coordinates
+  keep a range stable and independent of the viewport; the host primitives already work in
+  absolute cells and clip to the grid.
+- **Reject out-of-grid requests.** Clipping matches `CLEAR_CELLS`/`CLEAR_TO_EOL` and lets a
+  host or guest size the range without synchronising every grid change. Zero extents are a
+  natural no-op rather than an error.
 - **Repaint by clearing and rewriting text.** That would change the cell codes, move the
   cursor and disturb the line editor and queues; recolouring the colour fields directly is
   the only operation that leaves all of that state alone.

@@ -144,17 +144,39 @@ int main(void) {
     check(viewport.row == 0 && viewport.col == 0 &&
           viewport.rows == 30 && viewport.cols == 80);
 
-    /* Range colour: the wrappers marshal row, col, width, height and a 32-bit colour on
-       every target (kr216 splits the colour into low/high words). Zero extents and ranges
-       outside the viewport are success; the parity matrix asserts the changed cells. */
-    check(display_change_color_bg(0, 0, 2, 2, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
-    check(display_change_color_fg(0, 0, 2, 2, DISPLAY_COLOR_YELLOW) == DISPLAY_OK);
-    check(display_change_color_bg(0, 0, 0, 4, 0x11223344UL) == DISPLAY_OK);
-    check(display_change_color_fg(0, 0, 4, 0, 0x55667788UL) == DISPLAY_OK);
-    check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
-    check(display_change_color_bg(0, 0, 100, 100, DISPLAY_COLOR_PURPLE) == DISPLAY_OK);
-    check(display_change_color_fg(4, 5, 100, 100, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
-    check(display_reset_viewport() == DISPLAY_OK);
+    /* Range colour: the wrappers take an absolute viewport rectangle and a 32-bit colour
+       on every target (kr216 splits the colour into low/high words). A NULL rectangle is
+       bad argument; zero rows or cols and rectangles outside the grid succeed. The
+       parity matrix asserts the changed cells and that the active viewport is ignored. */
+    {
+        struct display_viewport range;
+        range.row = 0;
+        range.col = 0;
+        range.rows = 2;
+        range.cols = 2;
+        check(display_change_color_bg(0, DISPLAY_COLOR_GREEN) == DISPLAY_BAD_ARGUMENT);
+        check(display_change_color_fg(0, DISPLAY_COLOR_YELLOW) == DISPLAY_BAD_ARGUMENT);
+        check(display_change_color_bg(&range, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
+        check(display_change_color_fg(&range, DISPLAY_COLOR_YELLOW) == DISPLAY_OK);
+        range.rows = 0;
+        check(display_change_color_bg(&range, 0x11223344UL) == DISPLAY_OK);
+        range.rows = 4;
+        range.cols = 0;
+        check(display_change_color_fg(&range, 0x55667788UL) == DISPLAY_OK);
+        check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
+        range.row = 4;
+        range.col = 5;
+        range.rows = 100;
+        range.cols = 100;
+        check(display_change_color_bg(&range, DISPLAY_COLOR_PURPLE) == DISPLAY_OK);
+        check(display_change_color_fg(&range, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
+        range.row = 100;
+        range.col = 100;
+        range.rows = 2;
+        range.cols = 2;
+        check(display_change_color_bg(&range, DISPLAY_COLOR_BLUE) == DISPLAY_OK);
+        check(display_reset_viewport() == DISPLAY_OK);
+    }
 
     return failures;
 }

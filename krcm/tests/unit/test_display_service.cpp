@@ -195,54 +195,59 @@ TEST_CASE("range colour changes only the requested colour of every cell") {
     CHECK(fixture.display.cell(2, 0).foreground == fg_before);
 }
 
-TEST_CASE("range colour is relative to the viewport and clipped to it") {
+TEST_CASE("range colour is absolute and ignores the active viewport") {
     Fixture fixture;
-    fixture.block[0] = 5;   // viewport rows 5..14, columns 7..26
+    fixture.block[0] = 5;   // active viewport rows 5..14, columns 7..26
     fixture.block[1] = 7;
     fixture.block[2] = 10;
     fixture.block[3] = 20;
     CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
-    fixture.block[0] = 1;  // relative row -> absolute 6
-    fixture.block[1] = 2;  // relative column -> absolute 9
-    fixture.block[2] = 4;
-    fixture.block[3] = 3;
+
+    // Absolute rows 4..6, columns 6..9: it overlaps the viewport but reaches outside it.
+    fixture.block[0] = 4;
+    fixture.block[1] = 6;
+    fixture.block[2] = 3;
+    fixture.block[3] = 4;
     fixture.block[4] = 0x11223344u;
     CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
-    for (int row = 6; row < 9; ++row) {
-        for (int col = 9; col < 13; ++col) {
+    for (int row = 4; row < 7; ++row) {
+        for (int col = 6; col < 10; ++col) {
             CHECK(fixture.display.cell(static_cast<std::uint16_t>(row),
                                        static_cast<std::uint16_t>(col))
                       .background == 0x11223344u);
         }
     }
-    CHECK(fixture.display.cell(5, 9).background == 0xFF000000u);
-    CHECK(fixture.display.cell(9, 9).background == 0xFF000000u);
-    CHECK(fixture.display.cell(6, 8).background == 0xFF000000u);
-    CHECK(fixture.display.cell(6, 13).background == 0xFF000000u);
-    CHECK(fixture.display.cell(4, 9).background == 0xFF000000u);
-    CHECK(fixture.display.cell(6, 6).background == 0xFF000000u);
+    CHECK(fixture.display.cell(0, 0).background == 0xFF000000u);
+    CHECK(fixture.display.cell(7, 7).background == 0xFF000000u);
+    CHECK(fixture.display.cell(4, 5).background == 0xFF000000u);
+    CHECK(fixture.display.cell(4, 10).background == 0xFF000000u);
+    CHECK(fixture.display.cell(7, 6).background == 0xFF000000u);
+    CHECK(fixture.display.viewport().row == 5);
+    CHECK(fixture.display.viewport().col == 7);
+    CHECK(fixture.display.viewport().rows == 10);
+    CHECK(fixture.display.viewport().cols == 20);
 
-    // Relative (8, 18) is absolute (13, 25); a 10x10 range clips to rows 13..14 and
-    // columns 25..26, the part still inside the viewport.
-    fixture.block[0] = 8;
-    fixture.block[1] = 18;
-    fixture.block[2] = 10;
-    fixture.block[3] = 10;
+    // Clipping is to the full 30x80 grid only: rows 28..31, columns 78..81 clip to
+    // rows 28..29 and columns 78..79.
+    fixture.block[0] = 28;
+    fixture.block[1] = 78;
+    fixture.block[2] = 4;
+    fixture.block[3] = 4;
     fixture.block[4] = 0x55667788u;
     CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
-    CHECK(fixture.display.cell(13, 25).background == 0x55667788u);
-    CHECK(fixture.display.cell(14, 26).background == 0x55667788u);
-    CHECK(fixture.display.cell(15, 25).background == 0xFF000000u);
-    CHECK(fixture.display.cell(13, 24).background == 0xFF000000u);
+    CHECK(fixture.display.cell(28, 78).background == 0x55667788u);
+    CHECK(fixture.display.cell(29, 79).background == 0x55667788u);
+    CHECK(fixture.display.cell(27, 78).background == 0xFF000000u);
+    CHECK(fixture.display.cell(28, 77).background == 0xFF000000u);
 
-    // Wholly outside the viewport and zero extents are success no-ops.
-    fixture.block[0] = 10;
-    fixture.block[1] = 0;
+    // Wholly outside the grid, and zero rows or columns, are success no-ops.
+    fixture.block[0] = 100;
+    fixture.block[1] = 100;
     fixture.block[2] = 2;
     fixture.block[3] = 2;
     fixture.block[4] = 0x00000001u;
     CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
-    CHECK(fixture.display.cell(14, 7).background == 0xFF000000u);
+    CHECK(fixture.display.cell(29, 79).background == 0x55667788u);
     fixture.block[0] = 0;
     fixture.block[1] = 0;
     fixture.block[2] = 0;
@@ -250,18 +255,31 @@ TEST_CASE("range colour is relative to the viewport and clipped to it") {
     fixture.block[4] = 0x00000003u;
     CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
     CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
-    CHECK(fixture.display.cell(5, 7).background == 0xFF000000u);
-    CHECK(fixture.display.cell(5, 7).foreground == 0xFFFFFFFFu);
+    CHECK(fixture.display.cell(0, 0).background == 0xFF000000u);
+    CHECK(fixture.display.cell(0, 0).foreground == 0xFFFFFFFFu);
+    fixture.block[2] = 4;
+    fixture.block[3] = 0;
+    CHECK(fixture.call(Command::ChangeColorBg, 5) == kStatusOk);
+    CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
+    CHECK(fixture.display.cell(0, 0).background == 0xFF000000u);
+    CHECK(fixture.display.cell(0, 0).foreground == 0xFFFFFFFFu);
 
-    // The foreground command uses the same relative rectangle and clipping.
-    fixture.block[0] = 0;
-    fixture.block[1] = 0;
+    // The foreground command uses the same absolute rectangle, ignoring the viewport.
+    fixture.block[0] = 2;
+    fixture.block[1] = 3;
     fixture.block[2] = 1;
-    fixture.block[3] = 1;
+    fixture.block[3] = 2;
     fixture.block[4] = 0x99AABBCCu;
     CHECK(fixture.call(Command::ChangeColorFg, 5) == kStatusOk);
-    CHECK(fixture.display.cell(5, 7).foreground == 0x99AABBCCu);
-    CHECK(fixture.display.cell(6, 9).foreground == 0xFFFFFFFFu);
+    CHECK(fixture.display.cell(2, 3).foreground == 0x99AABBCCu);
+    CHECK(fixture.display.cell(2, 4).foreground == 0x99AABBCCu);
+    CHECK(fixture.display.cell(2, 2).foreground == 0xFFFFFFFFu);
+    CHECK(fixture.display.cell(2, 5).foreground == 0xFFFFFFFFu);
+    CHECK(fixture.display.cell(3, 3).foreground == 0xFFFFFFFFu);
+    CHECK(fixture.display.viewport().row == 5);
+    CHECK(fixture.display.viewport().col == 7);
+    CHECK(fixture.display.viewport().rows == 10);
+    CHECK(fixture.display.viewport().cols == 20);
 }
 
 TEST_CASE("range colour validates 16-bit fields and keeps editor, cursor and queues") {
@@ -276,7 +294,7 @@ TEST_CASE("range colour validates 16-bit fields and keeps editor, cursor and que
     const std::uint16_t cursor_col = fixture.display.cursor_col();
     const std::uint16_t echo_code = fixture.display.cell(0, 0).code;
 
-    // row, col, width and height are 16-bit quantities: an above-0xFFFF field is -1.
+    // row, col, rows and cols are 16-bit quantities: an above-0xFFFF field is -1.
     for (std::size_t field = 0; field < 4; ++field) {
         fixture.block[0] = 0;
         fixture.block[1] = 0;

@@ -370,25 +370,27 @@ binding:
 
 ### 4.19 `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19)
 
-In block, 12 bytes: `row, col, width, height, color_low, color_high` — six 16-bit words.
-The rectangle starts at viewport-relative cell `(row, col)` and spans `width` columns and
-`height` rows. It is clipped to the active viewport; parts outside are ignored and the call
-still succeeds. Every cell in the clipped rectangle changes, blank cells included, keeping
-its code and the other colour: `CHANGE_COLOR_BG` sets only the background, `CHANGE_COLOR_FG`
-only the foreground. A zero width or height is a success no-op. `row`, `col`, `width` and
-`height` are 16-bit quantities; a canonical value above `0xFFFF` is `-1`. The 32-bit colour
+In block, 12 bytes: `row, col, rows, cols, color_low, color_high` — six 16-bit words.
+The rectangle is the absolute grid rectangle at 0-based screen cell `(row, col)` with `rows`
+rows and `cols` columns. The active viewport is ignored; the rectangle is clipped only to the
+full grid, parts outside the grid are ignored and the call still succeeds. Every cell in the
+clipped rectangle changes, blank cells included, keeping its code and the other colour:
+`CHANGE_COLOR_BG` sets only the background, `CHANGE_COLOR_FG` only the foreground. A zero
+rows or cols, or a rectangle wholly outside the grid, is a success no-op. `row`, `col`, `rows`
+and `cols` are 16-bit quantities; a canonical value above `0xFFFF` is `-1`. The 32-bit colour
 is split low word then high word and stored verbatim. The cursor, line editor, viewport,
 current colours and input queues are unchanged. The full rules are
-`krcm/docs/display-abi.md` §6.21; the C wrappers are `display_change_color_bg` and
-`display_change_color_fg` (§8).
+`krcm/docs/display-abi.md` §6.21; the C wrappers are
+`display_change_color_bg(const struct display_viewport *range, uint32_t color)` and
+`display_change_color_fg(...)` (§8); a `NULL` range is `-1`.
 
 ### 4.20 Range colour and the viewport
 
-Range colour is relative where the viewport is absolute: `(0, 0)` is the viewport's
-top-left cell. A rectangle wholly outside the viewport, or one with zero width or height,
-succeeds without changing a cell. Unlike `CLEAR`, it cancels no editor and clears nothing;
-unlike `SET_COLOR`, it changes only the covered cells and leaves the colours used for later
-text unchanged.
+Range colour ignores the active viewport entirely: `(row, col)` is an absolute screen cell and
+clipping is only to the full grid. A rectangle wholly outside the grid, or one with zero rows
+or cols, succeeds without changing a cell. Unlike `CLEAR`, it cancels no editor and clears
+nothing; unlike `SET_COLOR`, it changes only the covered cells and leaves the colours used
+for later text unchanged.
 
 ## 5. Host line editor
 
@@ -679,4 +681,4 @@ bytes.
 | 0.7 | 2026-12-02 | Display ABI version 3: `SET_GRID` (10), `CLEAR_CELLS` (11), `CLEAR_TO_EOL` (12), `GET_CURSOR` (13) and `READ_LINE_PREFILL` (14), the struct cursor C API and `DISPLAY_GRID_FIXED` (-5). The grid lock is advisory to the host window and reset clears it; erases use code 0 with the current colours, never move the cursor and never wrap (§3, §4.10–4.13). |
 | 0.8 | 2026-12-04 | Display ABI errata: the C wrapper rejects an out-of-range cell code instead of truncating it to the 16-bit word (§4.4), the line capacity is bounded 1–`0xFFFF` in every binding (§4.7, §4.14), the clear count has no upper bound and clips (§4.11), and `DISPLAY_GRID_FIXED` is the shared library's fixed-policy refusal, applied to a different geometry only (§4.10). A fixed-policy test was added to the SYS 5 host suite and the cross-VM `krc_run_display_errata_kr216` row runs the same edge checks as kr32 and kr232 (§9). |
 | 0.9 | 2026-12-21 | Display ABI version 4: `SET_VIEWPORT` (15), `GET_VIEWPORT` (16) and `RESET_VIEWPORT` (17), the absolute viewport rectangle and its scope (§3, §4.15–4.18). The default full-grid viewport keeps version-3 behaviour; `CLEAR`, text output, erase, cursor validation and the line editor are viewport-local (ADR 0084). |
-| 0.10 | 2026-12-23 | Display ABI version 5: `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19), a 12-byte 16-bit block (`row, col, width, height, color_low, color_high`) recolouring a viewport-relative clipped rectangle without changing codes, the other colour, cursor, editor or queues (ADR 0085). |
+| 0.10 | 2026-12-23 | Display ABI version 5: `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19), a 12-byte 16-bit block (`row, col, rows, cols, color_low, color_high`) recolouring an absolute grid rectangle (the active viewport is ignored; only the full grid clips) without changing codes, the other colour, cursor, editor or queues. The C API takes a `const struct display_viewport *range` and `NULL` is `-1` (ADR 0085). |

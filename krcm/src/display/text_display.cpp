@@ -157,13 +157,13 @@ void TextDisplay::clear_to_eol() {
 }
 
 void TextDisplay::change_color_range(std::uint16_t row, std::uint16_t col,
-                                     std::uint16_t width, std::uint16_t height,
+                                     std::uint16_t rows, std::uint16_t cols,
                                      std::uint32_t color, bool foreground) noexcept {
-    if (width == 0 || height == 0) return;
+    if (rows == 0 || cols == 0) return;
     const std::uint32_t end_row =
-        std::min<std::uint32_t>(rows_, static_cast<std::uint32_t>(row) + height);
+        std::min<std::uint32_t>(rows_, static_cast<std::uint32_t>(row) + rows);
     const std::uint32_t end_col =
-        std::min<std::uint32_t>(cols_, static_cast<std::uint32_t>(col) + width);
+        std::min<std::uint32_t>(cols_, static_cast<std::uint32_t>(col) + cols);
     if (row >= end_row || col >= end_col) return;
     for (std::uint32_t r = row; r < end_row; ++r) {
         for (std::uint32_t c = col; c < end_col; ++c) {
@@ -179,15 +179,15 @@ void TextDisplay::change_color_range(std::uint16_t row, std::uint16_t col,
 }
 
 void TextDisplay::change_color_bg(std::uint16_t row, std::uint16_t col,
-                                  std::uint16_t width, std::uint16_t height,
+                                  std::uint16_t rows, std::uint16_t cols,
                                   std::uint32_t color) noexcept {
-    change_color_range(row, col, width, height, color, false);
+    change_color_range(row, col, rows, cols, color, false);
 }
 
 void TextDisplay::change_color_fg(std::uint16_t row, std::uint16_t col,
-                                  std::uint16_t width, std::uint16_t height,
+                                  std::uint16_t rows, std::uint16_t cols,
                                   std::uint32_t color) noexcept {
-    change_color_range(row, col, width, height, color, true);
+    change_color_range(row, col, rows, cols, color, true);
 }
 
 const Cell& TextDisplay::cell(std::uint16_t row, std::uint16_t col) const {

@@ -76,14 +76,30 @@ int main(void) {
     check(display_set_grid(30, 80, DISPLAY_GRID_FREE) == DISPLAY_OK);
     {
         struct display_viewport viewport;
-        /* Range colour wrappers: viewport-relative, clipped; zero extents and outside
-           ranges succeed. The final CLEAR below restores the known transcript screen. */
+        struct display_viewport range;
+        /* Range colour wrappers: an absolute grid rectangle that ignores the active
+           viewport and is clipped only to the grid; NULL is bad argument and zero rows or
+           columns, or outside ranges, succeed. The final CLEAR below restores the known
+           transcript screen. */
         check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
-        check(display_change_color_bg(0, 0, 4, 4, DISPLAY_COLOR_RED) == DISPLAY_OK);
-        check(display_change_color_fg(0, 0, 4, 4, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
-        check(display_change_color_bg(0, 0, 0, 4, DISPLAY_COLOR_BLUE) == DISPLAY_OK);
-        check(display_change_color_fg(0, 0, 4, 0, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
-        check(display_change_color_bg(10, 10, 4, 4, DISPLAY_COLOR_ORANGE) == DISPLAY_OK);
+        range.row = 0;
+        range.col = 0;
+        range.rows = 4;
+        range.cols = 4;
+        check(display_change_color_bg(0, DISPLAY_COLOR_RED) == DISPLAY_BAD_ARGUMENT);
+        check(display_change_color_fg(0, DISPLAY_COLOR_CYAN) == DISPLAY_BAD_ARGUMENT);
+        check(display_change_color_bg(&range, DISPLAY_COLOR_RED) == DISPLAY_OK);
+        check(display_change_color_fg(&range, DISPLAY_COLOR_CYAN) == DISPLAY_OK);
+        range.rows = 0;
+        check(display_change_color_bg(&range, DISPLAY_COLOR_BLUE) == DISPLAY_OK);
+        range.rows = 4;
+        range.cols = 0;
+        check(display_change_color_fg(&range, DISPLAY_COLOR_GREEN) == DISPLAY_OK);
+        range.row = 10;
+        range.col = 10;
+        range.rows = 4;
+        range.cols = 4;
+        check(display_change_color_bg(&range, DISPLAY_COLOR_ORANGE) == DISPLAY_OK);
         check(display_reset_viewport() == DISPLAY_OK);
         check(display_get_viewport(&viewport) == DISPLAY_OK);
         check(viewport.row == 0 && viewport.col == 0 &&

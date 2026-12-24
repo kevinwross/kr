@@ -110,14 +110,31 @@ int main(void) {
         if (display_reset_viewport() != DISPLAY_OK) return 31;
     }
 
-    /* Range colour: the 12-byte kr216 block splits the 32-bit colour into low/high words. */
-    if (display_change_color_bg(0, 0, 2, 2, 0x89ABCDEFUL) != DISPLAY_OK) return 32;
-    if (display_change_color_fg(0, 0, 2, 2, 0x76543210UL) != DISPLAY_OK) return 33;
-    if (display_change_color_bg(0, 0, 0, 2, DISPLAY_COLOR_RED) != DISPLAY_OK) return 34;
-    if (display_set_viewport(1, 2, 4, 8) != DISPLAY_OK) return 35;
-    if (display_change_color_bg(10, 10, 2, 2, DISPLAY_COLOR_BLUE) != DISPLAY_OK) return 36;
-    if (display_change_color_fg(0, 0, 2, 2, DISPLAY_COLOR_GREEN) != DISPLAY_OK) return 37;
-    if (display_reset_viewport() != DISPLAY_OK) return 38;
+    /* Range colour: the 12-byte kr216 block splits the 32-bit colour into low/high words.
+       The rectangle is absolute and ignores the active viewport. */
+    {
+        struct display_viewport range;
+        range.row = 0;
+        range.col = 0;
+        range.rows = 2;
+        range.cols = 2;
+        if (display_change_color_bg(0, 0x89ABCDEFUL) != DISPLAY_BAD_ARGUMENT) return 32;
+        if (display_change_color_fg(0, 0x76543210UL) != DISPLAY_BAD_ARGUMENT) return 39;
+        if (display_change_color_bg(&range, 0x89ABCDEFUL) != DISPLAY_OK) return 32;
+        if (display_change_color_fg(&range, 0x76543210UL) != DISPLAY_OK) return 33;
+        range.rows = 0;
+        if (display_change_color_bg(&range, DISPLAY_COLOR_RED) != DISPLAY_OK) return 34;
+        if (display_set_viewport(1, 2, 4, 8) != DISPLAY_OK) return 35;
+        range.row = 10;
+        range.col = 10;
+        range.rows = 2;
+        range.cols = 2;
+        if (display_change_color_bg(&range, DISPLAY_COLOR_BLUE) != DISPLAY_OK) return 36;
+        range.row = 0;
+        range.col = 0;
+        if (display_change_color_fg(&range, DISPLAY_COLOR_GREEN) != DISPLAY_OK) return 37;
+        if (display_reset_viewport() != DISPLAY_OK) return 38;
+    }
 
     if (display_clear() != DISPLAY_OK) return 22;
 

@@ -2169,8 +2169,8 @@ full-grid viewport keeps the version-3 behaviour.
 | `SET_VIEWPORT` | 15 | 4 | in: row, col, rows, cols (absolute screen cells) |
 | `GET_VIEWPORT` | 16 | 4 | out: row, col, rows, cols |
 | `RESET_VIEWPORT` | 17 | 0 | — |
-| `CHANGE_COLOR_BG` | 18 | 5 | in: row, col, width, height, colour |
-| `CHANGE_COLOR_FG` | 19 | 5 | in: row, col, width, height, colour |
+| `CHANGE_COLOR_BG` | 18 | 5 | in: row, col, rows, cols, colour |
+| `CHANGE_COLOR_FG` | 19 | 5 | in: row, col, rows, cols, colour |
 
 Statuses are `0` (`OK`), `-1` (`BAD_ARGUMENT`), `-2` (`NOT_READY`), `-3`
 (`UNKNOWN_COMMAND`), `-4` (`END_OF_INPUT`, for `READ_LINE*`/`GET_KEY` only) and
@@ -2196,15 +2196,15 @@ shared with the terminal page (§10.3): the page's output, clear and cursor foll
 and a committed mode change restores the full-grid viewport.
 
 Version 5 adds range colour (`display-abi.md` §6.21). `CHANGE_COLOR_BG` (18) and
-`CHANGE_COLOR_FG` (19) carry five words: `row, col, width, height, colour`. The
-rectangle is relative to the active viewport's top-left cell and clipped to that
-viewport; parts outside it are ignored and the call still answers `0`. Every cell in
-the clipped rectangle changes, blank cells included, keeping its code and the other
-colour: `CHANGE_COLOR_BG` changes only the background and `CHANGE_COLOR_FG` only the
-foreground. A zero width or height is a success no-op. `row`, `col`, `width` and
-`height` are 16-bit quantities in every binding, so a canonical word above `0xFFFF`
-is `-1`; the 32-bit colour is stored verbatim. The cursor, line editor, viewport,
-current colours and input queues are unchanged.
+`CHANGE_COLOR_FG` (19) carry five words: `row, col, rows, cols, colour`. The rectangle
+is an absolute grid rectangle; the active viewport is ignored and only the full grid
+clips it (parts outside the grid are ignored and the call still answers `0`). Every
+cell in the clipped rectangle changes, blank cells included, keeping its code and the
+other colour: `CHANGE_COLOR_BG` changes only the background and `CHANGE_COLOR_FG` only
+the foreground. A zero rows or cols, or a rectangle wholly outside the grid, is a
+success no-op. `row`, `col`, `rows` and `cols` are 16-bit quantities in every binding,
+so a canonical word above `0xFFFF` is `-1`; the 32-bit colour is stored verbatim. The
+cursor, line editor, viewport, current colours and input queues are unchanged.
 
 The C wrappers (`display_clear`, `display_rows`, `display_cols`,
 `display_get_grid`, `display_set_grid`, `display_set_viewport`, `display_get_viewport`,
@@ -2214,7 +2214,9 @@ The C wrappers (`display_clear`, `display_rows`, `display_cols`,
 `display_read_line`, `display_get_key`, `display_get_click`) are
 in `display.c` over `display_call.s` (`__krc_display`, `ld r7, #5; sys`). The guest
 struct `display_viewport { uint16_t row, col, rows, cols; }` is in `<krc/display.h>`;
-the four viewport fields are 16-bit quantities in every binding. `SYS 5` is kernel-only:
+the four viewport fields are 16-bit quantities in every binding. The range-colour
+wrappers take `const struct display_viewport *range` and `uint32_t color`; a `NULL`
+range is `DISPLAY_BAD_ARGUMENT`. `SYS 5` is kernel-only:
 `<krc/display.h>` is the kernel-mode API. A user-mode program uses the
 `<kr232/cons.h>`, `<kr232/gfx.h>` and `<kr232/input.h>` packages and their
 `SYSCALL` numbers (§10.9); the sample kernel does not forward call 5. No in-tree

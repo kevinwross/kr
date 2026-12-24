@@ -83,16 +83,16 @@ public:
     void clear_to_eol();
 
     // ---- range colour ----------------------------------------------------------------
-    // Recolours every cell in the absolute screen rectangle [row, row + height) by
-    // [col, col + width), clipped to the grid. All cells change, including blanks; each
-    // cell keeps its code and the other colour. The cursor, viewport, line editor,
-    // current colours and input queues are untouched. A zero width or height is a no-op.
-    // DisplayService applies the viewport-relative conversion and viewport clipping for
-    // the guest commands; these primitives take absolute coordinates and clip to the grid.
-    void change_color_bg(std::uint16_t row, std::uint16_t col, std::uint16_t width,
-                         std::uint16_t height, std::uint32_t color) noexcept;
-    void change_color_fg(std::uint16_t row, std::uint16_t col, std::uint16_t width,
-                         std::uint16_t height, std::uint32_t color) noexcept;
+    // Recolours every cell in the absolute screen rectangle [row, row + rows) by
+    // [col, col + cols), clipped to the full grid. All cells change, including blanks;
+    // each cell keeps its code and the other colour. The cursor, active viewport, line
+    // editor, current colours and input queues are untouched. A zero rows or cols is a
+    // no-op. The guest commands pass their absolute rectangle straight through; the
+    // active viewport neither offsets nor clips these primitives.
+    void change_color_bg(std::uint16_t row, std::uint16_t col, std::uint16_t rows,
+                         std::uint16_t cols, std::uint32_t color) noexcept;
+    void change_color_fg(std::uint16_t row, std::uint16_t col, std::uint16_t rows,
+                         std::uint16_t cols, std::uint32_t color) noexcept;
 
     // ---- screen and colours ---------------------------------------------------------
     // Host full-screen clear: fills every cell with the current colours and code 0. The cursor,
@@ -184,8 +184,8 @@ private:
         return static_cast<std::uint16_t>(viewport_.row + viewport_.rows - 1);
     }
     void handle_editor_key(std::uint16_t code);
-    void change_color_range(std::uint16_t row, std::uint16_t col, std::uint16_t width,
-                            std::uint16_t height, std::uint32_t color,
+    void change_color_range(std::uint16_t row, std::uint16_t col, std::uint16_t rows,
+                            std::uint16_t cols, std::uint32_t color,
                             bool foreground) noexcept;
     void render_editor_line();
     void place_editor_cursor();

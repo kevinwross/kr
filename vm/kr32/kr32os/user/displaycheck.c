@@ -80,8 +80,8 @@ struct display_click_block {
 struct display_range_color_block {
     unsigned int row;
     unsigned int column;
-    unsigned int width;
-    unsigned int height;
+    unsigned int rows;
+    unsigned int cols;
     unsigned int color;
 };
 
@@ -164,8 +164,8 @@ int main(void) {
         struct display_range_color_block range;
         range.row = 0;
         range.column = 0;
-        range.width = 2;
-        range.height = 2;
+        range.rows = 2;
+        range.cols = 2;
         range.color = 0xFFFF0000U;
         check(sys_display(DISPLAY_CMD_CHANGE_COLOR_BG, &range, (int)sizeof range) ==
                   DISPLAY_OK,
@@ -174,10 +174,10 @@ int main(void) {
         check(sys_display(DISPLAY_CMD_CHANGE_COLOR_FG, &range, (int)sizeof range) ==
                   DISPLAY_OK,
               "CHANGE_COLOR_FG status");
-        range.width = 0;
+        range.rows = 0;
         check(sys_display(DISPLAY_CMD_CHANGE_COLOR_BG, &range, (int)sizeof range) ==
                   DISPLAY_OK,
-              "zero-width range status");
+              "zero-rows range status");
     }
 
     /* Cursor set and query through the kernel path. */

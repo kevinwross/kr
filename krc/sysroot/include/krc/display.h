@@ -139,19 +139,18 @@ int display_reset_viewport(void);
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
 
-/* Recolours every cell in the rectangle at (row, col) of the active viewport, of the given
-   width and height. Coordinates are relative to the viewport's top-left cell, and the
-   rectangle is clipped to the active viewport: cells outside it are ignored and the call
-   still succeeds. All cells in the rectangle change, including blanks; cell codes and the
-   other colour are preserved. A zero width or height is a no-op and succeeds.
-   display_change_color_bg changes only the background, display_change_color_fg only the
-   foreground. Neither moves the cursor, cancels the line editor, clears cells or touches
-   the input queues or the current colours. All four extents and coordinates are 16-bit
+/* Recolours every cell in the absolute grid rectangle range->row, range->col, range->rows,
+   range->cols. The active viewport is ignored entirely: coordinates are absolute 0-based
+   screen cells, and only the full grid clips the rectangle (parts outside it are ignored
+   and the call still succeeds). A zero rows or cols, or a rectangle wholly outside the
+   grid, is a success no-op. All cells in the clipped rectangle change, including blanks;
+   cell codes and the other colour are preserved. display_change_color_bg changes only the
+   background, display_change_color_fg only the foreground. Neither moves the cursor,
+   cancels the line editor, clears cells or touches the input queues, the viewport or the
+   current colours. A NULL range is DISPLAY_BAD_ARGUMENT. All four fields are 16-bit
    quantities in every binding; the colour is XRGB8888 stored verbatim. */
-int display_change_color_bg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
-int display_change_color_fg(uint16_t row, uint16_t col, uint16_t width, uint16_t height,
-                            uint32_t color);
+int display_change_color_bg(const struct display_viewport *range, uint32_t color);
+int display_change_color_fg(const struct display_viewport *range, uint32_t color);
 
 /* Writes text at the cursor, wrapping and scrolling inside the active viewport. 0x08, 0x09,
    0x0A and 0x0D act as backspace, tab, newline and carriage return, not as cells. Tab stops

@@ -4,7 +4,7 @@
 //
 // One behavioural table for the display family's guest binding (docs/display-abi.md):
 // line editor, end of input, keys, clicks, the grid and — since ABI version 4 — the active
-// viewport, plus — since ABI version 5 — the viewport-relative range-colour commands. A
+// viewport, plus — since ABI version 5 — the absolute range-colour commands. A
 // VM's suite supplies a Binding
 // over its own hypercall front end (the guest block marshalling and the guest memory
 // map) plus the shared TextDisplay it drives; the matrix then asserts the documented
@@ -1557,7 +1557,7 @@ inline void range_color_background_recolors_only_the_rectangle(Runner& r) {
     const std::uint16_t cursor_row = r.display().cursor_row();
     const std::uint16_t cursor_col = r.display().cursor_col();
     const std::uint32_t color = 0xA1B2C3D4u;  // the high byte survives verbatim
-    r.check_equal(r.call(Command::ChangeColorBg, {2, 3, 4, 2, color}),
+    r.check_equal(r.call(Command::ChangeColorBg, {2, 3, 2, 4, color}),
                   krcm::display::kStatusOk, "CHANGE_COLOR_BG recolours a rectangle");
     for (std::uint16_t row = 2; row < 4; ++row) {
         for (std::uint16_t col = 3; col < 7; ++col) {
@@ -1594,7 +1594,7 @@ inline void range_color_foreground_recolors_only_the_rectangle(Runner& r) {
     const auto inside_before = r.display().cell(4, 5);
     const auto outside_before = r.display().cell(3, 5);
     const std::uint32_t color = 0x55667788u;
-    r.check_equal(r.call(Command::ChangeColorFg, {4, 5, 3, 1, color}),
+    r.check_equal(r.call(Command::ChangeColorFg, {4, 5, 1, 3, color}),
                   krcm::display::kStatusOk, "CHANGE_COLOR_FG recolours a rectangle");
     for (std::uint16_t col = 5; col < 8; ++col) {
         r.check_equal_u(r.display().cell(4, col).foreground, color,
@@ -1612,80 +1612,75 @@ inline void range_color_foreground_recolors_only_the_rectangle(Runner& r) {
                     "a cell right of the foreground range is untouched");
 }
 
-inline void range_color_is_viewport_relative_and_clipped(Runner& r) {
+inline void range_color_is_absolute_and_ignores_the_viewport(Runner& r) {
     r.check_equal(r.call(Command::SetViewport, {5, 7, 10, 20}), krcm::display::kStatusOk,
                   "SET_VIEWPORT narrows to rows 5..14 and columns 7..26");
+    // Absolute rows 4..6, columns 6..9: it overlaps the viewport and reaches outside it.
     r.check_equal(r.call(Command::Cursor, {6, 9, 1}), krcm::display::kStatusOk,
-                  "CURSOR moves inside the viewport");
+                  "CURSOR moves to an absolute range cell inside the viewport");
     r.check_equal(r.call(Command::PutChar, {'Q'}), krcm::display::kStatusOk,
-                  "PUT_CHAR writes a code inside the viewport");
+                  "PUT_CHAR writes a code in the absolute range");
     const std::uint32_t color = 0x11223344u;
-    r.check_equal(r.call(Command::ChangeColorBg, {1, 2, 4, 3, color}),
-                  krcm::display::kStatusOk, "CHANGE_COLOR_BG is relative to the viewport");
-    for (std::uint16_t row = 6; row < 9; ++row) {
-        for (std::uint16_t col = 9; col < 13; ++col) {
+    r.check_equal(r.call(Command::ChangeColorBg, {4, 6, 3, 4, color}),
+                  krcm::display::kStatusOk, "CHANGE_COLOR_BG takes an absolute grid rectangle");
+    for (std::uint16_t row = 4; row < 7; ++row) {
+        for (std::uint16_t col = 6; col < 10; ++col) {
             r.check_equal_u(r.display().cell(row, col).background, color,
-                            "the viewport-relative range covers its absolute cells");
+                            "the absolute range covers its grid cells");
         }
     }
     r.check_equal_u(r.display().cell(6, 9).code, 'Q', "the code inside the range survives");
-    r.check_equal_u(r.display().cell(5, 9).background, 0xFF000000u,
-                    "a cell above the range keeps the default background");
-    r.check_equal_u(r.display().cell(9, 9).background, 0xFF000000u,
-                    "a cell below the range keeps the default background");
-    r.check_equal_u(r.display().cell(6, 8).background, 0xFF000000u,
+    r.check_equal_u(r.display().cell(0, 0).background, 0xFF000000u,
+                    "a cell outside the range and viewport is untouched");
+    r.check_equal_u(r.display().cell(7, 7).background, 0xFF000000u,
+                    "a cell inside the viewport but outside the range is untouched");
+    r.check_equal_u(r.display().cell(4, 5).background, 0xFF000000u,
                     "a cell left of the range keeps the default background");
-    r.check_equal_u(r.display().cell(6, 13).background, 0xFF000000u,
+    r.check_equal_u(r.display().cell(4, 10).background, 0xFF000000u,
                     "a cell right of the range keeps the default background");
-    r.check_equal_u(r.display().cell(4, 9).background, 0xFF000000u,
-                    "a cell above the viewport is untouched");
-    r.check_equal_u(r.display().cell(6, 6).background, 0xFF000000u,
-                    "a cell left of the viewport is untouched");
+    r.check_equal_u(r.display().cell(7, 6).background, 0xFF000000u,
+                    "a cell below the range keeps the default background");
+    r.check_equal(r.display().viewport().row, 5, "the range does not change the viewport row");
+    r.check_equal(r.display().viewport().col, 7, "the range does not change the viewport column");
+    r.check_equal(r.display().viewport().rows, 10, "the range does not change the viewport rows");
+    r.check_equal(r.display().viewport().cols, 20, "the range does not change the viewport cols");
 
-    // Relative (8, 18) on this viewport is absolute (13, 25); a 10x10 range clips to
-    // the two rows and two columns left before the viewport edges.
+    // Clipping is to the full 30x80 grid only: absolute rows 28..31, columns 78..81 clip
+    // to rows 28..29 and columns 78..79.
     const std::uint32_t clip_color = 0x55667788u;
-    r.check_equal(r.call(Command::ChangeColorBg, {8, 18, 10, 10, clip_color}),
-                  krcm::display::kStatusOk, "a partly outside range succeeds");
-    r.check_equal_u(r.display().cell(13, 25).background, clip_color,
-                    "the top-left cell of the clipped range changes");
-    r.check_equal_u(r.display().cell(14, 26).background, clip_color,
+    r.check_equal(r.call(Command::ChangeColorBg, {28, 78, 4, 4, clip_color}),
+                  krcm::display::kStatusOk, "a partly outside-grid range succeeds");
+    r.check_equal_u(r.display().cell(28, 78).background, clip_color,
+                    "the top-left cell of the clipped grid range changes");
+    r.check_equal_u(r.display().cell(29, 79).background, clip_color,
                     "the clipped bottom-right cell changes");
-    r.check_equal_u(r.display().cell(15, 25).background, 0xFF000000u,
-                    "clipping stops at the viewport bottom edge");
-    r.check_equal_u(r.display().cell(13, 24).background, 0xFF000000u,
-                    "the range does not reach left of its relative column");
+    r.check_equal_u(r.display().cell(27, 78).background, 0xFF000000u,
+                    "the range does not reach above its absolute row");
+    r.check_equal_u(r.display().cell(28, 77).background, 0xFF000000u,
+                    "the range does not reach left of its absolute column");
 
-    // Ranges wholly outside the viewport, and zero extents, are success no-ops.
-    r.check_equal(r.call(Command::ChangeColorBg, {10, 0, 2, 2, 0x00000001u}),
-                  krcm::display::kStatusOk, "a range below the viewport succeeds");
-    r.check_equal_u(r.display().cell(14, 7).background, 0xFF000000u,
-                    "the below-viewport range changes no cell");
-    r.check_equal(r.call(Command::ChangeColorBg, {0, 20, 2, 2, 0x00000002u}),
-                  krcm::display::kStatusOk, "a range right of the viewport succeeds");
-    r.check_equal_u(r.display().cell(5, 26).background, 0xFF000000u,
-                    "the right-of-viewport range changes no cell");
+    // Wholly outside the grid, and zero rows or columns, are success no-ops.
+    r.check_equal(r.call(Command::ChangeColorBg, {100, 100, 2, 2, 0x00000001u}),
+                  krcm::display::kStatusOk, "a range wholly outside the grid succeeds");
+    r.check_equal_u(r.display().cell(29, 79).background, clip_color,
+                    "the outside-grid range changes no cell");
     r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0, 4, 0x00000003u}),
-                  krcm::display::kStatusOk, "zero width is a no-op success");
+                  krcm::display::kStatusOk, "zero rows is a no-op success");
     r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 4, 0, 0x00000003u}),
-                  krcm::display::kStatusOk, "zero height is a no-op success");
-    r.check_equal_u(r.display().cell(5, 7).background, 0xFF000000u,
+                  krcm::display::kStatusOk, "zero columns is a no-op success");
+    r.check_equal_u(r.display().cell(0, 0).background, 0xFF000000u,
                     "a zero extent changes no cell");
 
-    // 0xFFFF is a legal 16-bit extent: the range covers the whole viewport and clips.
+    // 0xFFFF is a legal 16-bit extent: the range covers the whole grid, viewport or not.
     const std::uint32_t fill = 0x99AABBCCu;
     r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0xFFFF, 0xFFFF, fill}),
-                  krcm::display::kStatusOk, "a range larger than the viewport clips and succeeds");
-    r.check_equal_u(r.display().cell(5, 7).background, fill,
-                    "the clipped range fills the viewport top-left");
+                  krcm::display::kStatusOk, "a range larger than the grid clips and succeeds");
+    r.check_equal_u(r.display().cell(0, 0).background, fill,
+                    "the clipped range fills the grid top-left outside the viewport");
+    r.check_equal_u(r.display().cell(29, 79).background, fill,
+                    "the clipped range fills the grid bottom-right outside the viewport");
     r.check_equal_u(r.display().cell(14, 26).background, fill,
-                    "the clipped range fills the viewport bottom-right");
-    r.check_equal_u(r.display().cell(4, 7).background, 0xFF000000u,
-                    "the clipped range leaves cells above the viewport alone");
-    r.check_equal_u(r.display().cell(15, 7).background, 0xFF000000u,
-                    "the clipped range leaves cells below the viewport alone");
-    r.check_equal_u(r.display().cell(5, 6).background, 0xFF000000u,
-                    "the clipped range leaves cells left of the viewport alone");
+                    "the clipped range fills a viewport cell");
 }
 
 inline void range_color_leaves_the_editor_cursor_and_queues_alone(Runner& r) {
@@ -1697,12 +1692,12 @@ inline void range_color_leaves_the_editor_cursor_and_queues_alone(Runner& r) {
     const std::uint16_t cursor_col = r.display().cursor_col();
     const std::uint32_t fg = r.display().foreground();
     const std::uint32_t bg = r.display().background();
-    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 80, 30, 0x11223344u}),
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 30, 80, 0x11223344u}),
                   krcm::display::kStatusOk, "a background range applies while the editor is active");
-    r.check_equal(r.call(Command::ChangeColorFg, {0, 0, 80, 30, 0x55667788u}),
+    r.check_equal(r.call(Command::ChangeColorFg, {0, 0, 30, 80, 0x55667788u}),
                   krcm::display::kStatusOk, "a foreground range applies while the editor is active");
-    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0, 30, 0x99AABBCCu}),
-                  krcm::display::kStatusOk, "a zero-width range is a success no-op");
+    r.check_equal(r.call(Command::ChangeColorBg, {0, 0, 0, 80, 0x99AABBCCu}),
+                  krcm::display::kStatusOk, "a zero-rows range is a success no-op");
     r.check(r.display().editor_active(), "the active line editor survives range colours");
     r.check_equal_u(r.display().cell(0, 0).code, 'a', "the echo keeps its first code");
     r.check_equal_u(r.display().cell(0, 1).code, 'b', "the echo keeps its second code");
@@ -1875,8 +1870,8 @@ inline const std::vector<Case>& all_cases() {
          cases::range_color_background_recolors_only_the_rectangle},
         {"range colour: foreground recolours only the range",
          cases::range_color_foreground_recolors_only_the_rectangle},
-        {"range colour: viewport-relative, clipped and no-op cases",
-         cases::range_color_is_viewport_relative_and_clipped},
+        {"range colour: absolute, ignores the viewport and clips to the grid",
+         cases::range_color_is_absolute_and_ignores_the_viewport},
         {"range colour: leaves editor, cursor and queues alone",
          cases::range_color_leaves_the_editor_cursor_and_queues_alone},
         {"range colour: block carries 16-bit fields above a byte",

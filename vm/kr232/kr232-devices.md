@@ -330,13 +330,14 @@ viewport and homes the cursor to its top-left cell, and the terminal cursor is t
 viewport-clamped absolute position. `COMMAND` 2 re-applies the page's reset control and colour
 values and then runs that clear; it does not widen the viewport. A committed mode change
 installs a new grid and restores the full-grid viewport. Version 5 adds range colour:
-`CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19) carry `row, col, width, height,
-colour`, recolour a rectangle relative to the active viewport's top-left and clipped to
-that viewport (blank cells included), changing only the named colour and keeping each
-cell's code and its other colour. Zero extents and wholly outside rectangles succeed as
-no-ops; `row`, `col`, `width` and `height` are 16-bit quantities in every binding, and
-the cursor, line editor, viewport, current colours and input queues are unchanged. The
-full rules are `krcm/docs/display-abi.md` §6.17–§6.21.
+`CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19) carry `row, col, rows, cols, colour`,
+recolour an absolute grid rectangle clipped only to the full grid (blank cells included),
+changing only the named colour and keeping each cell's code and its other colour. The
+active viewport is ignored. Zero rows or cols and wholly outside rectangles succeed as
+no-ops; `row`, `col`, `rows` and `cols` are 16-bit quantities in every binding, and the
+cursor, line editor, viewport, current colours and input queues are unchanged. The guest
+wrappers take `const struct display_viewport *range` and `uint32_t color`; `NULL` is `-1`.
+The full rules are `krcm/docs/display-abi.md` §6.17–§6.21.
 
 ## 8. Graphics commands — page 9 (`0xFFF09000`)
 

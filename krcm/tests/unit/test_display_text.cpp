@@ -62,7 +62,7 @@ TEST_CASE("range colour primitives recolour absolute rectangles and clip to the 
     display.push_click(1, 2, krcm::display::kButtonLeft);
 
     // Absolute rectangle rows 1..2 by columns 2..4: all cells change, including blanks.
-    display.change_color_bg(1, 2, 3, 2, 0xA1B2C3D4u);
+    display.change_color_bg(1, 2, 2, 3, 0xA1B2C3D4u);
     for (std::uint16_t row = 1; row < 3; ++row) {
         for (std::uint16_t col = 2; col < 5; ++col) {
             CHECK(display.cell(row, col).background == 0xA1B2C3D4u);
