@@ -1597,6 +1597,75 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        add_test(NAME krc_run_kr232_cxx_member_pointer_residual_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_member_pointer_residual_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_member_pointer_residual_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_overload_free_address_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_overload_free_address_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_overload_free_address_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_catch_parameter_shadow_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_catch_parameter_shadow_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_catch_parameter_shadow_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_scalar_new_oom_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_scalar_new_oom_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_scalar_new_oom_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_overload_free_cross_tu
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/main.cpp
+                    "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/defs.cpp"
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_overload_free_cross_tu
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         add_test(NAME krc_run_kr232_cxx_dmi_explicit_initializer_semantics
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -3460,6 +3529,62 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_a.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_b.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_common.cpp"
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cross_tu_global_order
                     -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_member_pointer_residual_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_member_pointer_residual_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_member_pointer_residual_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_overload_free_address_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_overload_free_address_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_overload_free_address_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_catch_parameter_shadow_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_catch_parameter_shadow_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_catch_parameter_shadow_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_scalar_new_oom_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_scalar_new_oom_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_scalar_new_oom_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_overload_free_cross_tu
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/main.cpp
+                    "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/defs.cpp"
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_overload_free_cross_tu
+                    -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         add_test(NAME krc_run_kr216_cxx_dmi_explicit_initializer_semantics
@@ -5893,6 +6018,57 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cross_tu_global_order.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    add_test(NAME krc_link_cxx_member_pointer_residual_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_member_pointer_residual_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_member_pointer_residual_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_overload_free_address_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_overload_free_address_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_overload_free_address_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_catch_parameter_shadow_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_catch_parameter_shadow_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_catch_parameter_shadow_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_scalar_new_oom_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_scalar_new_oom_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_scalar_new_oom_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_overload_free_cross_tu
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/main.cpp
+                "-DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cxx_overload_free_cross_tu/defs.cpp"
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_overload_free_cross_tu.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     add_test(NAME krc_link_cxx_dmi_explicit_initializer_semantics
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -6674,6 +6850,51 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_cross_tu_global_order PROPERTIES
             DEPENDS krc_link_cross_tu_global_order)
+
+        add_test(NAME krc_run_cxx_member_pointer_residual_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_member_pointer_residual_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_member_pointer_residual_semantics PROPERTIES
+            DEPENDS krc_link_cxx_member_pointer_residual_semantics)
+
+        add_test(NAME krc_run_cxx_overload_free_address_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_overload_free_address_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_overload_free_address_semantics PROPERTIES
+            DEPENDS krc_link_cxx_overload_free_address_semantics)
+
+        add_test(NAME krc_run_cxx_catch_parameter_shadow_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_catch_parameter_shadow_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_catch_parameter_shadow_semantics PROPERTIES
+            DEPENDS krc_link_cxx_catch_parameter_shadow_semantics)
+
+        add_test(NAME krc_run_cxx_scalar_new_oom_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_scalar_new_oom_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_scalar_new_oom_semantics PROPERTIES
+            DEPENDS krc_link_cxx_scalar_new_oom_semantics)
+
+        add_test(NAME krc_run_cxx_overload_free_cross_tu
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_overload_free_cross_tu.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_overload_free_cross_tu PROPERTIES
+            DEPENDS krc_link_cxx_overload_free_cross_tu)
 
         add_test(NAME krc_run_cxx_dmi_explicit_initializer_semantics
             COMMAND ${CMAKE_COMMAND}

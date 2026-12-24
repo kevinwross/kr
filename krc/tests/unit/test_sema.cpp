@@ -2105,9 +2105,9 @@ int main() {
         CHECK_FALSE(analyze_cpp(valid, target).had_errors);
     }
 
-    CHECK(analyze_cpp("struct V { virtual int f(int x) { return x; } };\n"
-                      "int main() { auto p = &V::f; return 0; }\n")
-              .had_errors);
+    CHECK_FALSE(analyze_cpp("struct V { virtual int f(int x) { return x; } };\n"
+                            "int main() { auto p = &V::f; return 0; }\n")
+                    .had_errors);
     CHECK(analyze_cpp("struct C { int f(int x) { return x; } int f(double x) { return 0; } };\n"
                       "int main() { C c; auto p = &C::f; return 0; }\n")
               .had_errors);
@@ -2345,9 +2345,102 @@ int main() {
     CHECK(analyze_cpp("struct C { int x; };\n"
                       "int main() { int (C::*p)(int) = &C::x; return 0; }\n")
               .had_errors);
-    // A virtual member address still has no pointer representation.
-    CHECK(analyze_cpp("struct V { virtual int f() { return 1; } };\n"
-                      "typedef int (V::*M)();\n"
-                      "int main() { M m = &V::f; return 0; }\n")
+    // A virtual member address is a member pointer whose call dispatches
+    // through the dynamic object's vtable slot.
+    CHECK_FALSE(analyze_cpp("struct V { virtual int f() { return 1; } };\n"
+                            "typedef int (V::*M)();\n"
+                            "int main() { M m = &V::f; return 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema accepts virtual and dependent member-pointer addresses") {
+    const auto valid = R"SRC(
+struct B {
+    virtual int f(int x) { return x + 1; }
+    virtual int g(int x) const { return x + 2; }
+    virtual ~B() {}
+};
+struct D : B {
+    int f(int x) override { return x + 3; }
+    int g(int x) const override { return x + 4; }
+};
+struct C { int x; int add(int y) { return x + y; } };
+template <class T>
+int read(T& object, int T::*member) { return object.*member; }
+template <class T>
+int call(T& object, int (T::*method)(int), int argument) {
+    return (object.*method)(argument);
+}
+template <class T> struct Holder { int T::*data; int (T::*method)(int); };
+int main() {
+    int (B::*f)(int) = &B::f;
+    int (D::*df)(int) = &D::f;
+    int (B::*g)(int) const = &B::g;
+    D d;
+    B* base = &d;
+    Holder<C> holder;
+    holder.data = &C::x;
+    holder.method = &C::add;
+    C c;
+    c.x = 30;
+    return (base->*f)(1) + (d.*df)(1) + (d.*g)(1) +
+           read(c, holder.data) + call(c, holder.method, 2);
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+    CHECK(analyze_cpp("struct V { virtual int f(int); };\n"
+                      "int main() { auto p = &V::f; return (p == 0); }\n")
+              .had_errors == false);
+    CHECK(analyze_cpp("struct V { virtual int f(int); };\n"
+                      "int main() { int (V::*p)(double) = &V::f; return 0; }\n")
               .had_errors);
+    CHECK(analyze_cpp("template <class T>\n"
+                      "int read(T& object, int T::*member) { return object.*member; }\n"
+                      "int main() { return 0; }\n")
+              .had_errors == false);
+}
+
+TEST_CASE("Sema resolves overloaded free-function addresses") {
+    const auto valid = R"SRC(
+int pick(int x) { return x + 1; }
+double pick(double x) { return x + 0.5; }
+constexpr int choose(int x) { return x; }
+constexpr double choose(double x) { return x + 0.25; }
+int apply(int (*fn)(int), int x) { return fn(x); }
+int main() {
+    int (*pi)(int) = &pick;
+    double (*pd)(double) = &pick;
+    int (*ci)(int) = &choose;
+    double (*cd)(double) = &choose;
+    return apply(&pick, pi(1)) + apply(&choose, ci(2)) +
+           (pd(2.0) == 2.5 ? 0 : 1) + (cd(1.0) == 1.25 ? 0 : 2);
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+    CHECK(analyze_cpp("int f(int);\ndouble f(double);\n"
+                      "int main() { int (*p)(int) = &f; return 0; }\n")
+              .had_errors == false);
+    CHECK(analyze_cpp("int f(int);\ndouble f(double);\n"
+                      "int main() { auto p = &f; return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("int f(int);\n"
+                      "int main() { double (*p)(double) = &f; return 0; }\n")
+              .had_errors);
+    // Ordinary free-function overloads share one symbol family too.
+    const auto ordinary = R"SRC(
+int pick(int x) { return x + 1; }
+double pick(double x) { return x + 0.5; }
+int main() { return pick(1) == 2 && pick(2.0) == 2.5 ? 0 : 1; }
+)SRC";
+    CHECK_FALSE(analyze_cpp(ordinary,
+                            krc::target::TargetId::Kr32)
+                    .had_errors);
 }

@@ -660,6 +660,199 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                     "member.address");
                 return {address, thunk_pointer};
             }
+            if (target->is_virtual) {
+                // A pointer to a virtual member function cannot name one
+                // implementation: the object's dynamic vtable selects it. The
+                // value is a thunk with the ordinary member-pointer signature
+                // (object first) that loads the class's virtual slot and calls
+                // the implementation the object's vtable names.
+                const frontend::RecordInfo* owner_record = nullptr;
+                if (const auto owner_type =
+                        sema_.type_named(target->class_name);
+                    owner_type &&
+                    owner_type->kind == frontend::TypeKind::Record &&
+                    owner_type->record) {
+                    owner_record = owner_type->record.get();
+                }
+                if (!owner_record) {
+                    for (const auto& entry : ir_records_) {
+                        if (entry.second &&
+                            entry.second->tag == target->class_name) {
+                            owner_record = entry.second;
+                            break;
+                        }
+                    }
+                }
+                if (!owner_record) {
+                    error(expression.location,
+                          "virtual member function '" + target->class_name +
+                              "::" + target->method_name +
+                              "' has no record metadata");
+                    return {};
+                }
+                const int slot = virtual_slot_for_method(
+                    *owner_record, method, target->method_name,
+                    target->is_const ? 1 : 0);
+                if (slot < 0) {
+                    error(expression.location,
+                          "virtual member function '" + target->class_name +
+                              "::" + target->method_name +
+                              "' has no vtable slot");
+                    return {};
+                }
+                const auto sanitize = [](std::string_view text) {
+                    std::string result;
+                    for (const auto character : text) {
+                        result.push_back(
+                            std::isalnum(static_cast<unsigned char>(character))
+                                ? character
+                                : '_');
+                    }
+                    return result;
+                };
+                const auto thunk_name =
+                    "__krc_virtual_member_address_" +
+                    sanitize(target->class_name) + "_" +
+                    sanitize(method->name) + "_" + std::to_string(slot);
+                auto* thunk = lookup_function(thunk_name);
+                ir::TypePtr thunk_pointer = nullptr;
+                if (thunk) {
+                    thunk_pointer =
+                        module_->types().pointer_type(thunk->type);
+                } else {
+                    ir::TypePtr thunk_type =
+                        expected_pointer &&
+                                expected_pointer->kind ==
+                                    ir::TypeKind::Pointer &&
+                                expected_pointer->element &&
+                                expected_pointer->element->kind ==
+                                    ir::TypeKind::Function
+                            ? expected_pointer->element
+                            : method->type;
+                    thunk_pointer =
+                        module_->types().pointer_type(thunk_type);
+                    thunk = module_->add_function(
+                        thunk_name, thunk_type, ir::Linkage::Internal, false);
+                    thunk->debug_name =
+                        target->class_name + "::" + target->method_name;
+                    for (std::size_t index = 0;
+                         index < thunk_type->parameters.size(); ++index) {
+                        thunk->add_parameter(
+                            thunk_type->parameters[index],
+                            index == 0
+                                ? "object"
+                                : (index < method->type->parameters.size()
+                                       ? method->type->parameters[index]->name
+                                       : "parameter" +
+                                             std::to_string(index)));
+                    }
+                    const auto previous_function = current_function_;
+                    const auto previous_class = current_class_;
+                    const auto previous_destructor = in_destructor_;
+                    const auto previous_constructor = in_constructor_;
+                    const auto previous_static_method = in_static_method_;
+                    auto* previous_block = builder_.insert_block();
+                    current_function_ = thunk;
+                    current_class_ = nullptr;
+                    in_destructor_ = false;
+                    in_constructor_ = false;
+                    in_static_method_ = false;
+                    begin_synthesized_body(thunk);
+                    auto* entry = thunk->add_block("entry");
+                    builder_.reset_value_names();
+                    builder_.set_insert_point(entry);
+                    auto* self = thunk->parameters[0].get();
+                    const ir::Type* owner_ir =
+                        thunk_type->parameters.empty()
+                            ? nullptr
+                            : thunk_type->parameters[0];
+                    owner_ir = owner_ir &&
+                                       owner_ir->kind ==
+                                           ir::TypeKind::Pointer
+                                   ? owner_ir->element
+                                   : nullptr;
+                    const auto byte_type =
+                        module_->types().int_type(8, false);
+                    const auto pointer_bytes = static_cast<std::int64_t>(
+                        target::get_target(module_->target()).pointer_bits /
+                        8);
+                    auto* zero = module_->constant_int(int_type(), 0);
+                    if (owner_ir && owner_ir->kind == ir::TypeKind::Struct) {
+                        auto* vptr_slot = builder_.create_gep(
+                            owner_ir, self, {zero, zero}, false,
+                            "member.vptr.slot");
+                        vptr_slot->type = module_->types().pointer_type(
+                            module_->types().pointer_type(byte_type));
+                        auto* table = builder_.create_load(
+                            module_->types().pointer_type(byte_type),
+                            vptr_slot, false, 0, "member.vtable");
+                        auto* function_slot = builder_.create_gep(
+                            byte_type, table,
+                            {module_->constant_int(
+                                size_type(),
+                                static_cast<std::int64_t>(slot) *
+                                    pointer_bytes)},
+                            false, "member.vslot");
+                        function_slot->type = module_->types().pointer_type(
+                            module_->types().pointer_type(byte_type));
+                        auto* function = builder_.create_load(
+                            module_->types().pointer_type(byte_type),
+                            function_slot, false, 0, "member.vfn");
+                        auto* callee = builder_.create(
+                            ir::Opcode::BitCast,
+                            module_->types().pointer_type(method->type),
+                            {function}, "member.vfn.ptr");
+                        std::vector<ir::Value*> arguments;
+                        ir::Value* method_self = self;
+                        if (!method->type->parameters.empty() &&
+                            method_self->type !=
+                                method->type->parameters[0]) {
+                            method_self = builder_.create(
+                                ir::Opcode::BitCast,
+                                method->type->parameters[0], {method_self},
+                                "member.virtual.this");
+                        }
+                        arguments.push_back(method_self);
+                        for (std::size_t index = 1;
+                             index < thunk->parameters.size(); ++index) {
+                            ir::Value* argument =
+                                thunk->parameters[index].get();
+                            if (index < method->type->parameters.size()) {
+                                argument = promote(
+                                    argument,
+                                    thunk_type->parameters[index],
+                                    method->type->parameters[index]);
+                            }
+                            arguments.push_back(argument);
+                        }
+                        if (thunk_type->return_type &&
+                            ir::is_void(thunk_type->return_type)) {
+                            create_call_instruction(
+                                callee, std::move(arguments), nullptr,
+                                "virtual.member.call");
+                            builder_.create_ret(nullptr);
+                        } else {
+                            auto* result = create_call_instruction(
+                                callee, std::move(arguments),
+                                thunk_type->return_type,
+                                "virtual.member.call");
+                            builder_.create_ret(result);
+                        }
+                    }
+                    end_synthesized_body();
+                    current_function_ = previous_function;
+                    current_class_ = previous_class;
+                    in_destructor_ = previous_destructor;
+                    in_constructor_ = previous_constructor;
+                    in_static_method_ = previous_static_method;
+                    builder_.set_insert_point(previous_block);
+                    functions_[thunk_name] = thunk;
+                }
+                auto* address = builder_.create(
+                    ir::Opcode::BitCast, thunk_pointer, {thunk},
+                    "member.address");
+                return {address, thunk_pointer};
+            }
             auto* pointer_type = expected_pointer &&
                                          expected_pointer->kind ==
                                              ir::TypeKind::Pointer &&
@@ -678,6 +871,21 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         // is no object address for emit_lvalue to produce. Resolve it through
         // the same path as a bare function identifier so `Fn(&f)`,
         // `bool(&f)` and function-pointer initializers work in executed code.
+        if (const auto target = sema_.function_address_target(expression);
+            !target.empty()) {
+            auto* function = lookup_function(target);
+            if (!function) {
+                function = declaration_for_function(
+                    target, sema_.function_overload_type(target));
+            }
+            if (function) {
+                const auto type =
+                    module_->types().pointer_type(function->type);
+                auto* address = builder_.create(ir::Opcode::BitCast, type,
+                                                {function}, "function.ptr");
+                return {address, type};
+            }
+        }
         if (operand.kind == frontend::AstKind::Identifier) {
             bool is_function = lookup_function(operand.text) != nullptr;
             if (!is_function) {
@@ -990,13 +1198,35 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                                           module_->types().pointer_type(
                                               module_->types().void_type()),
                                           "new.raw");
-        if (array) {
-            auto* is_null = builder_.create_icmp(
-                ir::ICmpPredicate::Eq, call,
-                module_->constant_null(call->type), "new.isnull");
-            emit_conditional_branch(is_null, new_done_block, new_body_block);
-            builder_.set_insert_point(new_body_block);
-        }
+          if (array) {
+              auto* is_null = builder_.create_icmp(
+                  ir::ICmpPredicate::Eq, call,
+                  module_->constant_null(call->type), "new.isnull");
+              emit_conditional_branch(is_null, new_done_block, new_body_block);
+              builder_.set_insert_point(new_body_block);
+          } else {
+              // A scalar allocation also checks the result before running a
+              // value initializer, constructor or vtable store through it. The
+              // null result is the defined OOM answer for every `new` form.
+              // Store the pointer in a result slot before any constructor runs
+              // and reload it after the merge. Volatile keeps the slot in
+              // memory: mem2reg would otherwise turn it into a phi copy after
+              // the constructor, which can observe a clobbered argument register.
+              new_result_slot = builder_.create_alloca(
+                  new_pointer_type, 0, "new.result");
+              builder_.create_store(
+                  module_->constant_null(new_pointer_type), new_result_slot,
+                  true);
+              new_body_block =
+                  current_function_->add_block("new.scalar.body");
+              new_done_block =
+                  current_function_->add_block("new.scalar.done");
+              auto* is_null = builder_.create_icmp(
+                  ir::ICmpPredicate::Eq, call,
+                  module_->constant_null(call->type), "new.isnull");
+              emit_conditional_branch(is_null, new_done_block, new_body_block);
+              builder_.set_insert_point(new_body_block);
+          }
         auto* raw = builder_.create(
             ir::Opcode::BitCast, module_->types().pointer_type(module_->types().int_type(8)),
             {call}, "new.raw.bytes");
@@ -1015,6 +1245,9 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         } else {
             pointer = builder_.create(ir::Opcode::BitCast,
                                       module_->types().pointer_type(type), {call}, "new");
+        }
+        if (!array && new_result_slot) {
+            builder_.create_store(pointer, new_result_slot, true);
         }
         if (array && array_initializer) {
             auto* memset_function =
@@ -1350,12 +1583,14 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 }
             }
         }
-        if (array) {
-            builder_.create_store(pointer, new_result_slot);
+        if (new_result_slot) {
+            if (array) {
+                builder_.create_store(pointer, new_result_slot);
+            }
             builder_.create_br(new_done_block);
             builder_.set_insert_point(new_done_block);
             auto* result = builder_.create_load(
-                new_pointer_type, new_result_slot, false, 0, "new.result");
+                new_pointer_type, new_result_slot, !array, 0, "new.result");
             return {result, new_pointer_type};
         }
         return {pointer, pointer->type};
@@ -5389,6 +5624,10 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         direct_function = lookup_function(target.empty()
                                            ? expression.children[0]->text
                                            : std::string_view(target));
+        if (!direct_function && !target.empty()) {
+            direct_function = declaration_for_function(
+                target, sema_.function_overload_type(target));
+        }
     }
     if (direct_function) {
         const auto intrinsic = matrix_intrinsic(*direct_function);
@@ -8131,5 +8370,3 @@ ir::Value* CIRGen::constant_int(ir::TypePtr type, std::int64_t value) {
 }
 
 }  // namespace krc::irgen
-
-

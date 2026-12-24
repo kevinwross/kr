@@ -117,6 +117,10 @@ struct Type {
     // ordinary function pointer whose first parameter is the class object, so
     // IR generation and the backends need no separate calling convention.
     bool is_member_pointer = false;
+    // A pointer-to-member whose class is a template parameter that is not bound
+    // while the template pattern itself is analysed. Instances rebuild the
+    // member pointer with the real class. Lowering never sees this flag.
+    bool dependent_member_pointer = false;
     std::shared_ptr<RecordInfo> member_class;
     std::int64_t member_adjustment = 0;
 

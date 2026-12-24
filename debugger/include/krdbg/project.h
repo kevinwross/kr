@@ -533,6 +533,17 @@ struct TargetResolutionResult {
 TargetResolutionResult resolve_target_project(const MultiTargetProject& project,
                                               std::string_view target);
 
+// Selects which profile of a multi-target document a host opens or builds. An
+// explicit `required` target (a target-locked VM host or a `--target` request)
+// must be profiled, with no fallback; otherwise `preferred` (the active or last
+// used target) is used when profiled, else the first profile in canonical
+// order. Returns an empty string and fills `error` when no profile can be
+// chosen.
+std::string choose_target_profile(const MultiTargetProject& project,
+                                  std::string_view required,
+                                  std::string_view preferred,
+                                  std::string* error = nullptr);
+
 // Extracts the per-target fields of a single-target Project (the inverse of
 // resolve_target_project for one target).
 TargetProfile target_profile_from_project(const Project& project);

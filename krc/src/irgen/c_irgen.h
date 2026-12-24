@@ -67,7 +67,12 @@ private:
     // `&function`, or either wrapped in a cast to the pointer type. Null when the
     // initialiser is not a compile-time function address.
     [[nodiscard]] ir::Value* constant_function_address(
-        const frontend::AstNode& expression) const;
+        const frontend::AstNode& expression);
+    // An external IR declaration for a function named by a link name Sema
+    // selected (an overload's suffixed symbol in a translation unit that only
+    // saw the prototype), or null when the front-end type is not a function.
+    [[nodiscard]] ir::Function* declaration_for_function(
+        std::string_view name, frontend::TypePtr type);
     void collect_class_methods(const frontend::AstNode& specifiers);
     void collect_out_of_line_method(const frontend::AstNode& definition);
     void record_defaults(ir::Function* function, const frontend::AstNode& declarator);

@@ -3442,13 +3442,47 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
     static_cast<void>(body);
 }
 
+ir::Function* CIRGen::declaration_for_function(std::string_view name,
+                                               frontend::TypePtr type) {
+    if (name.empty() || !type || type->kind != frontend::TypeKind::Function) {
+        return nullptr;
+    }
+    if (auto* existing = lookup_function(name)) {
+        return existing;
+    }
+    const auto ir_type = map_type(type);
+    if (!ir_type || ir_type->kind != ir::TypeKind::Function) {
+        return nullptr;
+    }
+    auto* declaration = module_->add_function(
+        std::string(name), ir_type, ir::Linkage::External, true);
+    declaration->declaration = true;
+    for (std::size_t index = 0; index < ir_type->parameters.size(); ++index) {
+        declaration->add_parameter(ir_type->parameters[index],
+                                   "parameter" + std::to_string(index));
+    }
+    functions_[std::string(name)] = declaration;
+    function_ast_types_[declaration] = type;
+    return declaration;
+}
+
 ir::Value* CIRGen::constant_function_address(
-    const frontend::AstNode& expression) const {
+    const frontend::AstNode& expression) {
     const frontend::AstNode* node = &expression;
     // A cast to a function-pointer type and `&function` both name the same
     // address, so unwrap the wrappers that do not change it.
     bool unwrapped = true;
     while (unwrapped && node != nullptr) {
+        if (const auto target = sema_.function_address_target(*node);
+            !target.empty()) {
+            if (auto* function = lookup_function(target)) {
+                return function;
+            }
+            if (auto* function = declaration_for_function(
+                    target, sema_.function_overload_type(target))) {
+                return function;
+            }
+        }
         unwrapped = false;
         if (node->kind == frontend::AstKind::CastExpression &&
             node->children.size() > 1 && node->children[1]) {

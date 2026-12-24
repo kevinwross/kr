@@ -2926,3 +2926,32 @@ KRDBG_TEST(project_v3_and_v2_document_forms_stay_separate) {
     CHECK(!requested.ok);
     CHECK(has_code(requested.diagnostics, pm::DiagnosticCode::TargetMismatch));
 }
+
+KRDBG_TEST(project_v3_chooses_a_profile_for_a_required_or_preferred_target) {
+    pm::MultiTargetProject project;
+    project.targets["kr232"] = {};
+    project.targets["kr32"] = {};
+
+    // No requirement or hint: the first profile in canonical order.
+    std::string error;
+    CHECK_EQ(pm::choose_target_profile(project, {}, {}, &error),
+             std::string("kr32"));
+    CHECK(error.empty());
+    // A preferred target is used only when profiled.
+    CHECK_EQ(pm::choose_target_profile(project, {}, "kr232", &error),
+             std::string("kr232"));
+    CHECK_EQ(pm::choose_target_profile(project, {}, "kr216", &error),
+             std::string("kr32"));
+    // A required target must be profiled; there is no fallback.
+    CHECK_EQ(pm::choose_target_profile(project, "kr232", "kr32", &error),
+             std::string("kr232"));
+    error.clear();
+    CHECK(pm::choose_target_profile(project, "kr216", "kr32", &error).empty());
+    CHECK(error.find("kr216") != std::string::npos);
+    CHECK(error.find("kr232") != std::string::npos);
+    // An empty document has no profile to choose.
+    error.clear();
+    CHECK(pm::choose_target_profile(pm::MultiTargetProject{}, {}, {}, &error)
+              .empty());
+    CHECK(!error.empty());
+}

@@ -74,8 +74,13 @@ RecentProjectEntry describe_recent_project(std::string_view root);
 struct OpenProjectResult {
     bool ok = false;
     bool legacy = false;
+    // True for a version-3 multi-target document: `multi_project` holds the
+    // whole document and `project` is the resolved profile for the selected
+    // target.
+    bool multi_target = false;
     ProjectLocation location;
     Project project;
+    MultiTargetProject multi_project;
     v1::Project legacy_project;
     Diagnostics diagnostics;
 };
@@ -164,8 +169,16 @@ public:
     // the load succeeded and history writes are enabled. The caller has already
     // run the folder picker; an empty path is an error, and cancellation is the
     // caller's separate refusal case.
+    //
+    // A version-3 document is resolved for one profile: `target` (required when
+    // non-empty: it must be profiled), else `catalog->target` when that target
+    // is profiled, else the first profile in canonical order. A supplied
+    // `catalog` must be for the selected target. `result.project` is the
+    // resolved single-target view and `result.multi_project` the whole document;
+    // the recents entry is recorded for the selected target.
     OpenProjectResult open(std::string_view folder_or_file,
-                           const TargetCatalog* catalog = nullptr);
+                           const TargetCatalog* catalog = nullptr,
+                           std::string_view target = {});
 
     // Legacy shims over project entries. `record(root)` discovers the project
     // file in the existing folder, infers its target when possible and records

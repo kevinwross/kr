@@ -1748,8 +1748,10 @@ std::string resolve_request(std::string_view root_or_file,
 void copy_load_result(ProjectLoad& result, pm::LoadResult& loaded) {
     result.ok = loaded.ok;
     result.legacy = loaded.legacy;
+    result.multi_target = loaded.multi_target;
     result.location = std::move(loaded.location);
     result.project = std::move(loaded.project);
+    result.multi_project = std::move(loaded.multi_project);
     result.legacy_project = std::move(loaded.legacy_project);
     result.diagnostics = std::move(loaded.diagnostics);
 }
@@ -1757,28 +1759,72 @@ void copy_load_result(ProjectLoad& result, pm::LoadResult& loaded) {
 } // namespace
 
 ProjectLoad load_project(std::string_view root_or_file,
-                         const std::filesystem::path& working_directory) {
+                         const std::filesystem::path& working_directory,
+                         std::string_view target) {
     ProjectLoad result;
     const std::string request =
         resolve_request(root_or_file, working_directory, result.diagnostics);
     if (request.empty()) {
         return result;
     }
-    pm::LoadResult loaded = pm::load_project(request);
+    pm::LoadResult probe = pm::load_project(request);
+    if (probe.multi_target) {
+        std::string choice_error;
+        const std::string chosen = pm::choose_target_profile(probe.multi_project, target, {}, &choice_error);
+        if (chosen.empty()) {
+            result.multi_target = true;
+            result.multi_project = std::move(probe.multi_project);
+            result.location = std::move(probe.location);
+            result.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget,
+                                         "target", choice_error);
+            return result;
+        }
+        pm::LoadResult loaded = pm::load_project(request, nullptr, chosen);
+        copy_load_result(result, loaded);
+        return result;
+    }
+    pm::LoadResult loaded = pm::load_project(request, nullptr, target);
     copy_load_result(result, loaded);
     return result;
 }
 
 ProjectLoad load_project(std::string_view root_or_file,
                          const TargetCatalog& catalog,
-                         const std::filesystem::path& working_directory) {
+                         const std::filesystem::path& working_directory,
+                         std::string_view target) {
     ProjectLoad result;
     const std::string request =
         resolve_request(root_or_file, working_directory, result.diagnostics);
     if (request.empty()) {
         return result;
     }
-    pm::LoadResult loaded = pm::load_project(request, &catalog);
+    pm::LoadResult probe = pm::load_project(request);
+    if (probe.multi_target) {
+        std::string choice_error;
+        const std::string chosen = pm::choose_target_profile(probe.multi_project, target, {}, &choice_error);
+        if (chosen.empty()) {
+            result.multi_target = true;
+            result.multi_project = std::move(probe.multi_project);
+            result.location = std::move(probe.location);
+            result.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget,
+                                         "target", choice_error);
+            return result;
+        }
+        if (catalog.target != chosen) {
+            result.multi_target = true;
+            result.multi_project = std::move(probe.multi_project);
+            result.location = std::move(probe.location);
+            result.diagnostics.add_error(
+                pm::DiagnosticCode::TargetMismatch, "target",
+                "the supplied catalog is for target \"" + catalog.target +
+                    "\", not the selected \"" + chosen + "\"");
+            return result;
+        }
+        pm::LoadResult loaded = pm::load_project(request, &catalog, chosen);
+        copy_load_result(result, loaded);
+        return result;
+    }
+    pm::LoadResult loaded = pm::load_project(request, &catalog, target);
     copy_load_result(result, loaded);
     return result;
 }
@@ -1788,7 +1834,8 @@ ProjectBuilder::ProjectBuilder(ToolchainPaths paths)
 
 ProjectLoad ProjectBuilder::load_project(
     std::string_view root_or_file,
-    const std::filesystem::path& working_directory) const {
+    const std::filesystem::path& working_directory,
+    std::string_view target) const {
     ProjectLoad result;
     const std::string request =
         resolve_request(root_or_file, working_directory, result.diagnostics);
@@ -1796,37 +1843,60 @@ ProjectLoad ProjectBuilder::load_project(
         return result;
     }
     // Parse structurally first: a v1 document is returned read-only and has no
-    // target catalog yet; a v2 document names the catalog to resolve.
-    pm::LoadResult loaded = pm::load_project(request);
-    if (!loaded.ok || loaded.legacy) {
-        copy_load_result(result, loaded);
+    // target catalog yet; a v2 document names the catalog to resolve, and a v3
+    // document's profile for `target` (or its first profile) does.
+    pm::LoadResult probe = pm::load_project(request);
+    if (probe.legacy) {
+        copy_load_result(result, probe);
         return result;
     }
+    std::string chosen;
+    if (probe.multi_target) {
+        std::string choice_error;
+        chosen = pm::choose_target_profile(probe.multi_project, target, {},
+                                           &choice_error);
+        if (chosen.empty()) {
+            result.multi_target = true;
+            result.multi_project = std::move(probe.multi_project);
+            result.location = std::move(probe.location);
+            result.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget,
+                                         "target", choice_error);
+            return result;
+        }
+    } else if (!probe.ok) {
+        copy_load_result(result, probe);
+        return result;
+    } else {
+        chosen = probe.project.target;
+    }
     const std::string catalog_path = target_catalog_path_from_sysroot(
-        paths_.sysroot.generic_string(), loaded.project.target);
+        paths_.sysroot.generic_string(), chosen);
     const TargetCatalogLayerPaths layers = catalog_layer_paths(
         paths_.sysroot.generic_string(),
-        paths_.user_config_directory.generic_string(), loaded.location.root,
-        loaded.project.target);
+        paths_.user_config_directory.generic_string(), probe.location.root,
+        chosen);
     TargetCatalogLayeredLoadResult catalog =
         load_target_catalog_layers(layers);
     if (!catalog.ok) {
         const std::string detail =
             first_catalog_error(catalog.diagnostics, catalog_path);
         std::string message = "the target catalog for \"" +
-                              loaded.project.target +
+                              chosen +
                               "\" is not installed at " + catalog_path +
-                              "; new v2 projects for this target are unavailable";
+                              "; projects for this target are unavailable";
         if (!detail.empty()) {
             message += " (" + detail + ")";
         }
-        result.location = std::move(loaded.location);
-        result.diagnostics = std::move(loaded.diagnostics);
+        result.multi_target = probe.multi_target;
+        result.multi_project = std::move(probe.multi_project);
+        result.location = std::move(probe.location);
+        result.diagnostics = std::move(probe.diagnostics);
         result.diagnostics.add_error(pm::DiagnosticCode::UnreadableFile,
                                      "catalog", message);
         return result;
     }
-    pm::LoadResult validated = pm::load_project(request, &catalog.catalog);
+    pm::LoadResult validated = pm::load_project(request, &catalog.catalog,
+                                                chosen);
     copy_load_result(result, validated);
     return result;
 }
@@ -1850,7 +1920,8 @@ ProjectBuildPlan ProjectBuilder::plan(
     // Structural load only: the plan resolves the target catalog itself and
     // reports a missing/invalid catalog in its own diagnostics.
     const ProjectLoad loaded =
-        krdbg::host::load_project(root_or_file, working_directory);
+        krdbg::host::load_project(root_or_file, working_directory,
+                                  options.target);
     if (!loaded.ok) {
         ProjectBuildPlan plan;
         plan.target = options.target;
@@ -2061,7 +2132,8 @@ ProjectBuildResult ProjectBuilder::build(
     std::string_view root_or_file, const ProjectBuildOptions& options,
     ProjectBuildMode mode, const std::filesystem::path& working_directory) const {
     const ProjectLoad loaded =
-        krdbg::host::load_project(root_or_file, working_directory);
+        krdbg::host::load_project(root_or_file, working_directory,
+                                  options.target);
     if (!loaded.ok) {
         ProjectBuildResult result;
         result.plan.target = options.target;
@@ -2147,7 +2219,8 @@ ProjectCleanResult ProjectBuilder::clean(
     std::string_view root_or_file, const ProjectBuildOptions& options,
     const std::filesystem::path& working_directory) const {
     const ProjectLoad loaded =
-        krdbg::host::load_project(root_or_file, working_directory);
+        krdbg::host::load_project(root_or_file, working_directory,
+                                  options.target);
     if (!loaded.ok) {
         ProjectCleanResult result;
         result.target = options.target;

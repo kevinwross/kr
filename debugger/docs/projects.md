@@ -208,12 +208,47 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   written. The PROJECT picker's Open Project/New Project use the same paths,
   including when a source is already loaded.
 
+## Multi-target projects (v3)
+
+A `.krproj` file whose document `version` is 3 is a multi-target project: shared
+name/description/build root/sources/external/build at the top level and a
+`targets` map of per-target profiles (optimization, listings, catalog
+selections, output, entry, base, far-calls, include paths, defines, custom
+objects). Version-2 target-extension files stay single-target; version-1
+`.krproj` remains read-only migration input. The full schema, validation rules
+and API are in [`docs/project-multi-target-v3.md`](../../docs/project-multi-target-v3.md)
+and ADR 0086.
+
+- OPEN PROJECT / Home Edit Project / `--project` / project LOAD choose a profile:
+  a locked VM host or explicit `--target` requires that profile, otherwise the
+  active or recorded target when profiled, else the first canonical profile.
+  Recents keep the canonical path + selected target identity; a recent row's
+  target opens that profile.
+- The editor's Project card shows a profile chip row for a v3 document; clicking
+  a chip switches the active profile (the draft is the resolved single-target
+  view for that target, synced back with `target_profile_from_project`). SAVE
+  writes the whole document as `.krproj`; BUILD / BUILD & DEBUG / CLEAN act on
+  the active profile; BUILD ALL builds every profiled target (active first) and
+  reports one Build row per target without loading; the memory map follows the
+  first successful row.
+- SAVE AS... on a v3 document lists its profiles and writes the whole document
+  as `<root>/<name>.krproj`. On a v2 draft the SAVE AS panel offers
+  `SAVE MULTI (.krproj)`, which creates one profile per installed target by
+  retargeting the draft against each catalog. The New Project wizard keeps
+  creating v2 single-target `<name>.<target>proj` files.
+- A project file root holds one active project: one v2 target-extension file or
+  one v3 `.krproj`; a legacy v1 `.krproj` beside an active project is left in
+  place.
+
 ## Host hooks
 
 `IHostServices` (see [`surface.h`](../include/krdbg/surface.h)) owns all I/O.
 The project-facing hooks are `target_catalog(target, catalog, error)`,
 `choose_source_files_dialog(files, error)`, `choose_folder_dialog`,
-`open_project_dialog`, `open_project`, `save_project`, `save_project_as`,
+`open_project_dialog`, `open_project`, `open_project(root, target, error)` (a
+recents row's explicit profile), `open_multi_project`,
+`save_project`, `save_project_as`, `save_multi_project`,
+`save_multi_project_as`,
 `choose_new_project_folder`, `build_project`, `build_project_external`,
 `project_external_build`, `confirm_project_external_build`,
 `load_project_build(status, error)`, `pending_legacy_migration(file, choices)`,
@@ -231,13 +266,15 @@ validation and the tested interactions.
 ## Tests and goldens
 
 Unit coverage lives in `debugger/tests/`: `test_target_catalog`,
-`test_project` (v2 schema, extensions, validation, retarget, migration),
-`test_project_host` (recents storage, locking, migration, persistence),
+`test_project` (v2 and v3 schema, extensions, validation, retarget, migration,
+profile selection), `test_project_host` (recents storage, locking, migration,
+persistence, v3 open/profile targets),
 `test_image_map`, `test_platform_picker`, `test_host_build` (catalog resolver,
 v2 CLI, migration, recents gating, Build vs Build & Debug, kernel pair,
 single-source catalog resolution and source/project build parity),
 `test_project_builder` (catalog plan/build, cache, fallback, kernel pair,
-startrekng) and `test_surface` / `test_golden` (Home, recents, wizard,
+startrekng, v3 target load selection) and `test_surface` / `test_golden` (Home,
+recents, wizard, v3 profile chips/Save As multi/Build All,
 cards, map, dirty/external prompts, approved mockup goldens). The
 `krdbg_unit` row is the fast unit entry; `krdbg_kr232_stng_external` and
 `krdbg_kr232_stng_native` exercise the migrated startrekng project.

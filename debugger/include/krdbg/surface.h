@@ -302,6 +302,9 @@ struct SurfaceLayout {
     Rect project_editor_defines;
     Rect project_editor_build_debug;
     Rect project_editor_build;
+    // BUILD ALL (multi-target v3 only): builds every profiled target; empty for
+    // a v2 project.
+    Rect project_editor_build_all;
     Rect project_editor_clean;
     // EXTERNAL BUILD; empty when the draft declares no external command.
     Rect project_editor_external;
@@ -313,6 +316,9 @@ struct SurfaceLayout {
     // (retarget_project) and the written extension follows the target.
     Rect project_editor_save_as_panel;
     std::array<Rect, 4> project_editor_save_as_targets{};
+    // SAVE AS multi-target (.krproj) for a v2 draft: one profile per installed
+    // target; hidden for a v3 document (its rows are already profiles).
+    Rect project_editor_save_as_multi;
     Rect project_editor_save_as_confirm;
     Rect project_editor_save_as_cancel;
     // MEMORY MAP panel (Build card, shown after a successful build).
@@ -331,6 +337,10 @@ struct SurfaceLayout {
     Rect project_editor_confirm_save;
     Rect project_editor_confirm_discard;
     Rect project_editor_confirm_cancel;
+    // Multi-target (v3) profile chips on the Project card, one per profiled
+    // target ("(o) kr232" / "( ) kr32"); empty for a v2 project.
+    std::array<Rect, 4> project_editor_profile_rows{};
+    int project_editor_profile_count = 0;
     // External-build confirmation: the argv card and its TRUST & RUN / CANCEL
     // actions (Phase 4A).
     Rect project_editor_external_panel;
@@ -426,6 +436,13 @@ public:
         error = "project folders are not available in this host";
         return false;
     }
+    // Opens one explicit target profile of a multi-target project (a recents
+    // row carries path + target). The default forwards to the two-argument open.
+    virtual bool open_project(const std::string& root,
+                              const std::string& /*target*/,
+                              std::string& error) {
+        return open_project(root, error);
+    }
     virtual bool choose_new_project_folder(std::string& root,
                                            std::string& error) {
         (void)root;
@@ -459,6 +476,12 @@ public:
     // it into a draft. The surface never re-parses the document.
     virtual const project::Project* open_project() const { return nullptr; }
     virtual project::ProjectLocation open_project_location() const { return {}; }
+    // The whole version-3 document when the open project is multi-target; null
+    // for a v2 project. The surface resolves the active profile with
+    // resolve_target_project and writes edits back with target_profile_from_project.
+    virtual const project::MultiTargetProject* open_multi_project() const {
+        return nullptr;
+    }
 
     // Save writes the draft at its current root/file. Save As writes it into the
     // user-picked new root and reports the resulting location; every path is
@@ -478,6 +501,25 @@ public:
                                  project::Diagnostics& /*diagnostics*/,
                                  std::string& error) {
         error = "saving projects is not available in this host";
+        return false;
+    }
+    // Version-3 multi-target saves: the whole document is written as `.krproj`.
+    // `target` is the active profile (the returned single-target view). A
+    // successful save makes the document the open project.
+    virtual bool save_multi_project(const project::MultiTargetProject& /*project*/,
+                                    const std::string& /*target*/,
+                                    const project::ProjectLocation& /*location*/,
+                                    project::Diagnostics& /*diagnostics*/,
+                                    std::string& error) {
+        error = "saving multi-target projects is not available in this host";
+        return false;
+    }
+    virtual bool save_multi_project_as(
+        const project::MultiTargetProject& /*project*/,
+        const std::string& /*target*/, const std::string& /*root*/,
+        project::ProjectLocation& /*location*/,
+        project::Diagnostics& /*diagnostics*/, std::string& error) {
+        error = "saving multi-target projects is not available in this host";
         return false;
     }
 
@@ -881,6 +923,11 @@ public:
     [[nodiscard]] std::string project_editor_name() const;
     // The target badge text and whether a usable catalog backs it.
     [[nodiscard]] std::string project_editor_target() const;
+    // True when the editor's document is a version-3 multi-target project.
+    [[nodiscard]] bool project_editor_multi_target() const;
+    // The profile chips exactly as drawn ("(o) kr232"), canonical target order;
+    // empty for a v2 project. Clicking a chip switches the active profile.
+    [[nodiscard]] std::vector<std::string> project_editor_profile_rows() const;
     [[nodiscard]] bool project_editor_catalog_available() const;
     // The draft's current failure as "field: message" (or the message alone);
     // empty while the draft validates and no action failed.

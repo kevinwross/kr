@@ -1,7 +1,9 @@
 # Multi-target project document v3 (`.krproj`)
 
-**Status:** core implemented 2026-12-23 (G-263(e)); builder, host, save paths and
-editor wiring are scheduled separately. Decision record:
+**Status:** implemented 2026-12-23 (G-263(e), task-35): model, parser/writer,
+validation, discovery and target resolution, wired through project_host, the
+ProjectBuilder, the demo host (open/load/save/recents/CLI) and the editor
+(profile chips, Save As multi-target, Build All). Decision record:
 [ADR 0086](../krc/docs/decisions/0086-multi-target-project-document-v3.md).
 Code: [`debugger/include/krdbg/project.h`](../debugger/include/krdbg/project.h),
 [`debugger/src/core/project.cpp`](../debugger/src/core/project.cpp), tests in
@@ -360,46 +362,70 @@ Discovery classifies a `.krproj` by its `version`:
   lossless v3 representation (v3 sources are shared; selections are catalog
   ids and custom objects are one ordered list).
 
-## 7. Wiring still to do (not part of the core change)
+## 7. Consumer wiring (implemented 2026-12-23, task-35)
 
-The core model/API and tests are implemented. The following call sites still
-consume only v2 and need a separate change (see ADR 0086):
+The core model is wired through every consumer; v2 behaviour and the catalog
+overlay/BuildChain/G-272 changes are unchanged.
 
-1. **`debugger/src/core/project_host.cpp`**:
-   - `infer_target_for_project_file` and `describe_recent_project` call
-     `load_project(file)` without a target. For a v3 file they currently get
-     `!ok`; use `discovered.multi_target` / `loaded.multi_target` with
-     `target_profile_ids(loaded.multi_project)` and the chosen target.
-   - `ProjectHost::open` / `record` / the recents new-project path must carry
-     `multi_target` and `multi_project` (or resolve a target when the caller
-     supplied one) and record recent entries with the selected target.
-2. **`debugger/src/host/project_builder.cpp`**: `load_project(root, working_dir)`
-   first loads structurally with no target and reads `loaded.project.target` to
-   find the catalog. For a v3 file, choose the target first (explicit parameter
-   or locked model), then call `load_project(request, &catalog, target)`; keep
-   the existing resolved-project build plan unchanged.
-3. **`debugger/src/host/build_chain.*` and `debugger/apps/demo/main.cpp`**:
-   - target selection for open/build/save (`target: "kr232"` / active profile),
-     v3 document state alongside the resolved `Project`;
-   - save paths route v3 documents to `save_multi_target_project_file` and v2
-     to `save_project_file`; Save As target switching edits a profile rather
-     than rewriting a v2 document;
-   - recents identity remains canonical path + target.
-4. **`debugger/src/ui/surface.cpp`, `debugger/include/krdbg/surface.h`**: show
-   the project's profiled targets instead of a single target badge; the editor
-   edits the resolved profile for the selected target and writes it back with
-   `target_profile_from_project` into `multi_project.targets[target]`
-   (shared fields stay on the document). Add/remove profile actions need a
-   product decision before UI work.
-5. **`debugger/docs/KRDbgUserGuide.md`, `debugger/docs/projects.md`,
-   `docs/project-workflow-implementation.md`, `gaps.md`** (G-263(e) row): update
-   once UI/host wiring lands; the core schema lives here and in ADR 0086.
+- **project_host** (`debugger/src/core/project_host.cpp`): `describe_recent_project`
+  reports a v3 document's profile ids as its targets and its document name;
+  `ProjectHost::open(folder_or_file, catalog, target)` resolves a v3 profile
+  (the requested `target` is required and must be profiled; otherwise
+  `catalog->target` when profiled, else the first canonical profile) and fills
+  `OpenProjectResult::multi_target` / `multi_project` with the resolved
+  `project`. Recents continue to key on canonical path + selected target.
+  `infer_target_for_project_file` only infers a target for a one-profile v3
+  document; a multi-profile document is a choice, not an inference.
+- **ProjectBuilder** (`debugger/src/host/project_builder.cpp`): `load_project`
+  takes an optional target (`ProjectLoad::multi_target` / `multi_project`
+  added). With no target it resolves the first canonical profile; a non-empty
+  target is required (no fallback). The chosen profile's layered catalog is
+  loaded from the sysroot + user/project overlays and applied/validated, then
+  the result is the same single-target `Project` the existing plan/build code
+  consumes. `plan/build/clean(root, options)` pass `options.target` into that
+  selection.
+- **Demo host / CLI** (`debugger/apps/demo/main.cpp`): `open_project` (on-disk
+  and Home), the `--project` startup, the project `LOAD`/Continue path and the
+  Save/Save As host hooks understand v3. Target selection is: a locked host or
+  explicit `--target` requires that profile; otherwise the recorded/active
+  target when profiled, else the first profile. The whole `MultiTargetProject`
+  is exposed to the surface through `open_multi_project()` and adopted/saved
+  with `save_multi_project` / `save_multi_project_as` (all profiled targets'
+  catalogs resolved for validation/defaults). The active profile's target
+  becomes the active settings target; recents record path + target.
+- **Surface editor** (`debugger/src/ui/surface.cpp`, `surface.h`): a v3
+  document opens with the active profile in the existing draft; the Project
+  card gains a profile chip row (`(o) kr232` / `( ) kr32`) and the Build card
+  gains `BUILD ALL`. Clicking a chip syncs the draft (shared fields + the
+  active target profile via `target_profile_from_project`) into the in-memory
+  document and resolves the newly selected profile with its catalog. SAVE
+  writes the whole document with `save_multi_project`; BUILD / BUILD & DEBUG /
+  CLEAN act on the active profile; BUILD ALL builds each profiled target
+  independently (active first) and reports one Build row per target without
+  loading; the memory map is the first successful row's map. `SAVE AS...`
+  lists the document's profiles for a v3 project and saves the whole document
+  as `<root>/<name>.krproj`.
+- **Creating a multi-target project:** the New Project wizard keeps creating
+  v2 single-target `<name>.<target>proj` documents. For a v2 draft, the SAVE
+  AS panel offers `SAVE MULTI (.krproj)`: it derives one profile per installed
+  target by retargeting the draft against each catalog (unknown selections
+  reset with the existing warnings), applies catalog defaults and writes
+  `<root>/<name>.krproj`. The saved document opens as a multi-target project
+  whose profiles can then be edited/switched individually. Add/remove-profile
+  buttons remain a product decision; the model and save path accept any subset.
+- **v1 migration** is unchanged: legacy `.krproj` files stay read-only and
+  convert to a single-target v2 file + `.bak` through the migration prompt.
+- **Not changed:** `BuildChain` (single-source builds) has no project document
+  and keeps taking its active target from the caller; v2 Save As (target rows,
+  retarget, target extension) is unchanged; the New Project wizard's
+  single-select target UI and its goldens are unchanged; the v2 editor layout
+  is unchanged when the document is not multi-target.
 
 ## 8. Verification
 
-The core is covered by 11 new `KRDBG_TEST` cases in
+The core is covered by 12 new `KRDBG_TEST` cases in
 [`debugger/tests/test_project.cpp`](../debugger/tests/test_project.cpp)
-(37 cases in the file, all passing in an isolated build of
+(38 cases in the file, all passing in an isolated build of
 `project.cpp` + `target_catalog.cpp` + `test_main.cpp` + `test_project.cpp`
 with both MSVC 19.52 `/W4 /WX` and GCC 15.2
 `-Wall -Wextra -Wpedantic -Werror` on an ext4 copy), covering:
@@ -418,6 +444,11 @@ covering:
   refusals (wrong extension, collision, legacy overwrite, bad model);
 - v2 -> v3 promotion and the v2 target-argument contract.
 
-No shared CMake configure/build was run for this core change; the full gate is
-owed when the host/builder/UI wiring lands. The isolated harness is the MSVC
-inner loop for this unit only.
+The consumer wiring adds focused tests in `test_project_host.cpp` (describe/open
+with profile selection and path+target recents), `test_project_builder.cpp`
+(target selection, missing profile, catalog defaults on a chosen profile) and
+`test_surface.cpp` (v3 profile chips + per-profile save, v2 `SAVE MULTI
+(.krproj)` creation, `BUILD ALL`). The whole `krdbg_tests` suite (525 tests,
+including the v2 project, host, builder and golden rows) passes in an isolated
+Windows MSVC Debug configure/build; no shared tree build or commit was made by
+this task. The full Windows/Linux gate is owed by the integrating lead.

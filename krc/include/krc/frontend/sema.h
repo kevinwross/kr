@@ -138,6 +138,9 @@ public:
         // A static member function address is an ordinary function pointer,
         // not a member pointer; no object is prepended at the call.
         bool is_static = false;
+        // A virtual member address needs a dispatch thunk over the dynamic
+        // object's vtable slot, not the address of one implementation.
+        bool is_virtual = false;
     };
     // The class/method an `&Class::method` node resolved to, for IR generation.
     [[nodiscard]] std::optional<MemberAddressTarget> member_address_target(
@@ -155,6 +158,17 @@ public:
         const auto found = function_link_names_.find(&definition);
         return found == function_link_names_.end() ? definition.text
                                                    : found->second;
+    }
+    // The declared function type of an overload entry emitted under `link_name`.
+    // Lets IR generation declare an external overload in a translation unit that
+    // only saw the prototype.
+    [[nodiscard]] TypePtr function_overload_type(std::string_view link_name) const;
+    // The link name selected for an `&overloaded_free_function` expression.
+    [[nodiscard]] std::string function_address_target(
+        const AstNode& expression) const {
+        const auto found = function_address_targets_.find(&expression);
+        return found == function_address_targets_.end() ? std::string{}
+                                                        : found->second;
     }
     [[nodiscard]] TypePtr typeid_operand_type(const AstNode& expression) const {
         const auto found = typeid_operands_.find(&expression);
@@ -663,6 +677,10 @@ private:
     std::unordered_map<std::string, std::vector<TemplateInfo>> specializations_;
     // Template parameter bindings active while an instantiation is analyzed.
     std::unordered_map<std::string, TypePtr> template_bindings_;
+    // Type parameters of the template pattern currently being analysed before
+    // its instances exist, so `T::*` can be represented as a dependent member
+    // pointer instead of failing the pattern pass.
+    std::unordered_set<std::string> active_template_parameters_;
     // Value parameters bound while a pattern's fallback or an instance is
     // analysed, so a bound name folds to its number (ADR 0033).
     std::unordered_map<std::string, long long> template_value_bindings_;
@@ -676,6 +694,7 @@ private:
     std::vector<const AstNode*> instantiations_;
     // The function a call resolves to when the callee is a template name.
     std::unordered_map<const AstNode*, std::string> call_targets_;
+    std::unordered_map<const AstNode*, std::string> function_address_targets_;
     // The overload each member call resolved to, keyed by the call node.
     std::unordered_map<const AstNode*, MemberCallSelection> member_call_selections_;
     std::unordered_map<const AstNode*, MemberAddressTarget> member_address_targets_;

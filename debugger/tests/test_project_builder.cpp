@@ -3386,3 +3386,66 @@ KRDBG_TEST(project_builder_reports_the_overlay_file_on_catalog_error) {
     const std::string overlay = temp.child(".krdbg/targets/kr232/overlay.json");
     CHECK(plan.error.find(overlay) != std::string::npos);
 }
+
+KRDBG_TEST(project_v3_load_selects_the_requested_profile) {
+    TempDir temp;
+    temp.write("multi.krproj", R"json({
+      "format": "krproj", "version": 3, "name": "multi",
+      "sources": ["main.c"],
+      "targets": {
+        "kr32": {"optimization": "-O1"},
+        "kr232": {"optimization": "-Os"}
+      }
+    })json");
+    // Structural load without a target chooses the first canonical profile.
+    const host::ProjectLoad first = host::load_project(temp.text());
+    CHECK(first.ok);
+    CHECK(first.multi_target);
+    if (first.ok) {
+        CHECK_EQ(first.project.target, std::string("kr32"));
+        CHECK_EQ(first.project.optimization, std::string("-O1"));
+        CHECK_EQ(first.multi_project.targets.size(),
+                 static_cast<std::size_t>(2));
+    }
+    // A requested profile is resolved.
+    const host::ProjectLoad requested =
+        host::load_project(temp.text(), fs::path{}, "kr232");
+    CHECK(requested.ok);
+    CHECK(requested.multi_target);
+    if (requested.ok) {
+        CHECK_EQ(requested.project.target, std::string("kr232"));
+        CHECK_EQ(requested.project.optimization, std::string("-Os"));
+    }
+    // A profile that does not exist is refused; there is no fallback.
+    const host::ProjectLoad missing =
+        host::load_project(temp.text(), fs::path{}, "kr216");
+    CHECK(!missing.ok);
+    CHECK(missing.diagnostics.contains(pm::DiagnosticCode::InvalidTarget));
+
+    // ProjectBuilder::load_project applies the chosen profile's catalog defaults.
+    bool have_catalogs = false;
+    const host::ToolchainPaths paths =
+        write_real_catalog_toolchain(temp, have_catalogs);
+    if (!have_catalogs) {
+        return;
+    }
+    const host::ProjectBuilder builder(paths);
+    const host::ProjectLoad loaded =
+        builder.load_project(temp.text(), fs::path{}, "kr232");
+    CHECK(loaded.ok);
+    CHECK(loaded.multi_target);
+    if (loaded.ok) {
+        CHECK_EQ(loaded.project.target, std::string("kr232"));
+        CHECK_EQ(loaded.project.selections.single("runtime"),
+                 std::string("standard"));
+        CHECK_EQ(loaded.multi_project.targets.size(),
+                 static_cast<std::size_t>(2));
+    }
+    const host::ProjectLoad defaulted = builder.load_project(temp.text());
+    CHECK(defaulted.ok);
+    if (defaulted.ok) {
+        CHECK_EQ(defaulted.project.target, std::string("kr32"));
+        CHECK_EQ(defaulted.project.selections.single("runtime"),
+                 std::string("standard"));
+    }
+}

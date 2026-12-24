@@ -725,3 +725,59 @@ KRDBG_TEST(project_host_failed_operations_leave_recents_and_settings_alone) {
     restored.load(reloaded);
     CHECK(restored.recent_entries() == before);
 }
+
+KRDBG_TEST(project_host_describes_and_opens_a_multi_target_project) {
+    TempDir dir;
+    dir.write("multi.krproj", R"json({
+      "format": "krproj", "version": 3, "name": "multi",
+      "sources": ["main.cpp"],
+      "targets": {
+        "kr232": {"optimization": "-Os"},
+        "kr32": {"optimization": "-O1", "listings": true}
+      }
+    })json");
+    const std::string file = dir.child("multi.krproj");
+    const pm::RecentProjectEntry described =
+        pm::describe_recent_project(dir.text());
+    CHECK(described.available);
+    CHECK_EQ(described.name, std::string("multi"));
+    CHECK(described.targets ==
+          std::vector<std::string>({"kr32", "kr232"}));
+
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    // An explicitly requested profile must exist: no fallback to another target.
+    const pm::OpenProjectResult missing =
+        host.open(dir.text(), nullptr, "kr216");
+    CHECK(!missing.ok);
+    CHECK(missing.diagnostics.contains(pm::DiagnosticCode::InvalidTarget));
+
+    // Opening a profile resolves it and records recents as path + target.
+    pm::OpenProjectResult opened = host.open(dir.text(), nullptr, "kr232");
+    CHECK(opened.ok);
+    CHECK(opened.multi_target);
+    CHECK(!opened.legacy);
+    CHECK_EQ(opened.project.target, std::string("kr232"));
+    CHECK_EQ(opened.project.optimization, std::string("-Os"));
+    CHECK_EQ(opened.multi_project.targets.size(),
+             static_cast<std::size_t>(2));
+    CHECK(host.contains_recent(file, "kr232"));
+    CHECK(!host.contains_recent(file, "kr32"));
+
+    // Without a requested target the first canonical profile is chosen.
+    opened = host.open(dir.text());
+    CHECK(opened.ok);
+    CHECK(opened.multi_target);
+    CHECK_EQ(opened.project.target, std::string("kr32"));
+    CHECK(opened.project.listings);
+    CHECK(host.contains_recent(file, "kr32"));
+    CHECK(host.contains_recent(file, "kr232"));
+
+    // A v2 document still opens with no target argument.
+    TempDir v2dir;
+    write_project(v2dir, "kr232", "single");
+    const pm::OpenProjectResult v2 = host.open(v2dir.text());
+    CHECK(v2.ok);
+    CHECK(!v2.multi_target);
+    CHECK_EQ(v2.project.target, std::string("kr232"));
+}

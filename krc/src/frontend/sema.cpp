@@ -45,6 +45,25 @@ bool is_declarator_kind(AstKind kind) {
            kind == AstKind::ArrayDeclarator || kind == AstKind::FunctionDeclarator;
 }
 
+// Adds a template pattern's parameters to the active set for the duration of
+// its pattern analysis, restoring the enclosing set on every return path.
+struct ActiveTemplateParameterGuard {
+    std::unordered_set<std::string>& active;
+    std::unordered_set<std::string> saved;
+
+    ActiveTemplateParameterGuard(std::unordered_set<std::string>& target,
+                                 const std::vector<std::string>& parameters)
+        : active(target), saved(target) {
+        for (const auto& parameter : parameters) {
+            active.insert(parameter);
+        }
+    }
+    ~ActiveTemplateParameterGuard() { active = std::move(saved); }
+    ActiveTemplateParameterGuard(const ActiveTemplateParameterGuard&) = delete;
+    ActiveTemplateParameterGuard& operator=(
+        const ActiveTemplateParameterGuard&) = delete;
+};
+
 // Whether two declarations name the same function type. `declare_ordinary`
 // keeps one symbol per name, so it needs this to tell a C++ overload (a
 // different signature, which is legal) from a redefinition (the same signature
@@ -1089,8 +1108,8 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
 TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
     // A tagged specifier is a class template pattern: remember it, then analyse
     // the unparameterised record as before (ADR 0032).
+    std::vector<std::string> template_parameters;
     {
-        std::vector<std::string> template_parameters;
         std::unordered_set<std::string> record_type_value_parameters;
         for (const auto& label : specifier.labels) {
             constexpr std::string_view prefix = "template-param:";
@@ -1129,6 +1148,8 @@ TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
             templates_.emplace(specifier.text, std::move(info));
         }
     }
+    ActiveTemplateParameterGuard template_parameter_scope(
+        active_template_parameters_, template_parameters);
     const auto& tag = specifier.text;
     std::shared_ptr<RecordInfo> info;
     TypePtr type;
@@ -1860,7 +1881,13 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
             if (std::find(node.labels.begin(), node.labels.end(),
                           "member-pointer") != node.labels.end()) {
                 TypePtr class_type;
-                if (auto* tag = lookup_tag(node.text); tag && tag->type) {
+                bool dependent_class = false;
+                if (const auto binding = template_bindings_.find(node.text);
+                    binding != template_bindings_.end()) {
+                    class_type = binding->second;
+                } else if (active_template_parameters_.count(node.text) != 0) {
+                    dependent_class = true;
+                } else if (auto* tag = lookup_tag(node.text); tag && tag->type) {
                     class_type = tag->type;
                 } else if (auto* symbol = lookup_ordinary(node.text);
                            symbol && symbol->type) {
@@ -1874,6 +1901,28 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
                 }
                 if (!class_type || class_type->kind != TypeKind::Record ||
                     !class_type->record) {
+                    if (dependent_class) {
+                        if (!type || type->kind != TypeKind::Function) {
+                            auto pointer = std::make_shared<Type>(
+                                *pointer_to(std::move(type)));
+                            pointer->is_member_pointer = true;
+                            pointer->dependent_member_pointer = true;
+                            type = std::move(pointer);
+                            break;
+                        }
+                        auto member_function =
+                            std::make_shared<Type>(*type);
+                        member_function->parameters.insert(
+                            member_function->parameters.begin(),
+                            pointer_to(int_type_));
+                        auto pointer = pointer_to(member_function);
+                        auto member_pointer =
+                            std::make_shared<Type>(*pointer);
+                        member_pointer->is_member_pointer = true;
+                        member_pointer->dependent_member_pointer = true;
+                        type = std::move(member_pointer);
+                        break;
+                    }
                     error(node.location,
                           "pointer-to-member class '" + node.text +
                               "' is not a class");
@@ -2803,6 +2852,31 @@ bool Sema::resolve_member_address(const AstNode& expression, TypePtr& result) {
             }
         }
     }
+    // A derived declaration hides a base declaration with the same signature;
+    // only the most-derived one remains in the addressable member set. Without
+    // this, `&D::f` for an override matched both D::f and B::f and was reported
+    // ambiguous although C++ has exactly one member in D's scope.
+    {
+        std::vector<MemberCandidate> visible;
+        for (const auto& candidate : candidates) {
+            bool hidden = false;
+            for (const auto& prior : visible) {
+                if (prior.method->name == candidate.method->name &&
+                    prior.method->is_static == candidate.method->is_static &&
+                    prior.method->is_const == candidate.method->is_const &&
+                    prior.method->type && candidate.method->type &&
+                    same_declared_type(prior.method->type,
+                                       candidate.method->type)) {
+                    hidden = true;
+                    break;
+                }
+            }
+            if (!hidden) {
+                visible.push_back(candidate);
+            }
+        }
+        candidates = std::move(visible);
+    }
     if (candidates.empty()) {
         // No member function of that name: &Class::field names a data member,
         // whose pointer-to-member is an offset into the object.
@@ -2948,12 +3022,6 @@ bool Sema::resolve_member_address(const AstNode& expression, TypePtr& result) {
             return false;
         }
     }
-    if (selected->is_virtual) {
-        error(expression.location,
-              "pointer to virtual member function '" + qualified +
-                  "' is not supported");
-        return false;
-    }
     check_member_access(expression.location, *owner, method_name,
                         selected->access);
     if (selected->is_static) {
@@ -2998,6 +3066,7 @@ bool Sema::resolve_member_address(const AstNode& expression, TypePtr& result) {
     target.class_name = owner->tag;
     target.method_name = method_name;
     target.is_const = selected->is_const;
+    target.is_virtual = selected->is_virtual;
     member_address_targets_[&expression] = std::move(target);
     return true;
 }
@@ -5507,7 +5576,45 @@ void Sema::analyze_declaration(const AstNode& declaration) {
                 }
             }
         }
-        declare_ordinary(std::move(symbol));
+        bool registered_overload_declaration = false;
+        if (cxx_mode_ && kind == SymbolKind::Function &&
+            name.find("::") == std::string::npos && type &&
+            type->kind == TypeKind::Function) {
+            auto* previous = lookup_ordinary(name);
+            if (previous == nullptr ||
+                previous->kind == SymbolKind::Function) {
+                auto& overloads = function_overloads_[name];
+                bool matched = false;
+                for (auto& entry : overloads) {
+                    if (entry.type && same_declared_type(entry.type, type)) {
+                        matched = true;
+                        entry.is_constexpr =
+                            entry.is_constexpr ||
+                            symbol.is_constexpr_function;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    FunctionOverload entry;
+                    entry.type = type;
+                    entry.is_constexpr = symbol.is_constexpr_function;
+                    entry.location = declarator->location;
+                    entry.link_name =
+                        overloads.empty()
+                            ? name
+                            : name + "__ov" +
+                                  std::to_string(overloads.size());
+                    overloads.push_back(std::move(entry));
+                }
+                if (overloads.size() == 1) {
+                    declare_ordinary(std::move(symbol));
+                }
+                registered_overload_declaration = true;
+            }
+        }
+        if (!registered_overload_declaration) {
+            declare_ordinary(std::move(symbol));
+        }
 
         if (has_initializer) {
             if (init->children[1] &&
@@ -5600,6 +5707,18 @@ void Sema::analyze_declaration(const AstNode& declaration) {
     }
 }
 
+TypePtr Sema::function_overload_type(std::string_view link_name) const {
+    for (const auto& [name, entries] : function_overloads_) {
+        static_cast<void>(name);
+        for (const auto& entry : entries) {
+            if (entry.link_name == link_name) {
+                return entry.type;
+            }
+        }
+    }
+    return nullptr;
+}
+
 void Sema::analyze_function_definition(const AstNode& definition) {
 
     // Record the template pattern the parser tagged, then analyze the
@@ -5617,6 +5736,8 @@ void Sema::analyze_function_definition(const AstNode& definition) {
             template_parameters.push_back(label.substr(prefix.size()));
         }
     }
+    ActiveTemplateParameterGuard template_parameter_scope(
+        active_template_parameters_, template_parameters);
     if (!template_parameters.empty() && !definition.text.empty() &&
         templates_.find(definition.text) == templates_.end()) {
         TemplateInfo info;
@@ -5683,11 +5804,18 @@ void Sema::analyze_function_definition(const AstNode& definition) {
     // and calls record the selected link name. Non-constexpr redefinitions keep
     // the ordinary single-symbol diagnostics.
     auto* previous_function = lookup_ordinary(name);
+    const auto has_template_parameters =
+        std::any_of(definition.labels.begin(), definition.labels.end(),
+                    [](const std::string& label) {
+                        return label.rfind("template-param:", 0) == 0 ||
+                               label.rfind("template-value-param:", 0) == 0 ||
+                               label.rfind("template-pack-param:", 0) == 0;
+                    });
     const bool overloadable =
-        is_constexpr_definition && !qualified_member &&
+        cxx_mode_ && !qualified_member &&
+        (!has_template_parameters || is_constexpr_definition) &&
         (previous_function == nullptr ||
-         (previous_function->kind == SymbolKind::Function &&
-          previous_function->is_constexpr_function));
+         previous_function->kind == SymbolKind::Function);
     bool registered = false;
     if (overloadable) {
         auto& overloads = function_overloads_[name];
@@ -5702,6 +5830,8 @@ void Sema::analyze_function_definition(const AstNode& definition) {
             }
             entry.defined = true;
             entry.definition = &definition;
+            entry.is_constexpr =
+                entry.is_constexpr || is_constexpr_definition;
             if (entry.link_name.empty()) {
                 entry.link_name = name;
             }
@@ -5710,7 +5840,9 @@ void Sema::analyze_function_definition(const AstNode& definition) {
                 previous_function->kind == SymbolKind::Function &&
                 same_declared_type(previous_function->type, type)) {
                 previous_function->defined = true;
-                previous_function->is_constexpr_function = true;
+                previous_function->is_constexpr_function =
+                    previous_function->is_constexpr_function ||
+                    is_constexpr_definition;
             }
             registered = true;
             break;
@@ -5719,7 +5851,7 @@ void Sema::analyze_function_definition(const AstNode& definition) {
             FunctionOverload entry;
             entry.type = type;
             entry.defined = true;
-            entry.is_constexpr = true;
+            entry.is_constexpr = is_constexpr_definition;
             entry.definition = &definition;
             entry.location = declarator->location;
             entry.link_name =
@@ -7791,6 +7923,53 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             }
             return pointer_to(void_type_);
         }
+        if (operation == "&" &&
+            expression.children.front()->kind == AstKind::Identifier) {
+            const auto& name = expression.children.front()->text;
+            const auto overloads = function_overloads_.find(name);
+            if (overloads != function_overloads_.end() &&
+                !overloads->second.empty()) {
+                TypePtr target = expected_member_address_type_;
+                while (target && target->is_reference && target->element) {
+                    target = target->element;
+                }
+                const bool function_pointer_target =
+                    target && target->kind == TypeKind::Pointer &&
+                    !target->is_member_pointer && target->element &&
+                    target->element->kind == TypeKind::Function;
+                const FunctionOverload* selected = nullptr;
+                if (function_pointer_target) {
+                    int matches = 0;
+                    for (const auto& entry : overloads->second) {
+                        if (entry.type && entry.type->kind == TypeKind::Function &&
+                            same_declared_type(entry.type, target->element)) {
+                            selected = &entry;
+                            ++matches;
+                        }
+                    }
+                    if (matches != 1) {
+                        error(expression.location,
+                              matches == 0
+                                  ? "no overload of function '" + name +
+                                        "' matches the target pointer type"
+                                  : "address of overloaded function '" + name +
+                                        "' is ambiguous");
+                        return pointer_to(void_type_);
+                    }
+                } else if (overloads->second.size() > 1) {
+                    error(expression.location,
+                          "address of overloaded function '" + name +
+                              "' is ambiguous");
+                    return pointer_to(void_type_);
+                } else {
+                    selected = &overloads->second.front();
+                }
+                function_address_targets_[&expression] = selected->link_name;
+                auto result = pointer_to(selected->type);
+                expression_types_[&expression] = result;
+                return result;
+            }
+        }
         auto operand = analyze_expression(*expression.children.front());
         if (operation == "delete" || operation == "delete[]") {
             return void_type_;
@@ -7877,43 +8056,50 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                       "'" + operation + "' requires a pointer to member function");
                 return int_type_;
             }
-            TypePtr object_type = object;
-            while (object_type && object_type->is_reference &&
-                   object_type->element) {
-                object_type = object_type->element;
-            }
-            if (operation == "->*") {
-                object_type = decay(object_type);
-                if (object_type && object_type->kind == TypeKind::Pointer) {
+            // A template pattern's `T::*` has no bound class yet; the member
+            // pointer is a dependent placeholder and the instance analysis
+            // checks the real object class.
+            if (!member->dependent_member_pointer) {
+                TypePtr object_type = object;
+                while (object_type && object_type->is_reference &&
+                       object_type->element) {
                     object_type = object_type->element;
-                } else {
-                    object_type = nullptr;
                 }
-            }
-            if (!object_type || object_type->kind != TypeKind::Record ||
-                !object_type->record) {
-                error(expression.location,
-                      "'" + operation + "' requires a class object or pointer");
-                return int_type_;
-            }
-            bool compatible = member->member_class == nullptr;
-            for (const RecordInfo* level = object_type->record.get();
-                 level != nullptr && !compatible;
-                 level = level->base && level->base->record
-                             ? level->base->record.get()
-                             : nullptr) {
-                if (member->member_class && level == member->member_class.get()) {
-                    compatible = true;
+                if (operation == "->*") {
+                    object_type = decay(object_type);
+                    if (object_type && object_type->kind == TypeKind::Pointer) {
+                        object_type = object_type->element;
+                    } else {
+                        object_type = nullptr;
+                    }
                 }
-            }
-            if (!compatible) {
-                error(expression.location,
-                      "pointer to member of class '" +
-                          (member->member_class ? member->member_class->tag
-                                                : std::string{}) +
-                          "' cannot be applied to '" + object_type->record->tag +
-                          "'");
-                return int_type_;
+                if (!object_type || object_type->kind != TypeKind::Record ||
+                    !object_type->record) {
+                    error(expression.location,
+                          "'" + operation + "' requires a class object or pointer");
+                    return int_type_;
+                }
+                bool compatible = member->member_class == nullptr;
+                for (const RecordInfo* level = object_type->record.get();
+                     level != nullptr && !compatible;
+                     level = level->base && level->base->record
+                                 ? level->base->record.get()
+                                 : nullptr) {
+                    if (member->member_class &&
+                        level == member->member_class.get()) {
+                        compatible = true;
+                    }
+                }
+                if (!compatible) {
+                    error(expression.location,
+                          "pointer to member of class '" +
+                              (member->member_class
+                                   ? member->member_class->tag
+                                   : std::string{}) +
+                              "' cannot be applied to '" +
+                              object_type->record->tag + "'");
+                    return int_type_;
+                }
             }
             // The expression denotes an unbound member function; a following
             // call binds the object. A non-call use is a function lvalue. For a

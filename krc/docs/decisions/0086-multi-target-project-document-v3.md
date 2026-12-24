@@ -109,11 +109,15 @@ discriminator.
    per-target source add/exclude, runtime/library modes and manual objects
    cannot be represented without dropping or reinterpreting data.
 
-This ADR fixes the document format and the core model/API only
-(`debugger/include/krdbg/project.h`, `debugger/src/core/project.cpp`). The
-builder, host (`project_host`, `apps/demo/main.cpp`), save paths and editor UI
-still consume v2 `Project` objects and must be wired to select a profile and
-route v3 saves through the new functions; that work is scheduled separately.
+The document format and core model/API live in `debugger/include/krdbg/project.h`
+and `debugger/src/core/project.cpp`; task-35 wires them through the host
+(`project_host`, `apps/demo/main.cpp`), `ProjectBuilder` and the editor
+(`surface`): profile selection in open/load/CLI/Save As, recents keyed on path +
+selected target, profile chips in the editor, `SAVE MULTI (.krproj)` creation
+from a v2 draft and `BUILD ALL` over the profiled targets. The builder still
+builds the resolved single-target `Project`; the demo host exposes the whole
+document through `open_multi_project()` and saves it with `save_multi_project` /
+`save_multi_project_as`.
 [`docs/project-multi-target-v3.md`](../../../docs/project-multi-target-v3.md) is
 the schema and integration reference.
 
@@ -126,19 +130,28 @@ the schema and integration reference.
   `load_project` is source-compatible for current callers.
 - `.krproj` now carries two document versions. Tools that only know the
   extension must read `version` (the `project_document_version` helper reads
-  just the envelope); the legacy picker/test wording that treats every
-  `.krproj` as "legacy" is now imprecise but harmless until the UI wiring
-  renames or splits that filter.
+  just the envelope). The legacy project-picker filter still matches every
+  `.krproj` (so it also offers v3 documents); the loader distinguishes them by
+  version and reports v1 as read-only migration input only.
 - A v3 document without a selected target is an error rather than a guess: the
-  host, CLI and recents code must choose a target (the locked model for a VM
-  executable, an explicit selector for `krdbg_demo`) before it can build or
-  edit. `describe_recent_project` / `infer_target_for_project_file` currently
-  get no target from a v3 load and must be updated to use
-  `target_profile_ids` and a chosen target.
+  host, CLI and recents code choose one with `choose_target_profile`: a locked
+  VM host or explicit `--target` requires that profile with no fallback, else
+  the active/recorded target is used when profiled, else the first canonical
+  profile. `describe_recent_project` reports all profile ids as the row's
+  targets; `infer_target_for_project_file` only infers a target for a
+  one-profile document.
 - The v3 validator duplicates no catalog rules: it resolves each profile to a
   `Project` and reuses the v2 catalog validation with a field prefix. The
   structural rules (paths, external coverage, defines, build) are shared with
   v2's helper functions.
+- The editor keeps its single-target draft: the active profile is resolved from
+  the in-memory document and edits are written back with
+  `target_profile_from_project`; shared fields stay on the document.
+  `BUILD`/`BUILD & DEBUG`/`CLEAN` act on the active profile and `BUILD ALL`
+  builds each profile independently without loading. The New Project wizard
+  still creates v2 single-target files; a v2 document's `SAVE AS...` panel
+  offers `SAVE MULTI (.krproj)` (one profile per installed target), so the v2
+  wizard UI and goldens are unchanged.
 - No ABI, compiler, object, image, symbol or KDBG format changes.
 
 ## Alternatives considered

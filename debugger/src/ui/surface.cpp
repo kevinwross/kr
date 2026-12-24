@@ -1236,6 +1236,13 @@ struct DebuggerSurface::Impl {
         bool open = false;
         project::Project draft;
         project::Project saved;
+        // Version-3 multi-target session: the whole document draft and its
+        // saved snapshot. `draft`/`saved` are the active profile's resolved
+        // view; edits are synced into `multi_draft` before a profile switch,
+        // save or dirty check. False/empty for a v2 document.
+        bool multi = false;
+        project::MultiTargetProject multi_draft;
+        project::MultiTargetProject multi_saved;
         project::ProjectLocation location;
         project::Diagnostics diagnostics;
         // The last action failure or the first field diagnostic; empty while the
@@ -1356,6 +1363,9 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] bool project_editor_available() const;
     [[nodiscard]] bool project_editor_visible() const { return editor.open; }
     [[nodiscard]] bool project_editor_dirty() const;
+    [[nodiscard]] project::MultiTargetProject project_editor_multi_current() const;
+    void project_editor_sync_multi();
+    void project_editor_select_profile(const std::string& target);
     // LOAD/OPEN external-project trust: the waiting request the host reported
     // and the TRUST & RUN / CANCEL card over it. The surface never runs the
     // command itself; TRUST & RUN calls the host, which records the trust and
@@ -1441,7 +1451,12 @@ struct DebuggerSurface::Impl {
     bool project_editor_save_as();
     void project_editor_open_save_as();
     void project_editor_confirm_save_as();
+    // v2 -> v3 Save As: one profile per installed target, written as `.krproj`.
+    void project_editor_confirm_save_as_multi();
     void project_editor_run_build(bool clean, bool debug);
+    // BUILD ALL (v3 only): builds every profiled target in canonical order,
+    // active target first; Build only (no load).
+    void project_editor_run_build_all();
     void project_editor_complete_build(
         const std::vector<ProjectBuildStatus>& results,
         const std::string& error, bool clean, bool debug, bool host_ok,
@@ -2341,6 +2356,12 @@ void DebuggerSurface::Impl::recompute_layout() {
         };
         save_button(layout.project_editor_save_as_cancel, "CANCEL");
         save_button(layout.project_editor_save_as_confirm, "CHOOSE FOLDER & SAVE");
+        layout.project_editor_save_as_multi =
+            editor.multi
+                ? Rect{}
+                : Rect{layout.project_editor_save_as_panel.x + 24,
+                       layout.project_editor_save_as_panel.y + save_height - 48,
+                       250, 28};
     }
 
     // The external-build confirmation card shows the expanded argv before
@@ -4204,7 +4225,11 @@ void DebuggerSurface::Impl::home_edit_project(int index) {
     home_message.clear();
     home_message_error = false;
     std::string error;
-    if (!host->open_project(row.entry.path, error)) {
+    const bool opened =
+        row.entry.target.empty()
+            ? host->open_project(row.entry.path, error)
+            : host->open_project(row.entry.path, row.entry.target, error);
+    if (!opened) {
         if (begin_legacy_prompt()) {
             return;
         }
@@ -6267,7 +6292,31 @@ bool DebuggerSurface::Impl::project_editor_available() const {
 }
 
 bool DebuggerSurface::Impl::project_editor_dirty() const {
+    if (editor.multi) {
+        return !(project_editor_multi_current() == editor.multi_saved);
+    }
     return !(editor.draft == editor.saved);
+}
+
+project::MultiTargetProject DebuggerSurface::Impl::project_editor_multi_current()
+    const {
+    project::MultiTargetProject current = editor.multi_draft;
+    current.name = editor.draft.name;
+    current.description = editor.draft.description;
+    current.build_root = editor.draft.build_root;
+    current.sources = editor.draft.sources;
+    current.external = editor.draft.external;
+    current.build = editor.draft.build;
+    current.targets[editor.draft.target] =
+        project::target_profile_from_project(editor.draft);
+    return current;
+}
+
+void DebuggerSurface::Impl::project_editor_sync_multi() {
+    if (!editor.multi) {
+        return;
+    }
+    editor.multi_draft = project_editor_multi_current();
 }
 
 std::string DebuggerSurface::Impl::editor_return_label() const {
@@ -6289,6 +6338,15 @@ void DebuggerSurface::Impl::open_project_editor(int section) {
     editor.open = true;
     editor.draft = *open;
     editor.location = host->open_project_location();
+    if (const project::MultiTargetProject* open_multi =
+            host->open_multi_project();
+        open_multi != nullptr) {
+        editor.multi = true;
+        editor.multi_draft = *open_multi;
+        editor.multi_saved = *open_multi;
+        project_editor_sync_multi();
+        editor.multi_saved = editor.multi_draft;
+    }
     editor.section = std::clamp(section, 0, 4);
     quit_after_editor_close = false;
     project_picker_open = false;
@@ -6323,6 +6381,64 @@ void DebuggerSurface::Impl::open_project_editor(int section) {
     wizard = ProjectWizardState{};
     recompute_layout();
     project_editor_jump_to(editor.section);
+}
+
+void DebuggerSurface::Impl::project_editor_select_profile(
+    const std::string& target) {
+    if (!editor.multi || target.empty() || target == editor.draft.target) {
+        return;
+    }
+    if (editor.multi_draft.targets.find(target) ==
+        editor.multi_draft.targets.end()) {
+        return;
+    }
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    const bool was_dirty = project_editor_dirty();
+    project_editor_sync_multi();
+    const project::TargetResolutionResult resolved =
+        project::resolve_target_project(editor.multi_draft, target);
+    if (!resolved.ok) {
+        editor.error = first_project_error_text(resolved.diagnostics);
+        recompute_layout();
+        return;
+    }
+    editor.draft = resolved.project;
+    const CatalogEntry& entry = catalog_entry(target);
+    editor.has_catalog = entry.ok;
+    editor.catalog = entry.ok ? entry.catalog : TargetCatalog{};
+    editor.catalog_error = entry.error;
+    if (entry.ok) {
+        project::apply_catalog_defaults(editor.draft, editor.catalog);
+        if (!editor.catalog.default_optimization.empty() &&
+            !editor.catalog.supports_optimization(editor.draft.optimization)) {
+            editor.draft.optimization = editor.catalog.default_optimization;
+        }
+    }
+    // The previous profile's build/map state is not this target's artifact.
+    editor.build_results.clear();
+    editor.last_good_images.clear();
+    editor.build_error.clear();
+    editor.build_status.clear();
+    editor.build_log.clear();
+    editor.build_log_scroll = 0;
+    editor.build_log_open = false;
+    editor.map = EditorMapState{};
+    editor.save_as = SaveAsState{};
+    editor.source_selected.clear();
+    editor.source_cursor = -1;
+    editor.external_cursor = -1;
+    editor.object_cursor = -1;
+    editor.error.clear();
+    project_editor_sync_multi();
+    if (!was_dirty) {
+        editor.multi_saved = editor.multi_draft;
+        editor.saved = editor.draft;
+    }
+    (void)project_editor_validate();
+    project_editor_refresh_external();
+    recompute_layout();
 }
 
 void DebuggerSurface::Impl::retain_project_editor_state() {
@@ -6686,7 +6802,9 @@ DebuggerSurface::Impl::editor_save_as_target_rows() const {
                                        ? "(o) "
                                        : "( ) ") +
                        id + "   " + label + "   " +
-                       std::string(project::project_extension_for(id)));
+                       (editor.multi
+                            ? std::string(".krproj")
+                            : std::string(project::project_extension_for(id))));
     }
     return rows;
 }
@@ -7253,7 +7371,16 @@ bool DebuggerSurface::Impl::project_editor_save() {
     }
     project::Diagnostics diagnostics;
     std::string error;
-    if (!host->save_project(editor.draft, editor.location, diagnostics, error)) {
+    bool saved = false;
+    if (editor.multi) {
+        project_editor_sync_multi();
+        saved = host->save_multi_project(editor.multi_draft, editor.draft.target,
+                                         editor.location, diagnostics, error);
+    } else {
+        saved = host->save_project(editor.draft, editor.location, diagnostics,
+                                   error);
+    }
+    if (!saved) {
         if (diagnostics.has_errors()) {
             editor.diagnostics = std::move(diagnostics);
             editor.error = first_project_error_text(editor.diagnostics);
@@ -7262,6 +7389,9 @@ bool DebuggerSurface::Impl::project_editor_save() {
         }
         recompute_layout();
         return false;
+    }
+    if (editor.multi) {
+        editor.multi_saved = editor.multi_draft;
     }
     editor.saved = editor.draft;
     editor.error.clear();
@@ -7278,9 +7408,13 @@ void DebuggerSurface::Impl::project_editor_open_save_as() {
         project_editor_commit_edit();
     }
     editor.save_as = SaveAsState{};
-    editor.save_as.targets = available_targets();
+    editor.save_as.targets = editor.multi
+                                 ? project::target_profile_ids(editor.multi_draft)
+                                 : available_targets();
     if (editor.save_as.targets.empty()) {
-        editor.error = "save as: no target catalog is installed";
+        editor.error = editor.multi
+                           ? "save as: the project has no profile"
+                           : "save as: no target catalog is installed";
         recompute_layout();
         return;
     }
@@ -7297,6 +7431,75 @@ void DebuggerSurface::Impl::project_editor_open_save_as() {
 
 void DebuggerSurface::Impl::project_editor_confirm_save_as() {
     if (!editor.save_as.open) {
+        return;
+    }
+    if (editor.multi) {
+        const int cursor = std::clamp(
+            editor.save_as.cursor, 0,
+            static_cast<int>(editor.save_as.targets.size()) - 1);
+        const std::string chosen =
+            editor.save_as.targets[static_cast<std::size_t>(cursor)];
+        if (!project::has_target_profile(editor.multi_draft, chosen)) {
+            editor.error = "save as: unknown profile \"" + chosen + "\"";
+            editor.save_as.open = false;
+            recompute_layout();
+            return;
+        }
+        project_editor_sync_multi();
+        std::string root;
+        std::string pick_error;
+        if (!host->choose_folder_dialog(root, pick_error)) {
+            editor.save_as.open = false;
+            if (!pick_error.empty()) {
+                editor.error = pick_error;
+            }
+            recompute_layout();
+            return;
+        }
+        if (root.empty()) {
+            editor.save_as.open = false;
+            editor.error = "save as: choose a project folder";
+            recompute_layout();
+            return;
+        }
+        project::ProjectLocation location;
+        std::string error;
+        project::Diagnostics diagnostics;
+        if (!host->save_multi_project_as(editor.multi_draft, chosen, root,
+                                         location, diagnostics, error)) {
+            editor.save_as.open = false;
+            if (diagnostics.has_errors()) {
+                editor.diagnostics = std::move(diagnostics);
+                editor.error = first_project_error_text(editor.diagnostics);
+            } else {
+                editor.error = error.empty() ? "cannot save the project" : error;
+            }
+            recompute_layout();
+            return;
+        }
+        const bool root_changed = location.root != editor.location.root ||
+                                  location.file != editor.location.file;
+        editor.save_as.open = false;
+        editor.location = location;
+        editor.multi_saved = editor.multi_draft;
+        editor.saved = editor.draft;
+        if (root_changed) {
+            editor.map = EditorMapState{};
+            editor.build_results.clear();
+            editor.last_good_images.clear();
+            editor.build_log.clear();
+            editor.build_log_scroll = 0;
+            editor.build_log_open = false;
+            editor.build_error.clear();
+            editor.build_status.clear();
+        }
+        if (chosen != editor.draft.target) {
+            project_editor_select_profile(chosen);
+        }
+        editor.error.clear();
+        editor.build_status = "saved as " + path_basename(location.file);
+        (void)project_editor_validate();
+        recompute_layout();
         return;
     }
     if (editor.save_as.targets.empty()) {
@@ -7409,6 +7612,126 @@ void DebuggerSurface::Impl::project_editor_confirm_save_as() {
     editor.error.clear();
     editor.build_status =
         "saved as " + path_basename(location.file) +
+        (warning.empty() ? std::string() : "   (retarget: " + warning + ")");
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_confirm_save_as_multi() {
+    if (!editor.save_as.open || editor.multi) {
+        return;
+    }
+    project::MultiTargetProject multi =
+        project::multi_target_from_project(editor.draft);
+    std::map<std::string, TargetCatalog> owned;
+    project::TargetCatalogMap catalog_map;
+    project::Diagnostics retarget_diagnostics;
+    for (const std::string& id : available_targets()) {
+        const CatalogEntry& entry = catalog_entry(id);
+        if (!entry.ok) {
+            continue;
+        }
+        auto [it, inserted] = owned.emplace(id, entry.catalog);
+        if (inserted) {
+            catalog_map.emplace(id, &it->second);
+        }
+        if (id == editor.draft.target) {
+            continue;
+        }
+        project::Project candidate = editor.draft;
+        const project::Diagnostics retarget =
+            project::retarget_project(candidate, entry.catalog);
+        for (const project::Diagnostic& item : retarget.items) {
+            retarget_diagnostics.items.push_back(item);
+        }
+        multi.targets[id] = project::target_profile_from_project(candidate);
+    }
+    project::Diagnostics defaults =
+        project::apply_catalog_defaults(multi, catalog_map);
+    if (defaults.has_errors()) {
+        editor.diagnostics = std::move(defaults);
+        editor.error = first_project_error_text(editor.diagnostics);
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    std::string root;
+    std::string pick_error;
+    if (!host->choose_folder_dialog(root, pick_error)) {
+        editor.save_as.open = false;
+        if (!pick_error.empty()) {
+            editor.error = pick_error;
+        }
+        recompute_layout();
+        return;
+    }
+    if (root.empty()) {
+        editor.save_as.open = false;
+        editor.error = "save as: choose a project folder";
+        recompute_layout();
+        return;
+    }
+    project::Diagnostics validation =
+        project::validate_multi_target_project(multi, catalog_map, root);
+    for (const project::Diagnostic& item : retarget_diagnostics.items) {
+        validation.items.push_back(item);
+    }
+    if (validation.has_errors()) {
+        editor.diagnostics = std::move(validation);
+        editor.error = first_project_error_text(editor.diagnostics);
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    project::ProjectLocation location;
+    std::string error;
+    project::Diagnostics save_diagnostics = validation;
+    if (!host->save_multi_project_as(multi, editor.draft.target, root, location,
+                                     save_diagnostics, error)) {
+        editor.save_as.open = false;
+        if (save_diagnostics.has_errors()) {
+            editor.diagnostics = std::move(save_diagnostics);
+            editor.error = first_project_error_text(editor.diagnostics);
+        } else {
+            editor.error = error.empty() ? "cannot save the project" : error;
+        }
+        recompute_layout();
+        return;
+    }
+    const bool root_changed = location.root != editor.location.root ||
+                              location.file != editor.location.file;
+    editor.save_as.open = false;
+    editor.multi = true;
+    editor.multi_draft = multi;
+    editor.multi_saved = multi;
+    const project::TargetResolutionResult resolved =
+        project::resolve_target_project(multi, editor.draft.target);
+    if (resolved.ok) {
+        editor.draft = resolved.project;
+    }
+    editor.saved = editor.draft;
+    editor.location = location;
+    if (root_changed) {
+        editor.map = EditorMapState{};
+        editor.build_results.clear();
+        editor.last_good_images.clear();
+        editor.build_log.clear();
+        editor.build_log_scroll = 0;
+        editor.build_log_open = false;
+        editor.build_error.clear();
+        editor.build_status.clear();
+    }
+    std::string warning;
+    for (const project::Diagnostic& item : retarget_diagnostics.items) {
+        if (item.severity == project::DiagnosticSeverity::Warning) {
+            warning = project::format_diagnostic(item);
+            break;
+        }
+    }
+    editor.error.clear();
+    editor.build_status =
+        "saved as " + path_basename(location.file) + " (" +
+        std::to_string(multi.targets.size()) + " profiles)" +
         (warning.empty() ? std::string() : "   (retarget: " + warning + ")");
     (void)project_editor_validate();
     recompute_layout();
@@ -7545,6 +7868,91 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean, bool debug) {
     editor.build_running = false;
     editor.build_action = ProjectEditorState::BuildAction::None;
     project_editor_complete_build(results, error, clean, debug, ok, false);
+}
+
+void DebuggerSurface::Impl::project_editor_run_build_all() {
+    if (!editor.multi) {
+        return;
+    }
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (!project_editor_validate()) {
+        editor.build_status = "not built: fix the field errors first";
+        recompute_layout();
+        return;
+    }
+    if (editor.draft.build.has_value()) {
+        // The external command is shared by every profile and writes one image:
+        // it runs once for the active profile.
+        project_editor_request_external_build();
+        return;
+    }
+    project_editor_sync_multi();
+    std::vector<std::string> targets =
+        project::target_profile_ids(editor.multi_draft);
+    if (targets.empty()) {
+        editor.error = "the multi-target project has no profile";
+        editor.build_status = "nothing to build";
+        recompute_layout();
+        return;
+    }
+    std::stable_partition(targets.begin(), targets.end(),
+                          [this](const std::string& id) {
+                              return id == editor.draft.target;
+                          });
+    editor.build_action = ProjectEditorState::BuildAction::Build;
+    editor.build_running = true;
+    editor.build_log.clear();
+    editor.build_log_scroll = 0;
+    editor.build_log_open = false;
+    editor.build_status = "building all targets...";
+    recompute_layout();
+    repaint_now();
+    host->set_project_build_progress([this](std::string_view progress) {
+        project_editor_apply_progress(progress);
+    });
+    std::vector<ProjectBuildStatus> combined;
+    std::string error;
+    bool host_ok = true;
+    for (const std::string& target : targets) {
+        const CatalogEntry& entry = catalog_entry(target);
+        const project::TargetResolutionResult resolved =
+            project::resolve_target_project(editor.multi_draft, target);
+        if (!resolved.ok || !entry.ok) {
+            ProjectBuildStatus status;
+            status.target = target;
+            status.error =
+                !entry.ok
+                    ? (entry.error.empty()
+                           ? "the target catalog for \"" + target +
+                                 "\" is unavailable"
+                           : entry.error)
+                    : first_project_error_text(resolved.diagnostics);
+            combined.push_back(std::move(status));
+            continue;
+        }
+        project::Project view = resolved.project;
+        project::apply_catalog_defaults(view, entry.catalog);
+        std::vector<ProjectBuildStatus> results;
+        std::string target_error;
+        const bool ok = host->build_project(view, editor.location, {target},
+                                            false, results, target_error);
+        if (!ok) {
+            host_ok = false;
+        }
+        if (error.empty() && !target_error.empty()) {
+            error = target_error;
+        }
+        for (ProjectBuildStatus& status : results) {
+            combined.push_back(std::move(status));
+        }
+    }
+    host->set_project_build_progress({});
+    editor.build_running = false;
+    editor.build_action = ProjectEditorState::BuildAction::None;
+    project_editor_complete_build(combined, error, false, false, host_ok,
+                                  false);
 }
 
 void DebuggerSurface::Impl::project_editor_run_external_build() {
@@ -7985,6 +8393,7 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         layout.project_editor_remove_object = Rect{};
         layout.project_editor_build_debug = Rect{};
         layout.project_editor_build = Rect{};
+        layout.project_editor_build_all = Rect{};
         layout.project_editor_clean = Rect{};
         layout.project_editor_external = Rect{};
         layout.project_editor_log_button = Rect{};
@@ -8001,6 +8410,10 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         layout.project_editor_object_first = 0;
         layout.project_editor_library_items.clear();
         layout.project_editor_boot_items.clear();
+        for (Rect& row : layout.project_editor_profile_rows) {
+            row = Rect{};
+        }
+        layout.project_editor_profile_count = 0;
     }
     const auto button = [&](Rect& target, int x, int y, std::string_view label,
                             int height = 26) {
@@ -8022,7 +8435,32 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
     set(layout.project_editor_description, card_left, project_top + 114, 620, 24);
     set(layout.project_editor_output, card_left + 660, project_top + 114,
         std::max(120, card_inner - 660), 24);
-    y = project_top + 152 + gap;
+    if (editor.multi) {
+        // Profile chips for a v3 document sit below the Project fields. Only a
+        // multi-target session grows the card; a v2 layout is unchanged.
+        const int chip_y = project_top + 152;
+        int px = card_left;
+        int written = 0;
+        for (const std::string& id :
+             project::target_profile_ids(editor.multi_draft)) {
+            if (written >= static_cast<int>(
+                              layout.project_editor_profile_rows.size())) {
+                break;
+            }
+            const std::string label =
+                (id == editor.draft.target ? "(o) " : "( ) ") + id;
+            const int w =
+                Canvas::text_width(label, FontRole::MonoSmall) + 20;
+            if (assign && fully_visible(chip_y, 22)) {
+                layout.project_editor_profile_rows[static_cast<std::size_t>(
+                    written)] = Rect{px, content_top + chip_y - scroll, w, 22};
+                layout.project_editor_profile_count = written + 1;
+            }
+            px += w + 8;
+            ++written;
+        }
+    }
+    y = project_top + (editor.multi ? 152 + 30 : 152) + gap;
 
     // ---- Card 2: SOURCES ---------------------------------------------------
     editor_anchor_offsets[1] = y;
@@ -8263,6 +8701,10 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         bx += button(layout.project_editor_build_debug, bx, cy,
                      "BUILD & DEBUG") + 8;
         bx += button(layout.project_editor_build, bx, cy, "BUILD") + 8;
+        if (editor.multi) {
+            bx += button(layout.project_editor_build_all, bx, cy,
+                         "BUILD ALL") + 8;
+        }
         bx += button(layout.project_editor_clean, bx, cy, "CLEAN") + 8;
         if (editor.draft.build.has_value()) {
             bx += button(layout.project_editor_external, bx, cy,
@@ -9107,6 +9549,29 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                          FontRole::MonoSmall),
                     ui::theme::kBad, FontRole::MonoSmall);
     }
+    if (editor.multi && layout.project_editor_profile_count > 0) {
+        int index = 0;
+        for (const std::string& id :
+             project::target_profile_ids(editor.multi_draft)) {
+            if (index >= layout.project_editor_profile_count) {
+                break;
+            }
+            const Rect row = layout.project_editor_profile_rows[
+                static_cast<std::size_t>(index)];
+            if (!row.empty()) {
+                const bool selected = id == editor.draft.target;
+                canvas.fill(row, selected ? ui::theme::kPanelAlt
+                                          : ui::theme::kPanel);
+                canvas.frame(row, selected ? ui::theme::kAccent
+                                           : ui::theme::kBorder);
+                canvas.text(row.x + 8, row.y + 4,
+                            (selected ? "(o) " : "( ) ") + id,
+                            selected ? ui::theme::kText : ui::theme::kDim,
+                            FontRole::MonoSmall);
+            }
+            ++index;
+        }
+    }
 
     // ---- SOURCES card ------------------------------------------------------
     draw_card_heading(
@@ -9540,6 +10005,10 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN",
                                 active(ProjectEditorState::BuildAction::Clean));
         }
+        if (!layout.project_editor_build_all.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_build_all,
+                                "BUILD ALL", false);
+        }
         if (!layout.project_editor_external.empty()) {
             draw_chooser_button(canvas, layout.project_editor_external,
                                 "EXTERNAL BUILD", false,
@@ -9716,8 +10185,11 @@ void DebuggerSurface::Impl::draw_project_editor_save_as(Canvas& canvas) {
     canvas.text(left, card.y + 18, "SAVE AS PROJECT", ui::theme::kText,
                 FontRole::UiBold);
     canvas.text(left, card.y + 46,
-                "Choose the target, then the folder. The file extension follows "
-                "the target.",
+                editor.multi
+                    ? "Choose the profile to activate, then the folder. The "
+                      "whole document is saved as .krproj."
+                    : "Choose the target, then the folder. The file extension "
+                      "follows the target.",
                 ui::theme::kDim, FontRole::MonoSmall);
     const std::vector<std::string> rows = editor_save_as_target_rows();
     if (rows.empty()) {
@@ -9743,15 +10215,23 @@ void DebuggerSurface::Impl::draw_project_editor_save_as(Canvas& canvas) {
         const std::string chosen =
             editor.save_as.targets[static_cast<std::size_t>(cursor)];
         std::string file;
-        if (const std::string_view ext = project::project_extension_for(chosen);
-            !ext.empty()) {
+        if (editor.multi) {
+            file = project::resolve_name(editor.draft, editor.location.root) +
+                   ".krproj";
+        } else if (const std::string_view ext =
+                       project::project_extension_for(chosen);
+                   !ext.empty()) {
             file = project::resolve_name(editor.draft, editor.location.root) +
                    std::string(ext);
         }
         canvas.text(left, layout.project_editor_save_as_confirm.y - 24,
                     clip("file: " + file +
-                             "   (selections are revalidated against the chosen "
-                             "target; unknown IDs reset with a warning)",
+                             (editor.multi
+                                  ? "   (the whole document is written; other "
+                                    "profiles are kept)"
+                                  : "   (selections are revalidated against the "
+                                    "chosen target; unknown IDs reset with a "
+                                    "warning)"),
                          card.width - 48, FontRole::MonoSmall),
                     ui::theme::kDim, FontRole::MonoSmall);
     }
@@ -9759,6 +10239,10 @@ void DebuggerSurface::Impl::draw_project_editor_save_as(Canvas& canvas) {
                         false);
     draw_chooser_button(canvas, layout.project_editor_save_as_confirm,
                         "CHOOSE FOLDER & SAVE", true);
+    if (!layout.project_editor_save_as_multi.empty()) {
+        draw_chooser_button(canvas, layout.project_editor_save_as_multi,
+                            "SAVE MULTI (.krproj)", false);
+    }
 }
 
 void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
@@ -10366,6 +10850,11 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             project_editor_confirm_save_as();
             return;
         }
+        if (!layout.project_editor_save_as_multi.empty() &&
+            layout.project_editor_save_as_multi.contains(event.x, event.y)) {
+            project_editor_confirm_save_as_multi();
+            return;
+        }
         if (layout.project_editor_save_as_cancel.contains(event.x, event.y)) {
             editor.save_as.open = false;
             recompute_layout();
@@ -10440,6 +10929,22 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
                       EditorField::BuildRoot) ||
         field_clicked(layout.project_editor_output, EditorField::Output)) {
         return;
+    }
+    if (editor.multi) {
+        const std::vector<std::string> profiles =
+            project::target_profile_ids(editor.multi_draft);
+        for (int index = 0; index < layout.project_editor_profile_count;
+             ++index) {
+            if (layout.project_editor_profile_rows[static_cast<std::size_t>(
+                    index)]
+                .contains(event.x, event.y)) {
+                if (index < static_cast<int>(profiles.size())) {
+                    project_editor_select_profile(
+                        profiles[static_cast<std::size_t>(index)]);
+                }
+                return;
+            }
+        }
     }
 
     // Sources card.
@@ -10605,6 +11110,11 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
     }
     if (layout.project_editor_build.contains(event.x, event.y)) {
         project_editor_run_build(false, false);
+        return;
+    }
+    if (!layout.project_editor_build_all.empty() &&
+        layout.project_editor_build_all.contains(event.x, event.y)) {
+        project_editor_run_build_all();
         return;
     }
     if (layout.project_editor_clean.contains(event.x, event.y)) {
@@ -15231,6 +15741,23 @@ std::string DebuggerSurface::project_editor_name() const {
 
 std::string DebuggerSurface::project_editor_target() const {
     return impl_->editor.draft.target;
+}
+
+bool DebuggerSurface::project_editor_multi_target() const {
+    return impl_->editor.multi;
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_profile_rows() const {
+    std::vector<std::string> rows;
+    if (!impl_->editor.multi) {
+        return rows;
+    }
+    for (const std::string& id :
+         project::target_profile_ids(impl_->editor.multi_draft)) {
+        rows.push_back((id == impl_->editor.draft.target ? "(o) " : "( ) ") +
+                       id);
+    }
+    return rows;
 }
 
 bool DebuggerSurface::project_editor_catalog_available() const {

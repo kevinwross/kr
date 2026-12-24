@@ -379,7 +379,7 @@ The mockup gate (Stage 0) is complete and approved; mockups are under `docs/mock
 - **Recents pollution / privacy:** only the interactive window writes recents; settings failures are non-fatal; no headless/DAP/golden writes; test with isolated settings.
 - **Target mismatch/locked host:** explicit refusal, disabled incompatible rows, no fallback build; test `<vm> dbg` vs `krdbg_demo`.
 - **Map parser coupling:** parser is read-only over the existing map format; keep raw map viewer; malformed map never fails the build; test debug-only classification.
-- **Bloat / scope:** KR32 OS/BIOS loading and catalogs' boot groups stay out of scope as documented owner limitations (no kr32 loader/boot group; no kr216 boot group because there is no kernel/privilege split); user/project catalog overlays are implemented (ADR 0087) and multi-target projects are tracked separately (G-263); the real KR216 printf group is implemented.
+- **Bloat / scope:** KR32 OS/BIOS loading and catalogs' boot groups stay out of scope as documented owner limitations (no kr32 loader/boot group; no kr216 boot group because there is no kernel/privilege split); user/project catalog overlays are implemented (ADR 0087), and multi-target projects are implemented by version-3 `.krproj` documents with a shared top level and a per-target `targets` profile map, wired through the host, builder and editor (G-263(e), ADR 0086, [`project-multi-target-v3.md`](project-multi-target-v3.md)); the real KR216 printf group is implemented.
 
 ## 14. Definition of done
 

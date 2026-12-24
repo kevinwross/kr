@@ -5701,3 +5701,108 @@ KRDBG_TEST(surface_catalog_cache_refreshes_on_host_generation_bump) {
              (std::filesystem::path("project-root") / "examples" / "local.c")
                  .generic_string());
 }
+
+KRDBG_TEST(surface_project_editor_switches_v3_profiles_and_saves_the_document) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    const krdbg::TargetCatalog kr32 = krdbg::test::default_test_catalog("kr32");
+    const krdbg::TargetCatalog kr232 =
+        krdbg::test::default_test_catalog("kr232");
+    krdbg::project::MultiTargetProject multi;
+    multi.name = "multi-surface";
+    multi.sources = {"main.cpp"};
+    multi.targets["kr232"] = {};
+    multi.targets["kr32"] = {};
+    const krdbg::project::TargetCatalogMap catalogs{{"kr32", &kr32},
+                                                    {"kr232", &kr232}};
+    krdbg::project::apply_catalog_defaults(multi, catalogs);
+    const std::string file =
+        (directory.path / "multi-surface.krproj").generic_string();
+    krdbg::project::Diagnostics save_diag;
+    CHECK(krdbg::project::save_multi_target_project_file(file, multi,
+                                                         catalogs, save_diag));
+    const krdbg::project::ProjectLocation location{root, file};
+    const krdbg::project::Project resolved232 =
+        krdbg::project::resolve_target_project(multi, "kr232").project;
+
+    krdbg::test::TestScene scene(true);
+    scene.host.project_open_project = resolved232;
+    scene.host.project_open_multi = multi;
+    scene.host.project_open_location = location;
+    scene.host.opened_project = resolved232;
+    scene.host.opened_multi = multi;
+    scene.host.opened_location = location;
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.surface->project_editor_multi_target());
+    CHECK_EQ(scene.surface->project_editor_target(), std::string("kr232"));
+    CHECK(scene.surface->project_editor_profile_rows() ==
+          std::vector<std::string>({"( ) kr32", "(o) kr232"}));
+    CHECK_EQ(scene.surface->layout().project_editor_profile_count, 2);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // Switching the active profile resolves that target and its catalog.
+    click_rect(scene, scene.surface->layout().project_editor_profile_rows[0]);
+    CHECK_EQ(scene.surface->project_editor_target(), std::string("kr32"));
+    CHECK(scene.surface->project_editor_profile_rows()[0].find("(o)") == 0);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // Edit the kr32 profile only, then Save writes the whole document.
+    click_editor_anchor(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_listings);
+    CHECK(scene.surface->project_editor_dirty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_multi_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK_EQ(scene.host.saved_multi_projects.size(),
+             static_cast<std::size_t>(1));
+    const krdbg::project::MultiTargetProject& saved =
+        scene.host.saved_multi_projects.back();
+    CHECK_EQ(saved.targets.size(), static_cast<std::size_t>(2));
+    CHECK(saved.targets.at("kr32").listings);
+    CHECK(!saved.targets.at("kr232").listings);
+    CHECK_EQ(saved.name, std::string("multi-surface"));
+    CHECK(saved.sources == std::vector<std::string>({"main.cpp"}));
+}
+
+KRDBG_TEST(surface_project_editor_saves_v2_as_multi_and_builds_all_profiles) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+    CHECK(scene.surface->layout().project_editor_build_all.empty());
+    CHECK(!scene.surface->project_editor_multi_target());
+
+    // Save As offers the multi-target .krproj alongside the v2 target rows.
+    click_rect(scene, scene.surface->layout().project_editor_save_as);
+    CHECK(scene.surface->project_editor_save_as_visible());
+    CHECK(!scene.surface->layout().project_editor_save_as_multi.empty());
+    CHECK_EQ(scene.surface->project_editor_save_as_target_rows().size(), 3U);
+    SurfaceTempDir target_dir;
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = target_dir.text();
+    click_rect(scene, scene.surface->layout().project_editor_save_as_multi);
+    CHECK_EQ(scene.host.save_multi_project_as_calls, 1);
+    CHECK(scene.surface->project_editor_multi_target());
+    CHECK(scene.surface->project_editor_profile_rows().size() ==
+          static_cast<std::size_t>(3));
+    CHECK(scene.host.opened_location.file.find(".krproj") != std::string::npos);
+    CHECK(std::filesystem::exists(scene.host.opened_location.file));
+    CHECK_EQ(scene.host.saved_multi_projects.back().targets.size(),
+             static_cast<std::size_t>(3));
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // BUILD ALL builds each profiled target independently and reports one row
+    // per target; it does not load.
+    const int before = scene.host.build_project_calls;
+    click_rect(scene, scene.surface->layout().project_editor_build_all);
+    CHECK_EQ(scene.host.build_project_calls - before, 3);
+    CHECK_EQ(scene.surface->project_editor_build_results().size(),
+             static_cast<std::size_t>(3));
+    CHECK(scene.surface->project_editor_build_status().find("succeeded") !=
+          std::string::npos);
+    CHECK_EQ(scene.host.load_project_build_calls, 0);
+    CHECK(scene.surface->project_editor_map_visible());
+}

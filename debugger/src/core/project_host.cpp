@@ -433,6 +433,13 @@ std::string infer_target_for_project_file(const std::string& file) {
         return std::string(extension_target);
     }
     const LoadResult loaded = load_project(file);
+    if (loaded.multi_target) {
+        // A multi-target document's target is a choice, not an inference: only
+        // a one-profile document names a single target.
+        const std::vector<std::string> profiles =
+            target_profile_ids(loaded.multi_project);
+        return profiles.size() == 1 ? profiles[0] : std::string();
+    }
     if (!loaded.ok) {
         return {};
     }
@@ -497,6 +504,12 @@ RecentProjectEntry describe_recent_project(std::string_view root) {
     }
     entry.name = leaf_name(entry.root);
     const LoadResult loaded = load_project(entry.root);
+    if (loaded.multi_target) {
+        entry.available = true;
+        entry.name = resolve_name(loaded.multi_project, loaded.location.root);
+        entry.targets = target_profile_ids(loaded.multi_project);
+        return entry;
+    }
     if (!loaded.ok) {
         return entry;
     }
@@ -769,21 +782,88 @@ std::vector<RecentProjectEntry> ProjectHost::recent_projects() const {
 }
 
 OpenProjectResult ProjectHost::open(std::string_view folder_or_file,
-                                    const TargetCatalog* catalog) {
+                                    const TargetCatalog* catalog,
+                                    std::string_view target) {
     OpenProjectResult result;
     if (folder_or_file.empty()) {
         result.diagnostics.add_error(DiagnosticCode::RootNotFound, "",
                                      "the project folder must not be empty");
         return result;
     }
-    LoadResult loaded = load_project(folder_or_file, catalog);
+    LoadResult probe = load_project(folder_or_file, nullptr);
+    if (probe.legacy) {
+        // A legacy v1 document never needs a target catalog; return it read-only
+        // for the migration prompt exactly as before.
+        result.diagnostics = std::move(probe.diagnostics);
+        result.location = probe.location;
+        result.legacy = true;
+        result.legacy_project = std::move(probe.legacy_project);
+        result.ok = true;
+        return result;
+    }
+    if (probe.multi_target) {
+        std::string chosen;
+        std::string choice_error;
+        if (!target.empty()) {
+            chosen = choose_target_profile(probe.multi_project, target, {},
+                                           &choice_error);
+        } else if (catalog != nullptr &&
+                   has_target_profile(probe.multi_project, catalog->target)) {
+            chosen = catalog->target;
+        } else {
+            chosen = choose_target_profile(probe.multi_project, {}, {},
+                                           &choice_error);
+        }
+        if (chosen.empty()) {
+            result.diagnostics = std::move(probe.diagnostics);
+            result.diagnostics.add_error(
+                DiagnosticCode::InvalidTarget, "target",
+                choice_error.empty()
+                    ? "the multi-target project has no selectable target"
+                    : choice_error);
+            result.location = probe.location;
+            result.multi_target = true;
+            result.multi_project = std::move(probe.multi_project);
+            return result;
+        }
+        if (catalog != nullptr && catalog->target != chosen) {
+            result.diagnostics.add_error(
+                DiagnosticCode::TargetMismatch, "target",
+                "the supplied catalog is for target \"" + catalog->target +
+                    "\", not the selected \"" + chosen + "\"");
+            result.location = probe.location;
+            return result;
+        }
+        LoadResult loaded = load_project(folder_or_file, catalog, chosen);
+        result.diagnostics = std::move(loaded.diagnostics);
+        result.location = loaded.location;
+        result.multi_target = true;
+        result.multi_project = std::move(loaded.multi_project);
+        if (!loaded.ok) {
+            return result;
+        }
+        result.project = std::move(loaded.project);
+        result.ok = true;
+        if (!result.legacy && recent_writes_) {
+            record_entry(RecentEntry{RecentEntryKind::Project,
+                                     result.location.file,
+                                     result.project.target},
+                         nullptr);
+        }
+        return result;
+    }
+    LoadResult loaded = load_project(folder_or_file, catalog,
+                                     target.empty() ? std::string_view{}
+                                                    : target);
     result.diagnostics = std::move(loaded.diagnostics);
     result.location = loaded.location;
     result.legacy = loaded.legacy;
+    result.multi_target = loaded.multi_target;
     if (!loaded.ok) {
         return result;
     }
     result.project = std::move(loaded.project);
+    result.multi_project = std::move(loaded.multi_project);
     result.legacy_project = std::move(loaded.legacy_project);
     result.ok = true;
     // History only follows a project that opened for editing; a legacy document

@@ -188,7 +188,12 @@ struct ProjectLoad {
     // True for a readable v1 document: `project` is empty and `legacy_project`
     // holds the read-only model the migration prompt converts.
     bool legacy = false;
+    // True for a version-3 multi-target document: `multi_project` holds the
+    // whole document and `project` is the resolved profile for the selected
+    // target.
+    bool multi_target = false;
     project::Project project;
+    project::MultiTargetProject multi_project;
     project::v1::Project legacy_project;
     project::ProjectLocation location;
     project::Diagnostics diagnostics;
@@ -199,7 +204,8 @@ struct ProjectLoad {
 // read-only. This is the load-only path for resolving an image without a
 // toolchain, and the loader used by clean.
 ProjectLoad load_project(std::string_view root_or_file,
-                         const std::filesystem::path& working_directory = {});
+                         const std::filesystem::path& working_directory = {},
+                         std::string_view target = {});
 
 // Discovery plus loading with the target catalog: catalog defaults are applied
 // and the full catalog rules (optimization, selections, listings) are validated.
@@ -207,7 +213,8 @@ ProjectLoad load_project(std::string_view root_or_file,
 // chosen catalog.
 ProjectLoad load_project(std::string_view root_or_file,
                          const TargetCatalog& catalog,
-                         const std::filesystem::path& working_directory = {});
+                         const std::filesystem::path& working_directory = {},
+                         std::string_view target = {});
 
 // The outcome of planning the project without running anything. `commands` and
 // `artifacts` are the resolved argv arrays and paths, which is what the UI shows
@@ -295,11 +302,15 @@ public:
     explicit ProjectBuilder(ToolchainPaths paths);
 
     // Resolves the target catalog from the toolchain sysroot, loads and validates.
-    // A v2 project needs that catalog (a missing catalog is reported naming its
-    // expected path); a v1 document is returned read-only without one.
+    // A project needs that catalog (a missing catalog is reported naming its
+    // expected path); a v1 document is returned read-only without one. For a
+    // version-3 multi-target document `target` selects the profile (empty uses
+    // the first profile in canonical order), and `multi_project` carries the
+    // whole document.
     [[nodiscard]] ProjectLoad load_project(
         std::string_view root_or_file,
-        const std::filesystem::path& working_directory = {}) const;
+        const std::filesystem::path& working_directory = {},
+        std::string_view target = {}) const;
 
     [[nodiscard]] ProjectBuildPlan plan(
         const project::Project& project,

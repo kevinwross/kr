@@ -856,7 +856,11 @@ public:
             !parent.empty() && std::filesystem::is_directory(parent, code) &&
             !code;
         if (entry.kind == krdbg::RecentEntryKind::Project) {
-            return load_callback(entry.path, error);
+            const std::string saved_hint = load_target_hint_;
+            load_target_hint_ = entry.target;
+            const bool loaded = load_callback(entry.path, error);
+            load_target_hint_ = saved_hint;
+            return loaded;
         }
         if (entry.kind == krdbg::RecentEntryKind::Source) {
             if (entry.target.empty()) {
@@ -1039,6 +1043,24 @@ public:
                        const krdbg::project::ProjectLocation& location,
                        bool record) {
         opened_project_ = project;
+        opened_multi_.reset();
+        opened_location_ = location;
+        project_directory_ = location.root;
+        load_directory_ = location.root;
+        invalidate_catalog_cache();
+        if (record) {
+            note_recent(krdbg::RecentEntryKind::Project, location.file,
+                        project.target);
+        }
+    }
+    // Adopts a version-3 document: the resolved profile is the exposed
+    // single-target view and the whole document is kept for the editor.
+    void adopt_multi_project(const krdbg::project::MultiTargetProject& multi,
+                             const krdbg::project::Project& project,
+                             const krdbg::project::ProjectLocation& location,
+                             bool record) {
+        opened_project_ = project;
+        opened_multi_ = multi;
         opened_location_ = location;
         project_directory_ = location.root;
         load_directory_ = location.root;
@@ -1083,12 +1105,16 @@ public:
         return open_project(file, error);
     }
 
-    // OPEN PROJECT: discovery, full v2 validation against the target's installed
-    // catalog, and the recents update. The project's target is authoritative and
-    // becomes the active target; this action does not build or load an image. A
-    // legacy v1 document is never converted implicitly: it leaves the migration
-    // prompt pending and reports why nothing opened yet.
-    bool open_project(const std::string& folder_or_file, std::string& error) override {
+    // OPEN PROJECT: discovery, full validation against the selected target's
+    // installed catalog, and the recents update. The project's target (or the
+    // chosen v3 profile) becomes the active target; this action does not build
+    // or load an image. A legacy v1 document is never converted implicitly: it
+    // leaves the migration prompt pending and reports why nothing opened yet.
+    // `explicit_target` is a profile request (a recents row's target); empty
+    // uses the locked target when there is one, else the active profile.
+    bool open_project_with_target(const std::string& folder_or_file,
+                                  const std::string& explicit_target,
+                                  std::string& error) {
         error.clear();
         pending_legacy_.reset();
         const krdbg::project::DiscoveryResult discovered =
@@ -1115,35 +1141,54 @@ public:
                                    legacy.legacy_project, error);
             return false;
         }
-        // Read once without the catalog to learn the single target, then load
-        // again with its catalog so selections, optimization and defaults are
-        // fully validated before the project is adopted.
+        // Read once without the catalog to learn the target/profile, then load
+        // again with that target's catalog so selections, optimization and
+        // defaults are fully validated before the project is adopted.
         const krdbg::project::LoadResult structural =
             krdbg::project::load_project(discovered.location.file, nullptr);
-        if (!structural.ok) {
+        std::string target;
+        if (structural.multi_target) {
+            const std::string required = explicit_target.empty()
+                                             ? required_load_target()
+                                             : explicit_target;
+            const std::string preferred =
+                explicit_target.empty() ? active_target_ : std::string{};
+            std::string choice_error;
+            target = krdbg::project::choose_target_profile(
+                structural.multi_project, required, preferred, &choice_error);
+            if (target.empty()) {
+                error = choice_error.empty()
+                            ? "the multi-target project has no selectable target"
+                            : choice_error;
+                return false;
+            }
+        } else if (!structural.ok) {
             error = krdbg::project::first_project_error(
                 structural.diagnostics);
             if (error.empty()) {
                 error = "cannot load project " + discovered.location.file;
             }
             return false;
+        } else {
+            target = structural.project.target;
         }
         const CatalogProjectRootScope catalog_root_scope(
             *this, discovered.location.root);
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
-        if (!target_catalog(structural.project.target, catalog,
+        if (!target_catalog(target, catalog,
                             catalog_error)) {
             error = catalog_error;
             return false;
         }
         if (target_locked_ && !locked_target_.empty() &&
-            structural.project.target != locked_target_) {
-            error = target_conflict_message(structural.project.target);
+            target != locked_target_) {
+            error = target_conflict_message(target);
             return false;
         }
         const krdbg::project::LoadResult loaded =
-            krdbg::project::load_project(discovered.location.file, &catalog);
+            krdbg::project::load_project(discovered.location.file, &catalog,
+                                         target);
         if (!loaded.ok) {
             error = krdbg::project::first_project_error(loaded.diagnostics);
             if (error.empty()) {
@@ -1151,13 +1196,27 @@ public:
             }
             return false;
         }
-        adopt_project(loaded.project, loaded.location, true);
+        if (loaded.multi_target) {
+            adopt_multi_project(loaded.multi_project, loaded.project,
+                                loaded.location, true);
+        } else {
+            adopt_project(loaded.project, loaded.location, true);
+        }
         std::string activate_error;
         if (!activate_target(loaded.project.target, loaded.location.root,
                              activate_error)) {
             show_error("settings: " + activate_error);
         }
         return true;
+    }
+    bool open_project(const std::string& folder_or_file,
+                      std::string& error) override {
+        return open_project_with_target(folder_or_file, {}, error);
+    }
+    bool open_project(const std::string& folder_or_file,
+                      const std::string& target,
+                      std::string& error) override {
+        return open_project_with_target(folder_or_file, target, error);
     }
 
     const std::optional<krdbg::project::Project>& opened_project() const {
@@ -1244,14 +1303,23 @@ public:
     // The project a `--project` run opened. OPEN PROJECT and the PROJECTS rows
     // set this too, through open_project()/open_project_as() below.
     void set_open_project(const krdbg::project::Project& project,
-                          const krdbg::project::ProjectLocation& location) {
+                          const krdbg::project::ProjectLocation& location,
+                          const krdbg::project::MultiTargetProject* multi = nullptr) {
         opened_project_ = project;
         opened_location_ = location;
+        if (multi != nullptr) {
+            opened_multi_ = *multi;
+        } else {
+            opened_multi_.reset();
+        }
         invalidate_catalog_cache();
     }
 
     const krdbg::project::Project* open_project() const override {
         return opened_project_.has_value() ? &*opened_project_ : nullptr;
+    }
+    const krdbg::project::MultiTargetProject* open_multi_project() const override {
+        return opened_multi_.has_value() ? &*opened_multi_ : nullptr;
     }
     krdbg::project::ProjectLocation open_project_location() const override {
         return opened_location_;
@@ -1352,6 +1420,126 @@ public:
         // follow it.
         std::string activate_error;
         if (!activate_target(project.target, root, activate_error)) {
+            show_error("settings: " + activate_error);
+        }
+        return true;
+    }
+
+    // Resolves the installed/overlay catalogs for every profiled target of a v3
+    // document. Missing catalogs are skipped: the writer then validates that
+    // profile structurally only.
+    void resolve_project_catalogs(
+        const krdbg::project::MultiTargetProject& project,
+        std::map<std::string, krdbg::TargetCatalog>& owned,
+        krdbg::project::TargetCatalogMap& catalogs) const {
+        for (const std::string& id :
+             krdbg::project::target_profile_ids(project)) {
+            krdbg::TargetCatalog catalog;
+            std::string ignored;
+            if (target_catalog(id, catalog, ignored)) {
+                auto [it, inserted] = owned.emplace(id, std::move(catalog));
+                if (inserted) {
+                    catalogs.emplace(id, &it->second);
+                }
+            }
+        }
+    }
+
+    // Version-3 Save: the surface synced the resolved draft into the whole
+    // document. Write it as `.krproj` with every profiled target's catalog
+    // (catalog defaults + selection validation), then adopt the active profile.
+    bool save_multi_project(const krdbg::project::MultiTargetProject& project,
+                            const std::string& target,
+                            const krdbg::project::ProjectLocation& location,
+                            krdbg::project::Diagnostics& diagnostics,
+                            std::string& error) override {
+        error.clear();
+        const CatalogProjectRootScope catalog_root_scope(*this, location.root);
+        std::map<std::string, krdbg::TargetCatalog> owned;
+        krdbg::project::TargetCatalogMap catalogs;
+        resolve_project_catalogs(project, owned, catalogs);
+        krdbg::project::ProjectLocation target_location = location;
+        if (target_location.file.empty()) {
+            target_location.file = krdbg::project::resolve_project_file(
+                project, target_location.root);
+        }
+        if (target_location.file.empty() ||
+            !krdbg::project::save_multi_target_project_file(
+                target_location.file, project, catalogs, diagnostics)) {
+            error = krdbg::project::first_project_error(diagnostics);
+            if (error.empty()) {
+                error = "cannot write the project file";
+            }
+            return false;
+        }
+        const krdbg::project::TargetResolutionResult resolved =
+            krdbg::project::resolve_target_project(project, target);
+        if (!resolved.ok) {
+            error = krdbg::project::first_project_error(resolved.diagnostics);
+            return false;
+        }
+        opened_project_ = resolved.project;
+        opened_multi_ = project;
+        opened_location_ = target_location;
+        project_directory_ = target_location.root;
+        load_directory_ = target_location.root;
+        invalidate_catalog_cache();
+        note_recent(krdbg::RecentEntryKind::Project, target_location.file,
+                    target);
+        return true;
+    }
+
+    bool save_multi_project_as(const krdbg::project::MultiTargetProject& project,
+                               const std::string& target,
+                               const std::string& new_root,
+                               krdbg::project::ProjectLocation& location,
+                               krdbg::project::Diagnostics& diagnostics,
+                               std::string& error) override {
+        error.clear();
+        const std::string root =
+            krdbg::project::canonical_project_root(new_root);
+        std::error_code code;
+        if (root.empty() ||
+            !std::filesystem::is_directory(std::filesystem::path(root), code) ||
+            code) {
+            error = "\"" + new_root + "\" is not an existing project folder";
+            return false;
+        }
+        if (target_locked_ && !locked_target_.empty() &&
+            target != locked_target_) {
+            error = target_conflict_message(target);
+            return false;
+        }
+        const CatalogProjectRootScope catalog_root_scope(*this, root);
+        std::map<std::string, krdbg::TargetCatalog> owned;
+        krdbg::project::TargetCatalogMap catalogs;
+        resolve_project_catalogs(project, owned, catalogs);
+        location.root = root;
+        location.file = krdbg::project::resolve_project_file(project, root);
+        if (location.file.empty() ||
+            !krdbg::project::save_multi_target_project_file(
+                location.file, project, catalogs, diagnostics)) {
+            error = krdbg::project::first_project_error(diagnostics);
+            if (error.empty()) {
+                error = "cannot write the project file";
+            }
+            return false;
+        }
+        const krdbg::project::TargetResolutionResult resolved =
+            krdbg::project::resolve_target_project(project, target);
+        if (!resolved.ok) {
+            error = krdbg::project::first_project_error(resolved.diagnostics);
+            return false;
+        }
+        opened_project_ = resolved.project;
+        opened_multi_ = project;
+        opened_location_ = location;
+        project_directory_ = root;
+        load_directory_ = root;
+        invalidate_catalog_cache();
+        note_recent(krdbg::RecentEntryKind::Project, location.file, target);
+        std::string activate_error;
+        if (!activate_target(target, root, activate_error)) {
             show_error("settings: " + activate_error);
         }
         return true;
@@ -1749,6 +1937,7 @@ public:
         pending.document = document;
         pending.project = project;
         pending.location = location;
+        pending.target = target;
         pending.confirmation.pending = true;
         pending.confirmation.name =
             krdbg::project::resolve_name(project, location.root);
@@ -1781,7 +1970,11 @@ public:
             error = "this host has no image load path";
             return false;
         }
-        return load_callback(pending.document, error);
+        const std::string saved_hint = load_target_hint_;
+        load_target_hint_ = pending.target;
+        const bool loaded = load_callback(pending.document, error);
+        load_target_hint_ = saved_hint;
+        return loaded;
     }
 
     void cancel_project_load() override { pending_project_load_.reset(); }
@@ -2077,6 +2270,7 @@ public:
     std::string project_directory_;
     std::string new_project_root_;
     std::optional<krdbg::project::Project> opened_project_;
+    std::optional<krdbg::project::MultiTargetProject> opened_multi_;
     krdbg::project::ProjectLocation opened_location_;
     // The project roots whose external build command the user trusted this
     // session (Phase 4A). Session-scoped on purpose: a document's command is
@@ -2098,6 +2292,7 @@ public:
         std::string document;
         krdbg::project::Project project;
         krdbg::project::ProjectLocation location;
+        std::string target;
         krdbg::ProjectLoadConfirmation confirmation;
     };
     std::optional<PendingProjectLoad> pending_project_load_;
@@ -2815,6 +3010,7 @@ int run(std::span<const std::string_view> arguments) {
     // directory's v2 project file is discovered, which is what lets
     // `krdbg_demo --build` run from a project root.
     std::optional<krdbg::project::Project> project;
+    std::optional<krdbg::project::MultiTargetProject> project_multi;
     krdbg::project::ProjectLocation project_location;
     if (!options.project_path.empty() && names_a_program(options)) {
         std::fprintf(stderr,
@@ -2850,7 +3046,7 @@ int run(std::span<const std::string_view> arguments) {
         // validation (defaults applied, selections/optimization checked).
         const krdbg::project::LoadResult first =
             krdbg::project::load_project(options.project_path, nullptr);
-        if (!first.ok) {
+        if (!first.ok && !first.multi_target) {
             print_project_diagnostics(first.diagnostics);
             return 2;
         }
@@ -2871,23 +3067,48 @@ int run(std::span<const std::string_view> arguments) {
         settings_location = krdbg::settings_json::resolve_settings_location(
             settings_path_inputs(options.settings_path, settings_workspace));
         host.set_settings_location(*settings_location);
+        std::string chosen_target;
+        if (first.multi_target) {
+            std::string choice_error;
+            const std::string required =
+                options.lock_target || options.build_target_set
+                    ? options.build_target
+                    : std::string{};
+            chosen_target = krdbg::project::choose_target_profile(
+                first.multi_project, required, host.active_target(),
+                &choice_error);
+            if (chosen_target.empty()) {
+                const std::string message =
+                    choice_error.empty()
+                        ? "the multi-target project has no selectable target"
+                        : choice_error;
+                std::fprintf(stderr, "krdbg: project: %s\n", message.c_str());
+                return 2;
+            }
+        } else {
+            chosen_target = first.project.target;
+        }
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
         host.set_catalog_project_root_override(first.location.root);
-        if (!host.target_catalog(first.project.target, catalog,
+        if (!host.target_catalog(chosen_target, catalog,
                                  catalog_error)) {
             std::fprintf(stderr, "krdbg: project: %s\n",
                          catalog_error.c_str());
             return 2;
         }
         const krdbg::project::LoadResult loaded =
-            krdbg::project::load_project(options.project_path, &catalog);
+            krdbg::project::load_project(options.project_path, &catalog,
+                                         chosen_target);
         if (!loaded.ok) {
             print_project_diagnostics(loaded.diagnostics);
             return 2;
         }
         project = loaded.project;
         project_location = loaded.location;
+        if (loaded.multi_target) {
+            project_multi = loaded.multi_project;
+        }
         if (options.build_target_set &&
             options.build_target != project->target) {
             std::fprintf(
@@ -2979,7 +3200,9 @@ int run(std::span<const std::string_view> arguments) {
     // toolbar entry and the editor's Save/build act on the same model the command
     // line validated. It is not added to the recents here (direct CLI load).
     if (project.has_value()) {
-        host.set_open_project(*project, project_location);
+        host.set_open_project(*project, project_location,
+                              project_multi.has_value() ? &*project_multi
+                                                        : nullptr);
         host.set_catalog_project_root_override(std::string{});
     }
 
@@ -3515,7 +3738,7 @@ int run(std::span<const std::string_view> arguments) {
             // pending migration prompt is how it moves to v2.
             const krdbg::project::LoadResult resolved =
                 krdbg::project::load_project(path, nullptr);
-            if (!resolved.ok) {
+            if (!resolved.ok && !resolved.multi_target) {
                 error = krdbg::project::first_project_error(
                     resolved.diagnostics);
                 if (error.empty()) {
@@ -3528,23 +3751,43 @@ int run(std::span<const std::string_view> arguments) {
                                             resolved.legacy_project, error);
                 return false;
             }
-            // Target authority: a locked VM host or an explicit startup
-            // `--target` must agree with the project's target. There is no
-            // fallback to another machine and no target from the extension.
+            // Select the v2 target, or the v3 profile a locked host / explicit
+            // `--target` requires, else the recorded/active target when
+            // profiled, else the first profile. There is no fallback to another
+            // machine for a required target.
             const std::string required = host.required_load_target();
-            if (!required.empty() && required != resolved.project.target) {
-                error = host.target_conflict_message(resolved.project.target);
+            std::string selected;
+            if (resolved.multi_target) {
+                const std::string preferred =
+                    !host.load_target_hint_.empty()
+                        ? host.load_target_hint_
+                        : host.active_target();
+                std::string choice_error;
+                selected = krdbg::project::choose_target_profile(
+                    resolved.multi_project, required, preferred, &choice_error);
+                if (selected.empty()) {
+                    error = choice_error.empty()
+                                ? "the multi-target project has no selectable "
+                                  "target"
+                                : choice_error;
+                    return false;
+                }
+            } else {
+                selected = resolved.project.target;
+            }
+            if (!required.empty() && required != selected) {
+                error = host.target_conflict_message(selected);
                 return false;
             }
             krdbg::TargetCatalog catalog;
             std::string catalog_error;
-            if (!host.target_catalog(resolved.project.target, catalog,
+            if (!host.target_catalog(selected, catalog,
                                      catalog_error)) {
                 error = catalog_error;
                 return false;
             }
             const krdbg::project::LoadResult loaded =
-                krdbg::project::load_project(path, &catalog);
+                krdbg::project::load_project(path, &catalog, selected);
             if (!loaded.ok) {
                 error = krdbg::project::first_project_error(loaded.diagnostics);
                 if (error.empty()) {
@@ -3593,7 +3836,12 @@ int run(std::span<const std::string_view> arguments) {
             // not retried on another machine; the kr232 standard->full runtime
             // retry is catalog metadata inside the builder. Recents are recorded
             // only once the load has succeeded (a failed build changes none).
-            host.adopt_project(loaded_project, location, false);
+            if (loaded.multi_target) {
+                host.adopt_multi_project(loaded.multi_project, loaded_project,
+                                         location, false);
+            } else {
+                host.adopt_project(loaded_project, location, false);
+            }
             if (!host.activate_target(target_name, location.root, error)) {
                 return false;
             }

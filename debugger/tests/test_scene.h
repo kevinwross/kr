@@ -242,6 +242,11 @@ public:
             opened_project = project_open_project;
             opened_location = project_open_location;
         }
+        if (project_open_multi.has_value()) {
+            opened_multi = project_open_multi;
+        } else {
+            opened_multi.reset();
+        }
     }
 
     bool open_project_dialog(std::string& error) override {
@@ -264,6 +269,11 @@ public:
         }
         adopt_opened_project();
         return true;
+    }
+    bool open_project(const std::string& root, const std::string& target,
+                      std::string& error) override {
+        last_open_project_target = target;
+        return open_project(root, error);
     }
     bool choose_new_project_folder(std::string& root, std::string& error) override {
         ++new_project_calls;
@@ -302,6 +312,9 @@ public:
     }
     krdbg::project::ProjectLocation open_project_location() const override {
         return opened_location;
+    }
+    const krdbg::project::MultiTargetProject* open_multi_project() const override {
+        return opened_multi.has_value() ? &*opened_multi : nullptr;
     }
     bool save_project(const krdbg::project::Project& project,
                       const krdbg::project::ProjectLocation& location,
@@ -366,6 +379,94 @@ public:
         opened_project = project;
         opened_location = location;
         saved_projects.push_back(project);
+        ++save_as_writes;
+        return true;
+    }
+    bool save_multi_project(const krdbg::project::MultiTargetProject& project,
+                            const std::string& target,
+                            const krdbg::project::ProjectLocation& location,
+                            krdbg::project::Diagnostics& diagnostics,
+                            std::string& error) override {
+        ++save_multi_project_calls;
+        if (!save_ok) {
+            error = save_error;
+            return false;
+        }
+        std::map<std::string, krdbg::TargetCatalog> owned;
+        krdbg::project::TargetCatalogMap catalogs;
+        for (const std::string& id :
+             krdbg::project::target_profile_ids(project)) {
+            krdbg::TargetCatalog catalog;
+            std::string ignored;
+            if (target_catalog(id, catalog, ignored)) {
+                auto [it, inserted] = owned.emplace(id, std::move(catalog));
+                if (inserted) {
+                    catalogs.emplace(id, &it->second);
+                }
+            }
+        }
+        krdbg::project::ProjectLocation target_location = location;
+        if (target_location.file.empty()) {
+            target_location.file = krdbg::project::resolve_project_file(
+                project, target_location.root);
+        }
+        if (!krdbg::project::save_multi_target_project_file(
+                target_location.file, project, catalogs, diagnostics)) {
+            error = "cannot write the project file";
+            return false;
+        }
+        const krdbg::project::TargetResolutionResult resolved =
+            krdbg::project::resolve_target_project(project, target);
+        if (resolved.ok) {
+            opened_project = resolved.project;
+        }
+        opened_multi = project;
+        opened_location = target_location;
+        saved_multi_projects.push_back(project);
+        return true;
+    }
+    bool save_multi_project_as(const krdbg::project::MultiTargetProject& project,
+                               const std::string& target,
+                               const std::string& root,
+                               krdbg::project::ProjectLocation& location,
+                               krdbg::project::Diagnostics& diagnostics,
+                               std::string& error) override {
+        ++save_multi_project_as_calls;
+        if (!save_as_ok) {
+            error = save_as_error;
+            return false;
+        }
+        const std::string canonical =
+            krdbg::project::canonical_project_root(root);
+        location.root = canonical;
+        location.file =
+            krdbg::project::resolve_project_file(project, canonical);
+        std::map<std::string, krdbg::TargetCatalog> owned;
+        krdbg::project::TargetCatalogMap catalogs;
+        for (const std::string& id :
+             krdbg::project::target_profile_ids(project)) {
+            krdbg::TargetCatalog catalog;
+            std::string ignored;
+            if (target_catalog(id, catalog, ignored)) {
+                auto [it, inserted] = owned.emplace(id, std::move(catalog));
+                if (inserted) {
+                    catalogs.emplace(id, &it->second);
+                }
+            }
+        }
+        if (!krdbg::project::save_multi_target_project_file(
+                location.file, project, catalogs, diagnostics)) {
+            error = "cannot write the project file";
+            return false;
+        }
+        const krdbg::project::TargetResolutionResult resolved =
+            krdbg::project::resolve_target_project(project, target);
+        if (resolved.ok) {
+            opened_project = resolved.project;
+        }
+        opened_multi = project;
+        opened_location = location;
+        saved_multi_projects.push_back(project);
         ++save_as_writes;
         return true;
     }
@@ -709,15 +810,21 @@ public:
     std::optional<krdbg::project::Project> project_open_project;
     krdbg::project::ProjectLocation project_open_location;
     std::optional<krdbg::project::Project> opened_project;
+    std::optional<krdbg::project::MultiTargetProject> project_open_multi;
+    std::optional<krdbg::project::MultiTargetProject> opened_multi;
     krdbg::project::ProjectLocation opened_location;
+    std::string last_open_project_target;
     int save_project_calls = 0;
     int save_project_as_calls = 0;
+    int save_multi_project_calls = 0;
+    int save_multi_project_as_calls = 0;
     int save_as_writes = 0;
     bool save_ok = true;
     std::string save_error;
     bool save_as_ok = true;
     std::string save_as_error;
     std::vector<krdbg::project::Project> saved_projects;
+    std::vector<krdbg::project::MultiTargetProject> saved_multi_projects;
     int choose_folder_calls = 0;
     bool choose_folder_ok = false;
     std::string chosen_folder;

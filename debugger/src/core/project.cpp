@@ -3335,6 +3335,46 @@ TargetResolutionResult resolve_target_project(const MultiTargetProject& project,
     return result;
 }
 
+std::string choose_target_profile(const MultiTargetProject& project,
+                                  std::string_view required,
+                                  std::string_view preferred,
+                                  std::string* error) {
+    const std::vector<std::string> available = target_profile_ids(project);
+    std::string listed;
+    for (const std::string& id : available) {
+        if (!listed.empty()) {
+            listed += ", ";
+        }
+        listed += id;
+    }
+    if (listed.empty()) {
+        listed = "none";
+    }
+    if (!required.empty()) {
+        if (!has_target_profile(project, required)) {
+            const std::string message =
+                "target \"" + std::string(required) +
+                "\" has no profile in this multi-target project (profiles: " +
+                listed + ")";
+            if (error != nullptr) {
+                *error = message;
+            }
+            return {};
+        }
+        return std::string(required);
+    }
+    if (!preferred.empty() && has_target_profile(project, preferred)) {
+        return std::string(preferred);
+    }
+    if (available.empty()) {
+        if (error != nullptr) {
+            *error = "the multi-target project has no target profiles";
+        }
+        return {};
+    }
+    return available.front();
+}
+
 TargetProfile target_profile_from_project(const Project& project) {
     TargetProfile profile;
     profile.optimization = project.optimization;
