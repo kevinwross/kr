@@ -57,7 +57,11 @@ public:
 
     const window_style &current_style() const
     {
-        return active_ ? theme_.active : theme_.inactive;
+        if (active_)
+        {
+            return theme_.active;
+        }
+        return theme_.inactive;
     }
 
     void Activate()

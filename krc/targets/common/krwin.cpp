@@ -18,7 +18,7 @@ krwin::krwin(const display_viewport &panel, const char *title, bool border,
         viewport_.cols = panel_.cols - 2;
         viewport_.col = panel_.col + 1;
     }
-    int ret = krwin::Paint(true);
+    Paint(true);
 }
 
 int krwin::Paint(bool clearVp)
