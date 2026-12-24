@@ -6,12 +6,13 @@
   "description": "Testing krwin",
   "build_root": ".krdbg/build",
   "sources": [
-    "krwintest.cpp"
+    "krwintest.cpp",
+    "../targets/common/krwin.cpp"
   ],
   "optimization": "-O2",
   "listings": false,
   "selections": {
-    "runtime": "user",
+    "runtime": "full",
     "libraries": [
       "cons",
       "display",
@@ -26,11 +27,14 @@
   "entry": "",
   "base": "",
   "far_calls": false,
-  "include_paths": [
-    "krc\\sysroot\\include\\krc"
-  ],
+  "include_paths": [],
   "defines": [],
   "custom_objects": [],
-  "external": [],
+  "external": [
+    {
+      "path": "../targets/common/krwin.cpp",
+      "reason": "krwin is a shared target package source used by this example"
+    }
+  ],
   "build": null
 }
