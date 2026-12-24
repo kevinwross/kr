@@ -1,6 +1,6 @@
 # Gap register — findings from the migration and CLI design
 
-**Status:** living document, updated 2026-12-22 against the merged tree.
+**Status:** living document, updated 2026-12-23 against the merged tree.
 
 **Owner principle added 2026-12-02 — uniformity.** Each VM's user-facing operations
 should work in the same way wherever its machine allows it: the same option names, the
@@ -183,6 +183,7 @@ the host filesystem behind the family SYS surface and behave like kr32.
 | G-268 | Remaining 2026-12 kr32 findings: CLI numeric/whole-word exit parity, draw-text cap and trace range hygiene, shared dispatcher argument checks, distinct missing-permission-sandbox path errors, retired embedded-OS cleanup, and word-only MMIO with split serial RX/PEEK/TX. | KR32-06/-07/-10/-11/-12/-14 and approved KR32-02; `vm/kr32/docs/host.md`, `vm/kr32/docs/devices.md`, `vm/kr32/tests/unit/test_serial.cpp`, `vm/kr32/src/debug/debug.cpp`. | **fixed 2026-12-22** | — |
 | G-269 | Remaining 2026-12 kr216 findings: reset boundary, SYS guest-buffer EFAULT without partial effects, word-only 16-bit MMIO, timer contract, symbol cleanup, plus the owner-directed timer compare interrupt at vector 6. | KR216-01/-02/-04/-05/-06 and timer-interrupt design; `vm/kr216/kr216-isa.md` v1.2, `vm/kr216/docs/KR216ProgrammersReference.md`, `vm/kr216/tests/machine_test.cpp`, `traps_test.cpp`, `host_fs_test.cpp`. | **fixed 2026-12-22** | — |
 | G-270 | 2026-12 debugger and display review findings: Win32 quoting, unresolved-line precheck, SDL ownership, child-process wait, DAP reference bounds and loud invariant; dropped-frame stickiness, unknown-command status, single fit knob, input/font/comment cleanup. | DBG-01..06 and DISP-01..12 in `MASTER-CODE-REVIEW.md`; `debugger/`, `krcm/` tests and implementation logs; withdrawn/non-defect rulings are recorded in the review. | **fixed 2026-12-22** | — |
+| G-271 | krc's C++ front end does not apply default arguments on constructor calls: `struct A { A(int v = 5); }; A a;` reports `IR verifier: function 'main': call has too few arguments`, while the same default on an ordinary member function works. A braced aggregate default expression is also rejected with `expression kind is not implemented in IRGen yet`. The krwin constructor works around this with explicit 1/2/3/4-argument overloads and `krwin_default_theme`. | Reproduced 2026-12-23 from `krc/examples/krwintest.cpp` (`krwin window(panel, "krwin test", true)`), with minimal constructor-default and braced-default probes; workaround in `krc/sysroot/include/krc/krwin` and `krc/targets/common/krwin.cpp`; ordinary free/member default arguments are covered by `krc/tests/fixtures/c/cxx_default_argument_shadow_semantics.cpp`. | open | Compiler workstream: synthesize omitted constructor arguments like ordinary calls, evaluate braced aggregate default expressions, and add a regression fixture for constructor defaults and overloads. |
 
 
 
