@@ -1,0 +1,100 @@
+#pragma once
+//
+// krwin is a simple window package for the display system on all of our VM's.
+//
+// The basics are that a window panel is a abstraction that allows the common display
+// system to manage multiple window panels. Panels use the viewport functionality to
+// direct output into a specific area of the display window. The display window uses
+// a grid system. See display-abi.md for more details about that.
+//
+#include <stdint.h>
+#include <string>
+#include "display.h"
+
+struct color_pair
+{
+    uint32_t foreground;
+    uint32_t background;
+};
+
+struct window_style
+{
+    color_pair title;
+    color_pair border;
+    color_pair body;
+};
+
+struct window_theme
+{
+    window_style active;
+    window_style inactive;
+};
+
+class krwin
+{
+public:
+    // panel gives the panel's absolute position and size in display cells.
+    krwin(const display_viewport &panel, const char *title = nullptr, bool border = false,
+          const window_theme &theme = {
+              {{DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
+               {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLUE},
+               {DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLACK}},
+              {{DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
+               {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK},
+               {DISPLAY_COLOR_GREY, DISPLAY_COLOR_BLACK}}});
+
+    int Paint(bool clearVp = false);
+    // Theme and state changes affect subsequent drawing; they do not redraw cells.
+    void set_theme(const window_theme &theme)
+    {
+        theme_ = theme;
+    }
+
+    void set_active(bool active)
+    {
+        active_ = active;
+    }
+
+    const window_style &current_style() const
+    {
+        return active_ ? theme_.active : theme_.inactive;
+    }
+
+    void Activate()
+    {
+        set_active(true);
+        Paint(false);
+        display_set_viewport(viewport_.row, viewport_.col, viewport_.rows, viewport_.cols);
+        display_cursor(&cursor_);
+    }
+    // Deactivate the window panel, saving the cursor position and resetting the viewport.
+    void Deactivate()
+    {
+        set_active(false);
+        Paint(false);
+        // Save cursor info for next activation.
+        
+        display_get_cursor(&cursor_);
+
+        display_reset_viewport();
+
+    }
+    
+private:
+    // These are the basic properties of the window panel.
+    // panel_ defines the position and size of the panel.
+    // title_ is the optional title of the panel.
+    // border_ indicates whether the panel has a border.
+    // theme_ contains the title, border, and body colors for both window states.
+
+    display_viewport panel_;
+    // viewport_ defines the viewport information for the panel. This will be used to direct output
+    // to the correct area of the display window. Depending on the title and border, the viewport may be
+    // adjusted accordingly to allow space for the title and border.
+    display_viewport viewport_;
+    display_cursor_info cursor_;
+    window_theme theme_;
+    std::string title_;
+    bool border_;
+    bool active_ = false;
+};

@@ -148,11 +148,15 @@ int main(void) {
         printf("viewportfun: cannot set a %dx%d grid\n", kGridCols, kGridRows);
         return 1;
     }
-
-    krControl ctrlUpperLeft(10, 10, 30, 5, kWhite, kBlue);
-    krControl ctrlUpperRight(100, 10, 30, 5, kYellow, kGrey);
+ 
+    krControl ctrlUpperLeft(5, 5, 30, 5, kWhite, kBlue);
+    krControl ctrlUpperRight(80, 5, 40, 25, kYellow, kGrey);
     krControl ctrlLower(40, 35, 60, 5, kGreen, kGrey);
 
+    
+    krControl ctrlGlyphs( 10, 15, 16, 16, DISPLAY_COLOR_WHITE, DISPLAY_COLOR_BLACK);
+
+   
     ctrlUpperLeft.set_name("ctrlUpperLeft");
     ctrlUpperRight.set_name("ctrlUpperRight");
     ctrlLower.set_name("ctrlLower");
@@ -177,6 +181,49 @@ int main(void) {
         printf("Upper %d\n",i);
     }
     ctrlUpperLeft.deactivate();
+
+    ctrlUpperRight.activate();
+    display_clear();
+    
+    for(int clrBack = 0 ; clrBack < 0x100 ; clrBack += 0x10)
+    {
+        int clrB = 0xFF000000UL + (clrBack << 16);
+        display_set_color(DISPLAY_COLOR_WHITE, clrB);
+        printf("%08X",clrB);
+        clrB = 0xFF000000UL + (clrBack << 8);
+        display_set_color(DISPLAY_COLOR_WHITE, clrB);
+        printf("%08X",clrB);
+        clrB = 0xFF000000UL + (clrBack << 0);
+        display_set_color(DISPLAY_COLOR_WHITE, clrB);
+        printf("%08X",clrB);
+        clrB = 0xFF000000UL + (clrBack << 16) + (clrBack << 8) + clrBack;
+        display_set_color(DISPLAY_COLOR_WHITE, clrB);
+        printf("%08X\n",clrB);
+    }
+    ctrlUpperRight.deactivate();
+
+    ctrlGlyphs.activate();
+    
+    display_set_color(DISPLAY_COLOR_WHITE,DISPLAY_COLOR_GREY);
+    
+    for(int r=0;r<16;r++)
+    {
+        
+        display_cursor_info dc ;
+        dc.row = r;
+        dc.col = 0;
+        dc.visible = 1;
+        display_cursor(&dc);
+        
+
+        for(int c=0;c<16;c++)
+        {
+            display_putc((unsigned char)((r<<4)+c));
+        }
+        
+    }
+    ctrlGlyphs.deactivate();
+
 
     return 0;
 }
