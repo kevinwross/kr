@@ -376,8 +376,12 @@ caller-saved like R2–R7.
 ## Globals, startup and the runtime
 
 - `crt0` is linked at `0x0200`, the linker's default (ISA §12). It establishes a
-  frame, calls `main`, and passes the status to `SYS exit`. It does **not** set
+  frame, walks `.init_array` forward, calls `main`, walks `.fini_array` backward
+  after `main` returns, and passes the status to `SYS exit`. It does **not** set
   SP: the reset SP is already `0x08000000`, the top of kernel RAM (ISA §15.22).
+  A non-main translation unit with constructor-driven globals registers its
+  per-TU initializer and destructor in those arrays; the main unit's wrapper
+  keeps its own sequence ([ADR 0088](decisions/0088-cross-tu-global-init.md)).
 - The full runtime (`libc_full.c`) provides `malloc`, `free`, `atexit` and the C++
   ABI helpers, so a program that allocates, registers an `atexit` function, or
   calls `dynamic_cast` links against it. The minimal `libc.c` provides none of
@@ -444,7 +448,6 @@ inside kernel RAM):
 
 - 64-bit integers, and every library function that would need one.
 - Multiple inheritance and virtual bases.
-- `.init_array` and the global-destructor path.
 - Threads, atomics and TLS.
 - User mode: the calling convention is identical with K = 0, but the kernel's
   syscall table does not exist until M5.

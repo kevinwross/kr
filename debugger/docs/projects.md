@@ -25,6 +25,16 @@ keeps the debugger; `RETURN TO DEBUGGER` comes back to the editor, and
   a target selector in the Home header. `RECENT n` and `MISSING n` count the
   visible rows; the stored five-entry history is unchanged. Continue always
   picks the newest visible row compatible with the active target.
+- **Automatic Continue.** `ui.auto_continue` (default on; shared setting, see
+  [settings.md](settings.md)) runs the Continue action once on the first
+  interactive startup tick when Home is visible, no program is loaded, and a
+  newest compatible recent exists. It reuses `home_continue_recent`, including
+  target-lock/demo selection, build & debug/load, migration and external-project
+  trust prompts. A missing newest entry opens LOCATE and never falls back to an
+  older row; a failure stays on Home with its message. The attempt is one-shot
+  and is not retried, returning to Home later never retriggers it, and headless,
+  DAP and direct CLI loads start with it disabled by construction (no
+  interactive Home tick). Set `ui.auto_continue` false to leave Home visible.
 - **Open File...** is one unified picker. A `.kr32proj`/`.kr216proj`/`.kr232proj`
   document opens the editor (v1 `.krproj` opens the migration prompt); a source
   builds for the active target and loads; an image loads. **Open Project...**
@@ -65,8 +75,22 @@ Each toolchain target ships a JSON option catalog at
 `share/krc/targets/<id>/catalog.json` beside its catalog-relative assets. It
 defines the target's runtime choices, exclusive and multi-select library
 groups, optional boot/kernel entries, memory regions and examples. The
-compiler's target profile remains the authority for code generation. There are
-no user or project catalog overlays. kr32 and kr216 have their runtime groups;
+compiler's target profile remains the authority for code generation.
+
+Optional overlay documents layer over the installed catalog: a user overlay at
+`<user config dir>/targets/<id>/overlay.json` (beside the active user settings
+document) and a project overlay at `<project root>/.krdbg/targets/<id>/overlay.json`,
+with precedence project > user > toolchain. An overlay adds or patches groups,
+items, memory regions and examples by id; it cannot remove base entries or
+change toolchain identity fields. Each layer's assets resolve only inside its
+allowed root (toolchain catalog directory, user overlay directory, or project
+root), and the merged catalog is validated once after all layers are applied.
+The host, project builder, single-source builder and surface cache all read the
+same layered catalog; an edit to an overlay reloads it. See
+[`target-catalog-overlays.md`](target-catalog-overlays.md) for the format,
+locations and validation rules (ADR 0087).
+
+kr32 and kr216 have their runtime groups;
 kr232 has `standard` (fallback to the full runtime on a failed link), `full`,
 and `user` (user-mode startup `crt0_user.s`, `libc_user.c` and the syscall
 trampolines; no stdio or allocator), the `cons`/`display`/`fb`/`gfx`/`input`/
@@ -75,8 +99,21 @@ kernel-mode tiers; a user program under the minimal kernel selects `user`, the
 `*_user` packages and `syscall6` (not the kernel-mode `display` binding). A
 project with a selected boot kernel builds the
 kernel separately; when `base` is empty the user image defaults to the
-catalog's user region start (`0x08000000` for kr232). kr32 BIOS/kernel loading
-is deferred and kr216 has no boot group.
+catalog's user region start (`0x08000000` for kr232). kr32 and kr216 deliberately
+have no boot group: KR32 OS/BIOS loading is retired by owner decision (G-263(b);
+its `vm/kr32/kr32os/` sources remain unbuilt), and KR216 has no kernel/privilege
+split (G-263(c)). This is a documented target limitation, not missing catalog
+data.
+
+A single-source build (`BUILD`/`--load` of a `.c/.cc/.cpp/.cxx/.s` file) uses the
+same catalog rules: no project document means the default `runtime` item and
+every default item of the other non-boot groups, in catalog order, with no boot
+kernel, and the same kr232 `standard` -> `fallback` retry. It compiles and links
+the same catalog units with the same flags and link order as a one-source
+project build; only the output layout differs
+(`<cwd>/build/krdbg-host/`; see [toolchain.md](toolchain.md)). A missing
+catalog or catalog asset is a diagnostic naming the catalog path, and there is
+no hard-coded runtime/package directory under the sysroot.
 
 Legacy `.krproj` files are read-only. Opening one shows the migration prompt:
 choose one target from the document's enabled targets, convert (flatten its
@@ -102,14 +139,25 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   Target is a catalog target with one target per project.
 - **Sources** is the ordered source list: ADD FILES uses a multi-select picker,
   ADD FOLDER scans the project tree, REMOVE deletes selected rows, MOVE UP/DOWN
-  reorder; an out-of-root file is refused with a diagnostic and missing files
-  are flagged. Custom `.o`/`.kro` objects are added, reordered and removed in
-  the object list.
+  reorder; missing files are flagged. Files inside the project root are added
+  directly. A selected file outside the root (from ADD FILES or an outside ADD
+  FOLDER) opens a reason prompt: the reason is required and non-empty, and
+  confirming adds each selected source as a project-relative `..` path together
+  with its explicit `{path, reason}` entry in the document's `external` list.
+  Duplicate sources and existing covering entries are not added twice; cancel
+  discards the pending selection. Once entries exist, the Sources card shows an
+  **External Sources** block listing each entry's path and reason: select a row
+  for EDIT PATH, EDIT REASON and REMOVE ENTRY. Edits are validated before SAVE;
+  removing an entry leaves its outside source uncovered, so validation blocks
+  SAVE until the source is removed or the entry restored. Custom `.o`/`.kro`
+  objects are added, reordered and removed in the object list.
 - **Runtime & Libraries** shows the catalog's one-of runtime, many-of library
   groups (with labels and descriptions), and custom objects. Choices are by
   catalog id, never by compiler path.
-- **Boot** is present for targets with boot groups: kr232 offers None (standalone
-  user image) or the minimal kernel pair. Other targets show no Boot options.
+- **Boot** is present only for targets with boot groups: kr232 offers None
+  (standalone user image) or the minimal kernel pair. kr32 and kr216 declare no
+  boot group (KR32's OS/BIOS loader is retired; KR216 has no kernel/privilege
+  split) and show no Boot options.
 - **Build** shows BUILD & DEBUG, BUILD and CLEAN plus the last result and log.
   BUILD compiles and writes the image and map but does not load or replace the
   current program. BUILD & DEBUG builds, then loads the image through the host,
@@ -186,7 +234,8 @@ Unit coverage lives in `debugger/tests/`: `test_target_catalog`,
 `test_project` (v2 schema, extensions, validation, retarget, migration),
 `test_project_host` (recents storage, locking, migration, persistence),
 `test_image_map`, `test_platform_picker`, `test_host_build` (catalog resolver,
-v2 CLI, migration, recents gating, Build vs Build & Debug, kernel pair),
+v2 CLI, migration, recents gating, Build vs Build & Debug, kernel pair,
+single-source catalog resolution and source/project build parity),
 `test_project_builder` (catalog plan/build, cache, fallback, kernel pair,
 startrekng) and `test_surface` / `test_golden` (Home, recents, wizard,
 cards, map, dirty/external prompts, approved mockup goldens). The

@@ -48,5 +48,7 @@ with the kernel and the `.kr32` debug containers, so building the BIOS by hand i
 only for a focused experiment.
 
 The flat BIOS was loaded by the retired `kr32 os` command through `--bios` or
-the sibling `bios.bin` resolution rule; the current host tree has no OS boot
-command.
+the sibling `bios.bin` resolution rule. The current host tree has no OS boot
+command, no debugger OS mode and no kr32 catalog boot group: by owner decision
+(G-263(b)) this BIOS remains unbuilt, independent source material, not a
+loadable project option.

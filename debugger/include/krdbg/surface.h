@@ -261,6 +261,19 @@ struct SurfaceLayout {
     std::array<Rect, 64> project_editor_source_rows{};
     int project_editor_source_row_count = 0;
     int project_editor_source_first = 0;
+    // EXTERNAL SOURCES block in the SOURCES card: one row per draft.external
+    // entry, the selected row's edit/remove actions, and the prompt overlay
+    // (required reason while adding, or editing one entry's path/reason).
+    std::array<Rect, 16> project_editor_external_rows{};
+    int project_editor_external_row_count = 0;
+    int project_editor_external_row_first = 0;
+    Rect project_editor_edit_external_path;
+    Rect project_editor_edit_external_reason;
+    Rect project_editor_remove_external;
+    Rect project_editor_external_prompt_panel;
+    Rect project_editor_external_prompt_field;
+    Rect project_editor_external_prompt_confirm;
+    Rect project_editor_external_prompt_cancel;
     // Card 3, RUNTIME & LIBRARIES: one rect per drawn catalog item (radio rows
     // for one-of groups, checkbox rows for many groups, in catalog order),
     // followed by the custom-object rows and their action strip.
@@ -612,9 +625,10 @@ public:
 
     // --- Project workflow redesign (docs/project-workflow-implementation.md) --
     //
-    // The installed catalog for `target`, resolved and validated by the host
-    // (load_target_catalog of the installed/source catalog path, cached per
-    // target). The surface reads it for the editor's runtime/library/boot
+    // The merged catalog for `target`, resolved and validated by the host
+    // (installed/source catalog plus the optional user/project overlays, cached
+    // per target with content-aware invalidation). The surface reads it for the
+    // editor's runtime/library/boot
     // groups, optimization choices, memory regions, Save As target availability
     // and the New Project target selector. `error` names the catalog path and
     // diagnosis when it is missing or invalid; a target with no usable catalog
@@ -625,6 +639,12 @@ public:
         error = "target catalogs are not available in this host";
         return false;
     }
+    // Monotonic host generation for catalog inputs: bumped when the toolchain,
+    // settings location, project root or an overlay/base catalog document
+    // changes (including a content edit detected by the host's cache). The
+    // surface clears its per-target catalog cache and re-reads every target
+    // when this value differs from the generation of its cached catalogs.
+    virtual std::uint64_t catalog_generation() const { return 0; }
 
     // Legacy v1 migration (§5.2). The host stops an OPEN/LOAD of a `.krproj`
     // and records the pending legacy file; the surface shows the target prompt
@@ -877,6 +897,13 @@ public:
     [[nodiscard]] std::vector<std::string> project_editor_source_rows() const;
     [[nodiscard]] int project_editor_source_count() const;
     [[nodiscard]] std::vector<int> project_editor_selected_sources() const;
+    // EXTERNAL SOURCES rows in the SOURCES card, exactly as drawn
+    // ("<path>   <reason>"); the prompt overlay's visibility and its validation
+    // error (empty while the reason/path is acceptable).
+    [[nodiscard]] std::vector<std::string> project_editor_external_source_rows() const;
+    [[nodiscard]] int project_editor_external_source_count() const;
+    [[nodiscard]] bool project_editor_external_prompt_visible() const;
+    [[nodiscard]] std::string project_editor_external_prompt_error() const;
     // RUNTIME & LIBRARIES rows exactly as drawn (catalog group items, then the
     // custom objects in link order), and the BOOT rows. A one-of group row is
     // marked "(o)"/"( )", a many group "[x]"/"[ ]", and "none" for allow_none.

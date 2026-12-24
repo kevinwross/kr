@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "build_chain.h"
+#include "catalog_build.h"
 #include "krdbg/project.h"
 #include "krdbg/target_catalog.h"
 #include "project_builder.h"
@@ -26,6 +27,7 @@
 #if defined(KRDBG_HAVE_KR16)
 #include "kr16_adapter.h"
 #endif
+
 #if defined(KRDBG_HAVE_KR216)
 #include "kr216_adapter.h"
 #endif
@@ -259,7 +261,19 @@ KRDBG_TEST(host_build_chain_builds_c_cpp_and_s) {
                                              adapter_options, loaded, error));
         CHECK(loaded.info.has_value());
         if (loaded.info.has_value() && !loaded.info->lines.empty()) {
-            const std::string source_path = loaded.info->sources.front().path;
+            // The catalog runtime/library sources now carry debug info too, so
+            // pick the fixture's own source rather than assuming the first one.
+            std::string source_path;
+            for (const krdbg::SourceFile& file : loaded.info->sources) {
+                if (file.path.find("host_build.c") != std::string::npos) {
+                    source_path = file.path;
+                    break;
+                }
+            }
+            CHECK(!source_path.empty());
+            if (source_path.empty()) {
+                return;
+            }
             auto reload = [](krdbg::IDebugTarget&, std::string&) { return true; };
             krdbg::DebugSession session(std::move(loaded.target), loaded.info, reload);
             // Stop on the initialiser line; a line step must retire and move to
@@ -353,24 +367,30 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
     CHECK(built.ok);
     bool saw_libc = false;
     bool saw_fileio = false;
-    bool saw_far_packages = false;
+    bool saw_far_calls = false;
     bool saw_gc = false;
+    bool saw_staged_far_packages = false;
     for (const std::vector<std::string>& command : built.commands) {
         for (const std::string& argument : command) {
             saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
             saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
             saw_gc = saw_gc || argument == "--gc-sections";
-            if (argument.find("debug-runtime") != std::string::npos &&
-                argument.find("far") != std::string::npos) {
-                saw_far_packages = true;
-            }
+            saw_far_calls = saw_far_calls || argument == "--far-calls";
+            saw_staged_far_packages =
+                saw_staged_far_packages ||
+                argument.find("debug-runtime") != std::string::npos;
         }
     }
+    // The retry is the catalog's `full` fallback item: it compiles the full
+    // runtime and the selected library sources wide. There is no staged
+    // debug-runtime/far package path any more (G-264).
     CHECK(saw_fileio);
     CHECK(saw_libc);
-    CHECK(saw_far_packages);
+    CHECK(saw_far_calls);
     CHECK(saw_gc);
-    CHECK(!krdbg::host::kr232_far_packages(paths).empty());
+    CHECK(!saw_staged_far_packages);
+    // The failed narrow probe is history when the catalog retry succeeds.
+    CHECK(built.log.find("undefined symbol") == std::string::npos);
     if (built.ok) {
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;
@@ -381,7 +401,10 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
     }
 }
 
-KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
+// putchar lives in the catalog `full` fallback item (fileio_full.s), so the
+// single-source retry matches the project builder: it compiles and links the
+// complete fallback item, libc_full included.
+KRDBG_TEST(host_build_chain_kr232_putchar_uses_the_catalog_full_fallback) {
     const std::string prefix = env_value("KRDBG_KRC_PREFIX");
     if (prefix.empty()) {
         return;
@@ -399,18 +422,20 @@ KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
     bool saw_fileio = false;
     bool saw_libc = false;
     bool saw_gc = false;
+    bool saw_far_calls = false;
     for (const std::vector<std::string>& command : built.commands) {
         for (const std::string& argument : command) {
             saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
             saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
             saw_gc = saw_gc || argument == "--gc-sections";
+            saw_far_calls = saw_far_calls || argument == "--far-calls";
         }
     }
-    // putchar is in fileio_full.s: the fileio-only retry must satisfy the link
-    // without compiling or linking libc_full, under the default GC.
     CHECK(saw_fileio);
-    CHECK(!saw_libc);
+    CHECK(saw_libc);
+    CHECK(saw_far_calls);
     CHECK(saw_gc);
+    CHECK(built.log.find("undefined symbol") == std::string::npos);
     if (built.ok) {
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;
@@ -419,8 +444,8 @@ KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
                                              adapter_options, loaded, error));
         CHECK(loaded.info.has_value());
     }
-    // The explicit opt-out keeps the fileio-only recipe and only drops the
-    // --gc-sections flag.
+    // The explicit opt-out keeps the same catalog fallback recipe and only
+    // drops the --gc-sections flag.
     build.gc_sections = false;
     const krdbg::host::BuildResult opted_out = chain.build(source, build);
     CHECK(opted_out.ok);
@@ -433,7 +458,7 @@ KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
             opted_out_gc = opted_out_gc || argument == "--gc-sections";
         }
     }
-    CHECK(!opted_out_libc);
+    CHECK(opted_out_libc);
     CHECK(!opted_out_gc);
 }
 
@@ -452,11 +477,14 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
     const std::filesystem::path source =
         source_root() / "tests" / "fixtures" / "kr232" / "host_build_malloc.c";
     const auto links = [](const krdbg::host::BuildResult& result,
-                          bool& saw_link, bool& all_gc, bool& saw_far) {
+                          bool& saw_link, bool& all_gc, bool& saw_far_calls) {
         saw_link = false;
         all_gc = true;
-        saw_far = false;
+        saw_far_calls = false;
         for (const std::vector<std::string>& command : result.commands) {
+            for (const std::string& argument : command) {
+                saw_far_calls = saw_far_calls || argument == "--far-calls";
+            }
             if (command.empty() ||
                 command.front().find("krld") == std::string::npos) {
                 continue;
@@ -465,12 +493,6 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
             const bool gc = std::find(command.begin(), command.end(),
                                       "--gc-sections") != command.end();
             all_gc = all_gc && gc;
-            for (const std::string& argument : command) {
-                if (argument.find("debug-runtime") != std::string::npos &&
-                    argument.find("far") != std::string::npos) {
-                    saw_far = true;
-                }
-            }
         }
     };
     krdbg::host::BuildOptions build = build_options("kr232", root);
@@ -478,11 +500,11 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
     CHECK(defaulted.ok);
     bool default_link = false;
     bool default_gc = false;
-    bool default_far = false;
-    links(defaulted, default_link, default_gc, default_far);
+    bool default_far_calls = false;
+    links(defaulted, default_link, default_gc, default_far_calls);
     CHECK(default_link);
     CHECK(default_gc);
-    CHECK(default_far);
+    CHECK(default_far_calls);
     std::uintmax_t default_size = 0;
     if (defaulted.ok) {
         std::error_code size_error;
@@ -497,11 +519,11 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
     CHECK(opted_out.ok);
     bool opt_out_link = false;
     bool opt_out_gc = false;
-    bool opt_out_far = false;
-    links(opted_out, opt_out_link, opt_out_gc, opt_out_far);
+    bool opt_out_far_calls = false;
+    links(opted_out, opt_out_link, opt_out_gc, opt_out_far_calls);
     CHECK(opt_out_link);
     CHECK(!opt_out_gc);
-    CHECK(opt_out_far);
+    CHECK(opt_out_far_calls);
     if (opted_out.ok) {
         std::error_code size_error;
         const auto opt_out_size =
@@ -509,88 +531,6 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
         CHECK(!size_error);
         CHECK(opt_out_size > default_size);
     }
-}
-
-KRDBG_TEST(host_build_chain_kr232_far_packages_required_for_full_fallback) {
-    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
-    if (prefix.empty()) {
-        return;
-    }
-    krdbg::host::ToolchainPaths paths;
-    std::string error;
-    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
-        return;
-    }
-    // A per-run stamp keeps two debugger test binaries from sharing this
-    // temporary sysroot if a prefix-bearing gate runs them concurrently.
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::filesystem::path temp_root =
-        std::filesystem::path("build") / "m5-host" /
-        ("kr232-far-required-" + std::to_string(stamp));
-    std::error_code code;
-    std::filesystem::remove_all(temp_root, code);
-    const std::filesystem::path sysroot = temp_root / "sysroot";
-    std::filesystem::create_directories(sysroot / "kr232" / "lib" /
-                                        "debug-runtime", code);
-    CHECK(!code);
-    for (const char* relative :
-         {"kr232/lib/crt0.s", "kr232/lib/debug-runtime/fileio_full.s",
-          "kr232/lib/debug-runtime/libc_full.c",
-          "kr232/lib/debug-runtime/eh.s"}) {
-        std::error_code copy_error;
-        std::filesystem::copy_file(
-            paths.sysroot / relative, sysroot / relative,
-            std::filesystem::copy_options::overwrite_existing, copy_error);
-        CHECK(!copy_error);
-    }
-    const auto write = [&](const std::filesystem::path& file,
-                           const std::string& text) {
-        std::ofstream output(file, std::ios::binary);
-        output << text;
-        CHECK(output.good());
-    };
-    write(temp_root / "malloc.c",
-          "extern void *malloc(unsigned int);\n"
-          "int main(void) { return malloc(4) == 0; }\n");
-    write(temp_root / "putchar.c",
-          "int putchar(int ch);\n"
-          "int main(void) { return putchar('x') == 0; }\n");
-
-    krdbg::host::ToolchainPaths far_missing = paths;
-    far_missing.sysroot = sysroot;
-    CHECK(krdbg::host::kr232_far_packages(far_missing).empty());
-    krdbg::host::BuildChain chain(far_missing);
-
-    // A full-runtime fallback without the staged far-call packages must fail
-    // and name the missing directory instead of silently using narrow packages.
-    const krdbg::host::BuildResult full = chain.build(
-        temp_root / "malloc.c", build_options("kr232", temp_root.string()));
-    CHECK(!full.ok);
-    CHECK(full.error.find("toolchain prefix") != std::string::npos);
-    CHECK(full.error.find("far") != std::string::npos);
-    CHECK(full.error.find("debug-runtime") != std::string::npos);
-    CHECK(full.error.find("refresh the toolchain prefix") != std::string::npos);
-
-    // Narrow-first is preserved: putchar is fileio_full alone and needs no far
-    // packages or full runtime.
-    const krdbg::host::BuildResult fileio = chain.build(
-        temp_root / "putchar.c", build_options("kr232", temp_root.string()));
-    CHECK(fileio.ok);
-    if (fileio.ok) {
-        bool saw_fileio = false;
-        bool saw_libc = false;
-        for (const std::vector<std::string>& command : fileio.commands) {
-            for (const std::string& argument : command) {
-                saw_fileio =
-                    saw_fileio || argument.find("fileio_full") != std::string::npos;
-                saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
-            }
-        }
-        CHECK(saw_fileio);
-        CHECK(!saw_libc);
-    }
-    std::filesystem::remove_all(temp_root, code);
 }
 #endif
 
@@ -739,6 +679,201 @@ std::string minimal_v2_project(const std::string& target,
     return "{\"format\":\"krproj\",\"version\":2,\"target\":\"" + target +
            "\",\"name\":\"" + name + "\",\"sources\":[\"main.c\"]" + extra +
            "}";
+}
+
+// A single-source build has no hard-coded runtime path to fall back on: a
+// missing installed catalog fails cleanly and names the expected catalog path,
+// without attempting a tool run.
+KRDBG_TEST(host_build_chain_diagnoses_a_missing_target_catalog) {
+    ScratchTree scratch;
+    krdbg::host::ToolchainPaths paths;
+    paths.prefix = scratch.path / "prefix";
+    paths.krc = paths.prefix / "bin" / "krc";
+    paths.krld = paths.prefix / "bin" / "krld";
+    paths.sysroot = paths.prefix / "share" / "krc" / "sysroot";
+    std::error_code code;
+    std::filesystem::create_directories(paths.sysroot, code);
+    CHECK(!code);
+    scratch.write("main.c", "int main(void) { return 3; }\n");
+
+    krdbg::host::BuildChain chain(paths);
+    krdbg::host::BuildOptions build;
+    build.target = "kr32";
+    const krdbg::host::BuildResult missing =
+        chain.build(scratch.path / "main.c", build);
+    CHECK(!missing.ok);
+    CHECK(missing.commands.empty());
+    CHECK(missing.error.find("target catalog") != std::string::npos);
+    CHECK(missing.error.find("source builds for this target are unavailable") !=
+          std::string::npos);
+    const std::string expected =
+        (paths.prefix / "share" / "krc" / "targets" / "kr32" / "catalog.json")
+            .generic_string();
+    CHECK(missing.error.find(expected) != std::string::npos);
+}
+
+// The catalog loader validates every asset a source build would link: a
+// catalog whose default runtime names a file the prefix does not carry fails
+// before any command runs, naming the catalog and the missing asset.
+KRDBG_TEST(host_build_chain_diagnoses_a_catalog_asset_that_is_not_installed) {
+    ScratchTree scratch;
+    const std::filesystem::path checkout = checkout_root();
+    const std::filesystem::path prefix = scratch.path / "prefix";
+    std::error_code code;
+    std::filesystem::create_directories(prefix / "share" / "krc" / "sysroot",
+                                       code);
+    CHECK(!code);
+    std::filesystem::create_directories(
+        prefix / "share" / "krc" / "targets", code);
+    CHECK(!code);
+    for (const std::string& target : krdbg::project::target_ids()) {
+        std::error_code copy_code;
+        std::filesystem::copy(
+            checkout / "krc" / "targets" / target,
+            prefix / "share" / "krc" / "targets" / target,
+            std::filesystem::copy_options::recursive |
+                std::filesystem::copy_options::overwrite_existing,
+            copy_code);
+        CHECK(!copy_code);
+    }
+    std::filesystem::remove(prefix / "share" / "krc" / "targets" / "kr32" /
+                                "runtime" / "libc.c",
+                            code);
+    CHECK(!code);
+    scratch.write("main.c", "int main(void) { return 3; }\n");
+
+    krdbg::host::ToolchainPaths paths;
+    paths.prefix = prefix;
+    paths.krc = prefix / "bin" / "krc";
+    paths.krld = prefix / "bin" / "krld";
+    paths.sysroot = prefix / "share" / "krc" / "sysroot";
+    krdbg::host::BuildChain chain(paths);
+    krdbg::host::BuildOptions build;
+    build.target = "kr32";
+    const krdbg::host::BuildResult result =
+        chain.build(scratch.path / "main.c", build);
+    CHECK(!result.ok);
+    CHECK(result.commands.empty());
+    CHECK(result.error.find("target catalog") != std::string::npos);
+    CHECK(result.error.find("runtime/libc.c") != std::string::npos);
+}
+
+// The catalog, not a target branch, decides the source build's runtime and
+// library units: the default runtime item and every default item of the other
+// non-boot groups link in catalog order, and non-default items (including a
+// default boot kernel, which is project-build-only) are left out.
+KRDBG_TEST(host_build_chain_resolves_runtime_and_libraries_from_the_catalog) {
+    ScratchTree scratch;
+    const std::filesystem::path prefix = scratch.path / "prefix";
+    scratch.write("prefix/bin/krc", "fake krc\n");
+    scratch.write("prefix/bin/krld", "fake krld\n");
+    scratch.write("prefix/share/krc/sysroot/.keep", "");
+    scratch.write(
+        "prefix/share/krc/targets/kr32/catalog.json",
+        R"json({
+  "format": "krdbg-target-catalog", "version": 1,
+  "target": "kr32", "display_name": "KR32",
+  "project_extension": ".kr32proj",
+  "optimization_levels": ["-O0", "-O1", "-O2", "-Os"],
+  "default_optimization": "-O2", "supports_listings": true,
+  "source_extensions": [".c", ".s"],
+  "memory": {"regions": [
+    {"id": "ram", "label": "RAM", "start": "0x10000", "size": "0x1000", "kind": "ram"}
+  ]},
+  "groups": [
+    {"id": "runtime", "label": "Runtime", "section": "libraries",
+     "selection": "one", "required": true,
+     "items": [
+       {"id": "main", "label": "Main", "default": true,
+        "units": [
+          {"path": "runtime/alpha.s", "kind": "source"},
+          {"path": "runtime/objects/helper.kro", "kind": "object"}
+        ]},
+       {"id": "other", "label": "Other",
+        "units": [{"path": "runtime/other.s", "kind": "source"}]}
+     ]},
+    {"id": "libraries", "label": "Optional libraries", "section": "libraries",
+     "selection": "many",
+     "items": [
+       {"id": "extra", "label": "Extra", "default": true,
+        "units": [{"path": "runtime/beta.s", "kind": "source"}]},
+       {"id": "off", "label": "Off",
+        "units": [{"path": "runtime/off.s", "kind": "source"}]}
+     ]},
+    {"id": "boot", "label": "Kernel", "section": "boot",
+     "selection": "one", "required": false, "allow_none": true,
+     "items": [
+       {"id": "tiny", "label": "Tiny", "default": true,
+        "units": [{"path": "kernel/tiny.s", "kind": "source"}]}
+     ]}
+  ]
+})json");
+    const auto asset = [&prefix](const std::string& relative) {
+        return (prefix / "share" / "krc" / "targets" / "kr32" / relative)
+            .generic_string();
+    };
+    for (const char* relative :
+         {"runtime/alpha.s", "runtime/objects/helper.kro", "runtime/other.s",
+          "runtime/beta.s", "runtime/off.s", "kernel/tiny.s"}) {
+        scratch.write(std::string("prefix/share/krc/targets/kr32/") + relative,
+                      ".text\n");
+    }
+    scratch.write("program.s", ".text\n.global main\nmain:\n RET\n");
+
+    krdbg::host::ToolchainPaths paths;
+    paths.prefix = prefix;
+    paths.krc = prefix / "bin" / "krc";
+    paths.krld = prefix / "bin" / "krld";
+    paths.sysroot = prefix / "share" / "krc" / "sysroot";
+    krdbg::host::BuildChain chain(paths);
+    krdbg::host::BuildOptions build;
+    build.target = "kr32";
+    build.map = true;
+    const krdbg::host::BuildResult result =
+        chain.build(scratch.path / "program.s", build);
+    // The fake tools cannot run, but the composed link argv is recorded before
+    // the process starts. Every asset has a direct `.s`/object input, so no
+    // compile precedes the link.
+    CHECK(!result.ok);
+    CHECK_EQ(result.commands.size(), 1U);
+    if (result.commands.size() != 1U) {
+        return;
+    }
+    const std::vector<std::string>& link = result.commands.front();
+    const auto position = [&link](const std::string& token) {
+        const auto found = std::find(link.begin(), link.end(), token);
+        return found == link.end()
+                   ? std::vector<std::string>::difference_type{-1}
+                   : found - link.begin();
+    };
+    const std::string program = (scratch.path / "program.s").generic_string();
+    const auto alpha = position(asset("runtime/alpha.s"));
+    const auto helper = position(asset("runtime/objects/helper.kro"));
+    const auto user = position(program);
+    const auto beta = position(asset("runtime/beta.s"));
+    CHECK(alpha >= 0);
+    CHECK(helper > alpha);
+    CHECK(user > helper);
+    CHECK(beta > user);
+    CHECK_EQ(position(asset("runtime/other.s")), -1);
+    CHECK_EQ(position(asset("runtime/off.s")), -1);
+    CHECK_EQ(position(asset("kernel/tiny.s")), -1);
+    // Nothing is fetched from the old hard-coded sysroot runtime directories.
+    for (const std::string& argument : link) {
+        CHECK(argument.find("kr32/lib") == std::string::npos);
+    }
+    CHECK_EQ(link.front(), paths.krld.generic_string());
+    CHECK(std::find(link.begin(), link.end(), "--target=kr32") != link.end());
+    CHECK(std::find(link.begin(), link.end(), "--entry=_start") != link.end());
+    CHECK(std::find(link.begin(), link.end(), "--base=0x10000") != link.end());
+    CHECK(std::find(link.begin(), link.end(), "--gc-sections") == link.end());
+    const std::string expected_image =
+        (std::filesystem::current_path() / "build" / "krdbg-host" /
+         "program.kr32")
+            .string();
+    CHECK(std::find(link.begin(), link.end(),
+                    "--map=" + expected_image + ".map") !=
+          link.end());
 }
 
 } // namespace
@@ -1595,4 +1730,351 @@ KRDBG_TEST(host_build_does_not_replace_the_loaded_program_until_explicit_load) {
     CHECK(found_source);
 }
 #endif
+
+// G-264: a single-source build and a one-source project build of the same
+// program agree. Both resolve the catalog's default runtime and library units,
+// compile them with the same flags, link them in the same order and use the
+// kr232 standard -> full fallback. With the same toolchain, source root and
+// linker entry/base the two images are byte-identical for every target.
+KRDBG_TEST(host_build_chain_and_project_build_agree_for_every_target) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
+        return;
+    }
+    // Catalog assets come from the checkout's `krc/targets`, resolved through
+    // the same `<sysroot>/../targets` layout the builder uses.
+    paths.sysroot = checkout_root() / "krc" / "sysroot";
+    if (!std::filesystem::is_directory(paths.sysroot.parent_path() / "targets")) {
+        return;
+    }
+    krdbg::host::BuildChain chain(paths);
+    krdbg::host::ProjectBuilder builder(paths);
+    ScratchTree scratch;
+    // Per-run stems so the two debugger test binaries can run this row
+    // concurrently in the same working directory without sharing source-build
+    // objects or images under build/krdbg-host/.
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+
+    struct Probe {
+        const char* target;
+        const char* name;
+        const char* source_text;
+        const char* extra;
+    };
+    const Probe probes[] = {
+        {"kr32", "plain", "int main(void) { return 3; }\n",
+         ",\"base\":\"0x10000\""},
+        {"kr216", "plain", "int main(void) { return 3; }\n", ""},
+        {"kr232", "plain", "int main(void) { return 3; }\n", ""},
+        // malloc is not in the standard package runtime: both engines retry
+        // wide through the catalog's `full` fallback item.
+        {"kr232", "heap",
+         "extern void *malloc(unsigned int);\n"
+         "int main(void) { return malloc(4) == 0; }\n",
+         ""},
+    };
+    for (const Probe& probe : probes) {
+        const std::string target = probe.target;
+        const std::string stem = target + "-" + probe.name;
+        const std::string source_name = std::string(probe.name) + "-" +
+                                        std::to_string(stamp) + ".c";
+        scratch.write(stem + "/" + source_name, probe.source_text);
+        const std::string root = scratch.child(stem);
+        const std::string source = scratch.child(stem + "/" + source_name);
+        // One source, catalog defaults, the same link settings (kr32 compares
+        // with an explicit 0x10000 base; kr216/232 take their own defaults) and
+        // entry.
+        scratch.write(stem + "/sample." + target + "proj",
+                      "{\"format\":\"krproj\",\"version\":2,\"target\":\"" +
+                          target + "\",\"name\":\"sample\",\"sources\":[\"" +
+                          source_name + "\"]" + probe.extra + "}");
+        const std::string project_file =
+            scratch.child(stem + "/sample." + target + "proj");
+        const krdbg::TargetCatalogLoadResult catalog =
+            krdbg::load_target_catalog(checkout_catalog(target).generic_string());
+        CHECK(catalog.ok);
+        if (!catalog.ok) {
+            continue;
+        }
+        const krdbg::project::LoadResult loaded =
+            krdbg::project::load_project(project_file, &catalog.catalog);
+        CHECK(loaded.ok);
+        if (!loaded.ok) {
+            continue;
+        }
+        krdbg::host::ProjectBuildOptions project_options;
+        project_options.target = target;
+        project_options.source_root = root;
+        project_options.cache = false;
+        const krdbg::host::ProjectBuildResult project_built = builder.build(
+            loaded.project, loaded.location, project_options,
+            krdbg::host::ProjectBuildMode::Native);
+        CHECK(project_built.ok);
+
+        krdbg::host::BuildOptions source_options;
+        source_options.target = target;
+        source_options.source_root = root;
+        source_options.map = true;
+        const krdbg::host::BuildResult source_built =
+            chain.build(source, source_options);
+        CHECK(source_built.ok);
+        if (!project_built.ok || !source_built.ok) {
+            std::fprintf(stderr, "%s: project=%s source=%s\n", stem.c_str(),
+                         project_built.error.c_str(),
+                         source_built.error.c_str());
+            continue;
+        }
+        CHECK_EQ(source_built.image.extension().string(), "." + target);
+        const std::string project_bytes =
+            read_file_bytes(project_built.image.generic_string());
+        const std::string source_bytes =
+            read_file_bytes(source_built.image.generic_string());
+        CHECK(!project_bytes.empty());
+        CHECK(!source_bytes.empty());
+        CHECK(project_bytes == source_bytes);
+        if (project_bytes != source_bytes) {
+            std::fprintf(stderr, "%s: source and project images differ\n",
+                         stem.c_str());
+        }
+    }
+}
 #endif
+
+// G-263(d): the single-source BuildChain resolves the same layered catalog as
+// the project builder. The user layer's units resolve under the user overlay
+// directory, the project layer's units under the project root, and project
+// overrides user overrides toolchain.
+KRDBG_TEST(host_build_chain_layers_user_and_project_catalog_overlays) {
+    ScratchTree scratch;
+    const std::filesystem::path prefix = scratch.path / "prefix";
+    scratch.write("prefix/bin/krc", "fake krc\n");
+    scratch.write("prefix/bin/krld", "fake krld\n");
+    scratch.write("prefix/share/krc/sysroot/.keep", "");
+    scratch.write(
+        "prefix/share/krc/targets/kr32/catalog.json",
+        R"json({
+  "format": "krdbg-target-catalog", "version": 1,
+  "target": "kr32", "display_name": "KR32",
+  "project_extension": ".kr32proj",
+  "optimization_levels": ["-O0", "-O1", "-O2", "-Os"],
+  "default_optimization": "-O2", "supports_listings": true,
+  "source_extensions": [".c", ".s"],
+  "memory": {"regions": [
+    {"id": "ram", "label": "RAM", "start": "0x10000", "size": "0x1000", "kind": "ram"}
+  ]},
+  "groups": [
+    {"id": "runtime", "label": "Runtime", "section": "libraries",
+     "selection": "one", "required": true,
+     "items": [
+       {"id": "main", "label": "Main", "default": true,
+        "units": [{"path": "runtime/alpha.s", "kind": "source"}]},
+       {"id": "other", "label": "Other",
+        "units": [{"path": "runtime/other.s", "kind": "source"}]}
+     ]},
+    {"id": "libraries", "label": "Optional libraries", "section": "libraries",
+     "selection": "many",
+     "items": [
+       {"id": "extra", "label": "Extra", "default": true,
+        "units": [{"path": "runtime/beta.s", "kind": "source"}]},
+       {"id": "off", "label": "Off",
+        "units": [{"path": "runtime/off.s", "kind": "source"}]}
+     ]}
+  ]
+})json");
+    for (const char* relative :
+         {"runtime/alpha.s", "runtime/other.s", "runtime/beta.s",
+          "runtime/off.s"}) {
+        scratch.write(std::string("prefix/share/krc/targets/kr32/") +
+                          relative,
+                      ".text\n");
+    }
+    scratch.write("user-config/targets/kr32/overlay.json",
+                  R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":"kr32",
+                    "groups":[
+                      {"id":"runtime","items":[
+                        {"id":"main","units":[{"path":"runtime/user.s","kind":"source"}]}]},
+                      {"id":"libraries","items":[
+                        {"id":"userlib","label":"User lib","default":true,
+                         "units":[{"path":"runtime/user-lib.s","kind":"source"}]}]}
+                    ]})json");
+    scratch.write("user-config/targets/kr32/runtime/user.s", ".text\n");
+    scratch.write("user-config/targets/kr32/runtime/user-lib.s", ".text\n");
+    scratch.write(".krdbg/targets/kr32/overlay.json",
+                  R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":"kr32",
+                    "groups":[
+                      {"id":"runtime","items":[
+                        {"id":"main","units":[{"path":"proj/runtime.s","kind":"source"}]}]},
+                      {"id":"libraries","items":[
+                        {"id":"projlib","label":"Project lib","default":true,
+                         "units":[{"path":"proj/lib.s","kind":"source"}]}]}
+                    ]})json");
+    scratch.write("proj/runtime.s", ".text\n");
+    scratch.write("proj/lib.s", ".text\n");
+    scratch.write("program.s", ".text\n.global main\nmain:\n RET\n");
+
+    krdbg::host::ToolchainPaths paths;
+    paths.prefix = prefix;
+    paths.krc = prefix / "bin" / "krc";
+    paths.krld = prefix / "bin" / "krld";
+    paths.sysroot = prefix / "share" / "krc" / "sysroot";
+    paths.user_config_directory = scratch.path / "user-config";
+    krdbg::host::BuildChain chain(paths);
+
+    const std::string project_runtime =
+        (scratch.path / "proj" / "runtime.s").generic_string();
+    const std::string user_runtime =
+        (scratch.path / "user-config" / "targets" / "kr32" / "runtime" /
+         "user.s")
+            .generic_string();
+    const std::string user_library =
+        (scratch.path / "user-config" / "targets" / "kr32" / "runtime" /
+         "user-lib.s")
+            .generic_string();
+    const std::string project_library =
+        (scratch.path / "proj" / "lib.s").generic_string();
+    const std::string base_library =
+        (prefix / "share" / "krc" / "targets" / "kr32" / "runtime" / "beta.s")
+            .generic_string();
+    const std::string base_runtime =
+        (prefix / "share" / "krc" / "targets" / "kr32" / "runtime" /
+         "alpha.s")
+            .generic_string();
+    const std::string off_library =
+        (prefix / "share" / "krc" / "targets" / "kr32" / "runtime" / "off.s")
+            .generic_string();
+    const std::string program = (scratch.path / "program.s").generic_string();
+
+    krdbg::host::BuildOptions build;
+    build.target = "kr32";
+    build.project_overlay_root = scratch.text();
+    const krdbg::host::BuildResult layered =
+        chain.build(scratch.path / "program.s", build);
+    CHECK_EQ(layered.commands.size(), static_cast<std::size_t>(1));
+    if (layered.commands.size() == 1U) {
+        const std::vector<std::string>& link = layered.commands.front();
+        const auto position = [&link](const std::string& token) {
+            const auto found = std::find(link.begin(), link.end(), token);
+            return found == link.end()
+                       ? std::vector<std::string>::difference_type{-1}
+                       : found - link.begin();
+        };
+        const auto runtime_at = position(project_runtime);
+        const auto program_at = position(program);
+        const auto base_at = position(base_library);
+        const auto user_at = position(user_library);
+        const auto project_at = position(project_library);
+        CHECK(runtime_at >= 0);
+        CHECK(program_at > runtime_at);
+        CHECK(base_at > program_at);
+        CHECK(user_at > base_at);
+        CHECK(project_at > user_at);
+        CHECK_EQ(position(user_runtime), -1);
+        CHECK_EQ(position(base_runtime), -1);
+        CHECK_EQ(position(off_library), -1);
+    }
+
+    // Without the project layer the user overlay's runtime and library units
+    // apply; the project-only item is gone.
+    build.project_overlay_root.clear();
+    const krdbg::host::BuildResult user_only =
+        chain.build(scratch.path / "program.s", build);
+    CHECK_EQ(user_only.commands.size(), static_cast<std::size_t>(1));
+    if (user_only.commands.size() == 1U) {
+        const std::vector<std::string>& link = user_only.commands.front();
+        const auto contains = [&link](const std::string& token) {
+            return std::find(link.begin(), link.end(), token) != link.end();
+        };
+        CHECK(contains(user_runtime));
+        CHECK(contains(user_library));
+        CHECK(!contains(project_runtime));
+        CHECK(!contains(project_library));
+        CHECK(!contains(base_runtime));
+    }
+}
+
+// The shared layer-path helper the project builder and BuildChain both use:
+// toolchain sysroot path plus optional user/project overlays; workspace user
+// settings (in the project's .krdbg directory) name the same document as the
+// project overlay and are loaded once as the project layer.
+KRDBG_TEST(host_catalog_layer_paths_select_and_dedupe_overlays) {
+    const std::string sysroot = "C:/toolchain/share/krc/sysroot";
+    const krdbg::TargetCatalogLayerPaths plain =
+        krdbg::host::catalog_build::catalog_layer_paths(sysroot, "", "", "kr32");
+    CHECK_EQ(plain.toolchain,
+             krdbg::target_catalog_path_from_sysroot(sysroot, "kr32"));
+    CHECK(plain.user.file.empty());
+    CHECK(plain.project.file.empty());
+
+    const krdbg::TargetCatalogLayerPaths layered =
+        krdbg::host::catalog_build::catalog_layer_paths(
+            sysroot, "C:/config/krdbg", "C:/work/app", "kr232");
+    CHECK_EQ(layered.user.file,
+             std::string("C:/config/krdbg/targets/kr232/overlay.json"));
+    CHECK(layered.user.asset_root.empty());
+    CHECK_EQ(layered.project.file,
+             std::string("C:/work/app/.krdbg/targets/kr232/overlay.json"));
+    CHECK_EQ(layered.project.asset_root, std::string("C:/work/app"));
+
+    const krdbg::TargetCatalogLayerPaths workspace =
+        krdbg::host::catalog_build::catalog_layer_paths(
+            sysroot, "C:/work/app/.krdbg", "C:/work/app", "kr232");
+    CHECK(workspace.user.file.empty());
+    CHECK_EQ(workspace.project.file,
+             std::string("C:/work/app/.krdbg/targets/kr232/overlay.json"));
+    CHECK_EQ(workspace.project.asset_root, std::string("C:/work/app"));
+}
+
+// The demo host's catalog cache identity is content-aware: same-size rewrites,
+// removals and additions of an overlay or base document all change the
+// signature, and an unchanged set keeps it stable.
+KRDBG_TEST(host_catalog_layer_signature_tracks_overlay_and_base_content) {
+    ScratchTree scratch;
+    const std::string base = scratch.child("catalog.json");
+    const std::string user = scratch.child("user/overlay.json");
+    const std::string project = scratch.child("project/overlay.json");
+    scratch.write("catalog.json", "base-one\n");
+    scratch.write("user/overlay.json", "user-one\n");
+    scratch.write("project/overlay.json", "project-one\n");
+    krdbg::TargetCatalogOverlayLayer user_layer;
+    user_layer.file = user;
+    krdbg::TargetCatalogOverlayLayer project_layer;
+    project_layer.file = project;
+    const std::vector<std::string> candidates = {base};
+    const auto signature = [&]() {
+        return krdbg::host::catalog_build::catalog_layer_signature(
+            candidates, user_layer, project_layer);
+    };
+    const std::string start = signature();
+    CHECK_EQ(signature(), start);
+
+    scratch.write("project/overlay.json", "project-two\n");
+    const std::string project_edited = signature();
+    CHECK(project_edited != start);
+
+    scratch.write("user/overlay.json", "user-two\n");
+    const std::string user_edited = signature();
+    CHECK(user_edited != project_edited);
+
+    scratch.write("catalog.json", "base-two\n");
+    const std::string base_edited = signature();
+    CHECK(base_edited != user_edited);
+
+    std::error_code code;
+    std::filesystem::remove(project, code);
+    CHECK(!code);
+    const std::string project_removed = signature();
+    CHECK(project_removed != base_edited);
+
+    project_layer.file = scratch.child("project/new-overlay.json");
+    const std::string absent = signature();
+    scratch.write("project/new-overlay.json", "new\n");
+    const std::string present = signature();
+    CHECK(present != absent);
+    CHECK(present != project_removed);
+}

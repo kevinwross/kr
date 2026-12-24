@@ -39,7 +39,7 @@ foreach ($stub in @('crt0.s','fileio.s','eh.s','display_call.s')) {
 # KR216: prebuilt runtime objects; the toolchain also keeps the sources in the sysroot.
 $kr216pre = Join-Path $sysroot 'kr216\lib\prebuilt'
 Out-Dir $kr216pre
-foreach ($stub in @('crt0.s','syscalls.s','eh.s','libc.c','display.c')) {
+foreach ($stub in @('crt0.s','syscalls.s','eh.s','libc.c','display.c','printf_standard.c')) {
     $stem = [IO.Path]::GetFileNameWithoutExtension($stub)
     Krc (@('--target=kr216','-c') + $common + @((Join-Path $Root "runtime\kr216\$stub"),'-o',(Join-Path $kr216pre "$stem.kro")))
 }

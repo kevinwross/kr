@@ -184,8 +184,12 @@ adjustment. A unit compiled with `-fno-rtti` clears the reserved `vptr - 2` word
 and omits `_ZTI`/`_ZTS` for a class that no `throw`/`catch` names; the layout and
 the virtual slots are unchanged.
 
-Static initialization walks `.init_array`; destructors register through
-`__cxa_atexit`. A function-local static uses a one-byte guard and
+Static initialization walks `.init_array` forward before `main` and
+`.fini_array` backward after `main` returns. A non-main translation unit with
+constructor-driven globals registers its per-TU initializer and destructor in
+those arrays, while the main unit's wrapper keeps its own initializer and
+destructor sequence ([ADR 0088](decisions/0088-cross-tu-global-init.md)).
+Destructors may also register through `__cxa_atexit`. A function-local static uses a one-byte guard and
 `__cxa_guard_acquire`/`__cxa_guard_release`.
 
 ## Floating point

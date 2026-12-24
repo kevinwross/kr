@@ -37,6 +37,32 @@
           ]
         }
       ]
+    },
+    {
+      "id": "printf",
+      "label": "Printf family",
+      "section": "libraries",
+      "selection": "one",
+      "required": true,
+      "items": [
+        {
+          "id": "printf-standard",
+          "label": "Standard printf",
+          "description": "Full printf family: %d/%i/%u/%o/%x/%X/%s/%c/%p/%f/%F/%e/%E/%g/%G/%a/%A/%n with flags, width, precision and length modifiers.",
+          "default": true,
+          "units": [
+            { "path": "runtime/printf_standard.c", "kind": "source" }
+          ]
+        },
+        {
+          "id": "printf-minimal",
+          "label": "Minimal printf",
+          "description": "Compact printf family: only %d, %i, %u, %x, %X, %s, %c and %% are interpreted; flags, width, precision, length modifiers and all other forms (including floats) are printed literally without consuming an argument.",
+          "units": [
+            { "path": "runtime/printf_minimal.c", "kind": "source" }
+          ]
+        }
+      ]
     }
   ],
   "examples": [

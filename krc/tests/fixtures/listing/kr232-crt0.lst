@@ -3,14 +3,32 @@
 ; target kr232
 
 ; .text
-00000000  D00000                                 call main
-00000003  C67000                                 ld r7, #0
-00000006  73                                     sys
-00000007  78                                     rdcycle
-00000008  70                                     ret
-00000009  C67006                                 ld r7, #6
-0000000C  73                                     sys
-0000000D  70                                     ret
-0000000E  C67040                                 ld r7, #64
-00000011  73                                     sys
-00000012  70                                     ret
+00000000  58000000 80                            ld r8, #__init_array_start
+00000005  59000000 80                            ld r9, #__init_array_end
+0000000A  8889                                   cmp r8, r9
+0000000C  A409                                   bcs init_done
+0000000E  8E78                                   ld r7, [r8]
+00000010  47                                     call r7
+00000011  C78004                                 add r8, #4
+00000014  CFF3FF                                 jmp init_loop
+00000017  D00000                                 call main
+0000001A  02                                     push r2
+0000001B  58000000 80                            ld r8, #__fini_array_end
+00000020  59000000 80                            ld r9, #__fini_array_start
+00000025  8898                                   cmp r9, r8
+00000027  A409                                   bcs fini_done
+00000029  C88004                                 sub r8, #4
+0000002C  8E78                                   ld r7, [r8]
+0000002E  47                                     call r7
+0000002F  CFF3FF                                 jmp fini_loop
+00000032  12                                     pop r2
+00000033  C67000                                 ld r7, #0
+00000036  73                                     sys
+00000037  78                                     rdcycle
+00000038  70                                     ret
+00000039  C67006                                 ld r7, #6
+0000003C  73                                     sys
+0000003D  70                                     ret
+0000003E  C67040                                 ld r7, #64
+00000041  73                                     sys
+00000042  70                                     ret

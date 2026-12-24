@@ -14,8 +14,8 @@ struct AssembledSymbol {
     std::uint32_t address = 0;
     bool global = false;
     bool weak = false;
-    // The assembler section index: 0 `.text`, 1 `.data`, 2 `.cpp_except`, 3+
-    // `text_sections[section - 3]`.
+    // The assembler section index: 0 `.text`, 1 `.data`, 2 `.cpp_except`,
+    // 3+ `text_sections[section - 3]`, then `.init_array` and `.fini_array`.
     std::uint32_t section = 0;
     std::uint64_t offset = 0;
 };
@@ -24,8 +24,9 @@ struct AssembledRelocation {
     std::uint32_t offset = 0;
     std::string symbol;
     // The assembler section index whose bytes the relocation patches: 0
-    // `.text`, 1 `.data`, 2 `.cpp_except`, 3+ `text_sections[section - 3]`.
-    // make_object() maps it to the object's section index.
+    // `.text`, 1 `.data`, 2 `.cpp_except`, 3+ `text_sections[section - 3]`,
+    // then `.init_array` and `.fini_array`. make_object() maps it to the
+    // object's section index.
     std::uint32_t section = 0;
 };
 
@@ -52,8 +53,11 @@ struct AssemblyResult {
     // The `.cpp_except` exception-descriptor section (ADR 0026). It is
     // allocated read-only memory in the run image, not debug data.
     std::vector<std::uint8_t> exception;
-    // Per-function `.text.<function>` sections, after the three fixed sections
-    // above in the object's section order.
+    // The startup-walked constructor/destructor pointer tables.
+    std::vector<std::uint8_t> init_array;
+    std::vector<std::uint8_t> fini_array;
+    // Per-function `.text.<function>` sections, after the fixed sections above
+    // in the object's section order.
     std::vector<AssembledTextSection> text_sections;
     std::vector<AssembledSymbol> symbols;
     std::vector<AssembledRelocation> relocations;

@@ -9,9 +9,9 @@ them from the release root.
 
 | Directory | Contents | Debug |
 |---|---|---|
-| `kr32/` | complete KR32OS source tree (`bios/`, `boot/`, `kernel/`, `libc/`, `user/`, `tools/`) + built images | `kernel.kr32` has 12 KDBG sources under `kros/kr32/...`; all resolve. BIOS is assembly with no KDBG. The in-VM debugger's OS loader is currently retired, so KR32OS live kernel stepping is not wired. |
+| `kr32/` | complete KR32OS source tree (`bios/`, `boot/`, `kernel/`, `libc/`, `user/`, `tools/`) + built images | `kernel.kr32` has 12 KDBG sources under `kros/kr32/...`; all resolve. BIOS is assembly with no KDBG. The in-VM debugger's OS loader is retired and the kr32 catalog deliberately has no boot group (G-263(b)), so these images have no supported host loader. |
 | `kr232/` | minimal test kernel (`kernel/kernel.s`) and `images/kernel.kr232`; no BIOS or full OS yet | `kernel.kr232` has KDBG source `kros/kr232/kernel/kernel.s`, resolved live in `kr232 dbg`. |
-| `kr216/` | placeholder only; no kernel or BIOS source exists yet | — |
+| `kr216/` | placeholder only; no kernel or BIOS source, and deliberately no boot group (no kernel/privilege split, G-263(c)) | — |
 | future | add `<arch>/` with the same conventions; do not create empty architecture directories | — |
 
 ## Adding a target

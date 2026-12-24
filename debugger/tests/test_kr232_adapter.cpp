@@ -1255,8 +1255,8 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 
 // Memory-usage phase 2: the container's allocated section records become
 // code/data spans with the bytes the loader placed, and the machine's stack and
-// device windows follow them. loaded.kr232 has .reset at 0x00000100 (4 bytes)
-// and .text at 0x00000200 (24 bytes), so code spans 0x0100-0x021A.
+// device windows follow them. loaded.kr232's reset word stays at 0x0100; after
+// the cross-TU startup change its code span is 0x0100-0x024E.
 KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     krdbg::kr232adapter::LoadedProgram loaded;
     std::string error;
@@ -1272,8 +1272,8 @@ KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0000'0100U);
-        CHECK_EQ(code->reserved, 0x011EU);
-        CHECK_EQ(code->used, 0x0021U);
+        CHECK_EQ(code->reserved, 0x014EU);
+        CHECK_EQ(code->used, 0x0051U);
         CHECK(code->used_known);
     }
 

@@ -1026,25 +1026,26 @@ bool kr216_gep_address(const ir::Instruction& instruction,
         const auto* constant =
             dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
         if (!constant) {
-            if (address.dynamic) {
-                error = "kr216 dynamic GEP supports one dynamic index";
-                return false;
-            }
+            std::uint32_t stride = 0;
             if (index == 1) {
                 // A pointer's own element: `gep T, base, i` advances by
                 // `sizeof(T)` per step.
-                address.element_size = type_size(current);
+                stride = type_size(current);
             } else if (current && current->kind == ir::TypeKind::Array) {
                 // `gep [N x T], base, 0, i` selects array element `i`; stride by
                 // the element, not by the whole array.
-                address.element_size = type_size(current->element);
+                stride = type_size(current->element);
                 current = current->element;
             } else {
                 error = "kr216 dynamic GEP index does not select an array element";
                 return false;
             }
-            address.dynamic = true;
-            address.dynamic_operand = index;
+            if (!address.dynamic) {
+                address.dynamic = true;
+                address.element_size = stride;
+                address.dynamic_operand = index;
+            }
+            address.dynamic_indices.push_back({stride, index});
             continue;
         }
         const auto element = constant->value;
@@ -2947,9 +2948,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 Kr216GepAddress address;
                 if (!kr216_gep_address(*instruction, address, error)) return;
                 load_word(instruction->operands[0], "R2");
-                if (address.dynamic) {
-                    load_word(instruction->operands[address.dynamic_operand], "R3");
-                    const auto size = address.element_size;
+                for (const auto& term : address.dynamic_indices) {
+                    load_word(instruction->operands[term.operand], "R3");
+                    const auto size = term.element_size;
                     if (size == 2) {
                         out += "    ADD R3, R3\n";
                     } else if (size == 4) {
@@ -3485,7 +3486,11 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
             (data != nullptr &&
              std::all_of(data->bytes.begin(), data->bytes.end(),
                          [](std::uint8_t byte) { return byte == 0; }));
-        if (global->name.starts_with(".str.")) {
+        if (global->section == ir::GlobalSection::InitArray) {
+            out += ".init_array\n";
+        } else if (global->section == ir::GlobalSection::FiniArray) {
+            out += ".fini_array\n";
+        } else if (global->name.starts_with(".str.")) {
             out += ".rodata\n";
         } else {
             out += zero_initialized ? ".bss\n" : ".data\n";
@@ -3557,7 +3562,10 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
         for (std::uint32_t offset = 0; offset < size; offset += 2) out += "    .word 0\n";
     }
     for (const auto& global : module_.globals()) {
-        if (global->external) continue;
+        if (global->external ||
+            global->section != ir::GlobalSection::Default) {
+            continue;
+        }
         add_debug_type(global->element_type);
         std::string label = global->name;
         const auto found = debug_global_labels.find(global.get());

@@ -600,6 +600,10 @@ std::unique_ptr<AstNode> Parser::parse_declaration() {
             // here belongs to the declarator being initialised.
             ++position_;
             auto arguments = make_ast(AstKind::ExpressionStatement, peek().location);
+            // Direct-list-initialisation `T x{...}` is an aggregate list, not a
+            // parenthesised constructor argument list; lowering must not mistake
+            // a one-element brace list for a copy of an unrelated temporary.
+            arguments->labels.push_back("braced");
             while (!check("}") && !at_end()) {
                 auto argument = parse_assignment_expression();
                 if (argument) {

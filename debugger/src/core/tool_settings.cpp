@@ -475,6 +475,14 @@ SettingsSchema PresentationSettingsProvider::schema() const {
                     "as a percentage of the base size. Independent of the "
                     "debugger font scale.");
     display_font.scope = SettingScope::Shared;
+    SettingDescriptor auto_continue =
+        bool_setting("auto_continue", "presentation", "Automatic Continue", true,
+                     "At the first interactive Home of a startup, continue the "
+                     "newest compatible recent automatically. Off leaves Home "
+                     "visible. One-shot: failures are not retried, a missing "
+                     "newest entry is never replaced by an older row, and "
+                     "headless/DAP/direct-load sessions never auto-continue.");
+    auto_continue.scope = SettingScope::Shared;
     schema.settings = {
         scrollback,
         input_cap,
@@ -483,6 +491,7 @@ SettingsSchema PresentationSettingsProvider::schema() const {
         fit,
         font,
         display_font,
+        auto_continue,
     };
     return schema;
 }
@@ -496,6 +505,7 @@ SettingsSnapshot PresentationSettingsProvider::values() const {
         {"video_fit", settings_.video_fit},
         {"font_scale", settings_.font_scale},
         {"display_font_scale", settings_.display_font_scale},
+        {"auto_continue", settings_.auto_continue},
     });
 }
 
@@ -507,7 +517,7 @@ SettingsApplyResult PresentationSettingsProvider::apply(
         if (id != "com_scrollback" && id != "com_input_cap" &&
             id != "video_popout_width" && id != "video_popout_height" &&
             id != "video_fit" && id != "font_scale" &&
-            id != "display_font_scale") {
+            id != "display_font_scale" && id != "auto_continue") {
             continue;
         }
         std::optional<SettingDescriptor> descriptor;
@@ -535,8 +545,10 @@ SettingsApplyResult PresentationSettingsProvider::apply(
             next.font_scale = std::get<std::int64_t>(value);
         } else if (id == "display_font_scale") {
             next.display_font_scale = std::get<std::int64_t>(value);
-        } else {
+        } else if (id == "video_fit") {
             next.video_fit = std::get<std::string>(value);
+        } else if (id == "auto_continue") {
+            next.auto_continue = std::get<bool>(value);
         }
     }
     if (result.ok) {

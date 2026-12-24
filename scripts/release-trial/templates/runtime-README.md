@@ -8,7 +8,8 @@ runtime/
   common/runtime/memory.inc     shared SYS 61 memory-request block
   kr32/                         libc.c, display.c + crt0.s, fileio.s, eh.s, display_call.s
                                 include/kr32/  guest ABI headers used by KR32OS
-  kr216/                        libc.c, display.c + crt0.s, syscalls.s, eh.s
+  kr216/                        libc.c, display.c, printf_standard.c, printf_minimal.c,
+                                printf_internal.h + crt0.s, syscalls.s, eh.s
   kr232/                        libc.c, libc_full.c, libc_user.c, fileio_full.s,
                                 syscall.s, syscall6.s, crt0*.s, eh.s, display/gfx/fb/input/cons
                                 include/kr232/  guest ABI headers
@@ -23,7 +24,7 @@ supported; the difference is who compiles what.
 | Target | Prebuilt objects (example/manual recipes) | Sources kept in the sysroot for the toolchain |
 |---|---|---|
 | kr32 | `share/krc/sysroot/kr32/lib/libkrcrt.kro`, `display.kro` | `crt0.s`, `fileio.s`, `eh.s`, `display_call.s` (assembled at link) |
-| kr216 | `share/krc/sysroot/kr216/lib/prebuilt/*.kro` (`crt0`, `syscalls`, `eh`, `libc`, `display`) | `share/krc/sysroot/kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}` |
+| kr216 | `share/krc/sysroot/kr216/lib/prebuilt/*.kro` (`crt0`, `syscalls`, `eh`, `libc`, `display`, `printf_standard`) | `share/krc/sysroot/kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c,printf_standard.c,printf_minimal.c,printf_internal.h}` |
 | kr232 | narrow+far packages directly in `share/krc/sysroot/kr232/lib`; full-runtime objects in `share/krc/sysroot/kr232/lib/debug-runtime/prebuilt/*.kro` | `share/krc/sysroot/kr232/lib/debug-runtime/{libc_full.c,fileio_full.s,eh.s}` and the far packages |
 
 **Contract (decided for this release):**

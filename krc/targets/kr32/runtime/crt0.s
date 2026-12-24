@@ -4,6 +4,10 @@
         .global _start
         .extern main
         .extern __stack_limit
+        .extern __init_array_start
+        .extern __init_array_end
+        .extern __fini_array_start
+        .extern __fini_array_end
         .weak __krc_run_atexit
 _start:
         ; Tile saves use the transform stack, which grows down from the stack
@@ -12,8 +16,28 @@ _start:
         ; matrix code runs.
         LEA R1, [__stack_limit]
         WRSP R1
+        LEA R2, [__init_array_start]
+        LEA R3, [__init_array_end]
+__krc_init_loop:
+        CMP R2, R3
+        JGE __krc_init_done
+        LOAD R5, [R2]
+        CALL R5
+        ADD R2, R2, #4
+        JMP __krc_init_loop
+__krc_init_done:
         CALL main
         PUSH R0
+        LEA R2, [__fini_array_end]
+        LEA R3, [__fini_array_start]
+__krc_fini_loop:
+        CMP R2, R3
+        JLE __krc_fini_done
+        SUB R2, R2, #4
+        LOAD R5, [R2]
+        CALL R5
+        JMP __krc_fini_loop
+__krc_fini_done:
         CALL __krc_run_atexit
         POP R0
         HALT

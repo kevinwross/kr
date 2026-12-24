@@ -100,7 +100,7 @@ build chain compiles the same runtime sources from the sysroot instead (see
 
 # KR216
 .\bin\krc.exe -c --target=kr216 --source-root=$root --sysroot="$root\share\krc\sysroot" examples\hello.c -o examples\build\kr216\hello.kro
-.\bin\krld.exe --gc-sections share\krc\sysroot\kr216\lib\prebuilt\crt0.kro share\krc\sysroot\kr216\lib\prebuilt\syscalls.kro share\krc\sysroot\kr216\lib\prebuilt\eh.kro share\krc\sysroot\kr216\lib\prebuilt\libc.kro share\krc\sysroot\kr216\lib\prebuilt\display.kro examples\build\kr216\hello.kro -o examples\build\kr216\hello.kr216
+.\bin\krld.exe --gc-sections share\krc\sysroot\kr216\lib\prebuilt\crt0.kro share\krc\sysroot\kr216\lib\prebuilt\syscalls.kro share\krc\sysroot\kr216\lib\prebuilt\eh.kro share\krc\sysroot\kr216\lib\prebuilt\libc.kro share\krc\sysroot\kr216\lib\prebuilt\display.kro share\krc\sysroot\kr216\lib\prebuilt\printf_standard.kro examples\build\kr216\hello.kro -o examples\build\kr216\hello.kr216
 .\bin\kr216.exe vm examples\build\kr216\hello.kr216 --display null
 
 # KR232 (full-runtime prebuilt objects + far packages)

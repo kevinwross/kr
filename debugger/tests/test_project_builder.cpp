@@ -439,7 +439,8 @@ KRDBG_TEST(project_plan_resolves_the_checked_in_catalogs) {
     }
 
     // kr216: the assembly runtime units are direct inputs; libc.c and display.c
-    // compile. GC stays on by default.
+    // compile, and the required printf group's standard default compiles its
+    // formatter as a library item. GC stays on by default.
     {
         const pm::Project project = simple_project("kr216");
         const pm::ProjectLocation location = fake_location(temp, "kr216");
@@ -452,6 +453,13 @@ KRDBG_TEST(project_plan_resolves_the_checked_in_catalogs) {
         }
         CHECK_EQ(plan.runtime_item, std::string("standard"));
         CHECK_EQ(plan.runtime_inputs.size(), 5U);
+        CHECK(plan.library_items ==
+              std::vector<std::string>({"printf-standard"}));
+        CHECK(plan.library_inputs ==
+              std::vector<std::string>(
+                  {(build_directory(temp, "kr216") / "runtime" /
+                    "runtime-printf_standard.kro")
+                       .generic_string()}));
         if (plan.runtime_inputs.size() == 5U) {
             CHECK_EQ(plan.runtime_inputs[0],
                      catalog_asset(paths, "kr216", "runtime/crt0.s"));
@@ -469,11 +477,14 @@ KRDBG_TEST(project_plan_resolves_the_checked_in_catalogs) {
                          .generic_string());
         }
         const auto compiles = commands_of_kind(plan, "compile");
-        CHECK_EQ(compiles.size(), 4U);
-        if (compiles.size() == 4U) {
+        CHECK_EQ(compiles.size(), 5U);
+        if (compiles.size() == 5U) {
             CHECK_EQ(compiles[0]->unit, std::string("runtime/libc.c"));
             CHECK_EQ(compiles[1]->unit, std::string("runtime/display.c"));
             CHECK_EQ(compiles[2]->unit, std::string("main.c"));
+            CHECK_EQ(compiles[3]->unit, std::string("util.c"));
+            CHECK_EQ(compiles[4]->unit,
+                     std::string("runtime/printf_standard.c"));
         }
         const host::ProjectCommand* link = command_of_kind(plan, "link");
         CHECK(link != nullptr);
@@ -536,6 +547,60 @@ KRDBG_TEST(project_plan_resolves_the_checked_in_catalogs) {
         if (link != nullptr) {
             CHECK(has_token(link->argv, "--gc-sections"));
         }
+    }
+}
+
+KRDBG_TEST(project_plan_selects_the_kr216_printf_minimal_item) {
+    TempDir temp;
+    bool have_catalogs = false;
+    const host::ToolchainPaths paths =
+        write_real_catalog_toolchain(temp, have_catalogs);
+    if (!have_catalogs) {
+        return;
+    }
+    const host::ProjectBuilder builder(paths);
+    pm::Project project = simple_project("kr216");
+    project.selections.set_single("printf", "printf-minimal");
+    const pm::ProjectLocation location = fake_location(temp, "kr216");
+    host::ProjectBuildOptions options;
+    const host::ProjectBuildPlan plan =
+        builder.plan(project, location, options);
+    CHECK(plan.ok);
+    if (!plan.ok) {
+        return;
+    }
+    // The runtime item is unchanged; the printf group's selected unit is a
+    // library input compiled after the user sources.
+    CHECK_EQ(plan.runtime_item, std::string("standard"));
+    CHECK_EQ(plan.runtime_inputs.size(), 5U);
+    CHECK(plan.library_items ==
+          std::vector<std::string>({"printf-minimal"}));
+    CHECK(plan.library_inputs ==
+          std::vector<std::string>(
+              {(build_directory(temp, "kr216") / "runtime" /
+                "runtime-printf_minimal.kro")
+                   .generic_string()}));
+    const auto compiles = commands_of_kind(plan, "compile");
+    CHECK_EQ(compiles.size(), 5U);
+    if (compiles.size() == 5U) {
+        CHECK_EQ(compiles[0]->unit, std::string("runtime/libc.c"));
+        CHECK_EQ(compiles[1]->unit, std::string("runtime/display.c"));
+        CHECK_EQ(compiles[2]->unit, std::string("main.c"));
+        CHECK_EQ(compiles[3]->unit, std::string("util.c"));
+        CHECK_EQ(compiles[4]->unit,
+                 std::string("runtime/printf_minimal.c"));
+    }
+    const host::ProjectCommand* link = command_of_kind(plan, "link");
+    CHECK(link != nullptr);
+    if (link != nullptr) {
+        CHECK(has_token(link->argv,
+                        (build_directory(temp, "kr216") / "runtime" /
+                         "runtime-printf_minimal.kro")
+                            .generic_string()));
+        CHECK(!has_token(link->argv,
+                         (build_directory(temp, "kr216") / "runtime" /
+                          "runtime-printf_standard.kro")
+                             .generic_string()));
     }
 }
 
@@ -1865,6 +1930,69 @@ KRDBG_TEST(project_builder_keeps_target_artifacts_isolated) {
     }
 }
 
+// The KR216 printf catalog group both selects the formatter source unit and
+// changes the linked image: an omitted printf selection defaults to Standard,
+// an explicit printf-minimal selection links the compact unit, and the same
+// printf-using program is smaller with Minimal.
+KRDBG_TEST(project_builder_kr216_printf_minimal_links_a_smaller_image) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir standard_temp;
+    TempDir minimal_temp;
+    const char* const source =
+        "#include <stdio.h>\n"
+        "int main(void) {\n"
+        "    printf(\"m=%d,%s\\n\", 7, \"ok\");\n"
+        "    printf(\"[%05d]\\n\", 7);\n"
+        "    return 0;\n"
+        "}\n";
+    standard_temp.write("main.c", source);
+    standard_temp.write("project.kr216proj", R"json({
+  "format": "krproj",
+  "version": 2,
+  "target": "kr216",
+  "name": "printf-standard-profile",
+  "sources": ["main.c"]
+})json");
+    minimal_temp.write("main.c", source);
+    minimal_temp.write("project.kr216proj", R"json({
+  "format": "krproj",
+  "version": 2,
+  "target": "kr216",
+  "name": "printf-minimal-profile",
+  "sources": ["main.c"],
+  "selections": {"runtime": "standard", "printf": "printf-minimal"}
+})json");
+    const host::ProjectBuilder builder(*toolchain);
+    const host::ProjectBuildResult standard = builder.build(
+        standard_temp.text(), build_options_for(standard_temp.text()));
+    const host::ProjectBuildResult minimal = builder.build(
+        minimal_temp.text(), build_options_for(minimal_temp.text()));
+    CHECK(standard.ok);
+    CHECK(minimal.ok);
+    if (!standard.ok || !minimal.ok) {
+        std::fprintf(stderr, "standard: %s\n%s\nminimal: %s\n%s\n",
+                     standard.error.c_str(), standard.log.c_str(),
+                     minimal.error.c_str(), minimal.log.c_str());
+        return;
+    }
+    CHECK(standard.plan.library_items ==
+          std::vector<std::string>({"printf-standard"}));
+    CHECK(minimal.plan.library_items ==
+          std::vector<std::string>({"printf-minimal"}));
+    std::error_code standard_error;
+    std::error_code minimal_error;
+    const auto standard_size = fs::file_size(standard.image, standard_error);
+    const auto minimal_size = fs::file_size(minimal.image, minimal_error);
+    CHECK(!standard_error);
+    CHECK(!minimal_error);
+    if (!standard_error && !minimal_error) {
+        CHECK(minimal_size < standard_size);
+    }
+}
+
 // A kr232 standard-runtime program that needs malloc leaves the package-only
 // link unresolved; the catalog's fallback item ("full") replaces the runtime
 // units, recompiles the selected library and program units wide, and links the
@@ -3150,4 +3278,111 @@ KRDBG_TEST(project_builder_clean_refuses_a_build_root_outside_the_project) {
     CHECK(!code);
     CHECK(fs::is_regular_file(temp.path / "main.c", code));
     CHECK(!code);
+}
+
+// G-263(d): the project builder reads the layered catalog. User-overlay assets
+// resolve under the user overlay's directory and project-overlay assets resolve
+// under the project root; selection ids come from the merged catalog.
+KRDBG_TEST(project_plan_layers_user_and_project_catalog_overlays) {
+    TempDir temp;
+    host::ToolchainPaths paths = flags_toolchain(temp);
+    paths.user_config_directory = temp.path / "user-config";
+    temp.write("user-config/targets/kr232/runtime/userlib.c", "int userlib;\n");
+    temp.write("vendor/local.c", "int local_runtime;\n");
+    temp.write("vendor/projlib.c", "int projlib;\n");
+    temp.write("user-config/targets/kr232/overlay.json",
+               R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":"kr232",
+                 "groups":[{"id":"libraries","items":[
+                   {"id":"userlib","label":"User lib",
+                    "units":[{"path":"runtime/userlib.c","kind":"source"}]}]}]})json");
+    temp.write(".krdbg/targets/kr232/overlay.json",
+               R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":"kr232",
+                 "groups":[
+                   {"id":"runtime","items":[
+                     {"id":"local","label":"Local runtime",
+                      "units":[{"path":"vendor/local.c","kind":"source"}]}]},
+                   {"id":"libraries","items":[
+                     {"id":"projlib","label":"Project lib",
+                      "units":[{"path":"vendor/projlib.c","kind":"source"}]}]}
+                 ]})json");
+
+    const host::ProjectBuilder builder(paths);
+    pm::Project project = simple_project("kr232");
+    project.selections.set_single("runtime", "local");
+    project.selections.set("libraries", {"userlib", "projlib"});
+    const pm::ProjectLocation location = fake_location(temp, "kr232");
+    host::ProjectBuildOptions options;
+    const host::ProjectBuildPlan plan = builder.plan(project, location, options);
+    CHECK(plan.ok);
+    if (!plan.ok) {
+        return;
+    }
+    CHECK_EQ(plan.runtime_item, std::string("local"));
+    CHECK(plan.library_items ==
+          std::vector<std::string>({"userlib", "projlib"}));
+    CHECK_EQ(plan.runtime_inputs.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(plan.library_inputs.size(), static_cast<std::size_t>(2));
+
+    const auto compiles = commands_of_kind(plan, "compile");
+    const auto compile_for = [&compiles](std::string_view unit)
+        -> const host::ProjectCommand* {
+        for (const host::ProjectCommand* compile : compiles) {
+            if (compile->unit == unit) {
+                return compile;
+            }
+        }
+        return nullptr;
+    };
+    const host::ProjectCommand* local = compile_for("vendor/local.c");
+    const host::ProjectCommand* userlib = compile_for("runtime/userlib.c");
+    const host::ProjectCommand* projlib = compile_for("vendor/projlib.c");
+    CHECK(local != nullptr);
+    CHECK(userlib != nullptr);
+    CHECK(projlib != nullptr);
+    if (local != nullptr) {
+        CHECK(has_token(local->argv,
+                        (temp.path / "vendor" / "local.c").generic_string()));
+    }
+    if (userlib != nullptr) {
+        CHECK(has_token(
+            userlib->argv,
+            (temp.path / "user-config" / "targets" / "kr232" / "runtime" /
+             "userlib.c")
+                .generic_string()));
+    }
+    if (projlib != nullptr) {
+        CHECK(has_token(
+            projlib->argv,
+            (temp.path / "vendor" / "projlib.c").generic_string()));
+    }
+
+    // The merged catalog also validates a project document on load: the
+    // selections only exist in the overlays.
+    write_project_document(temp, "kr232", pm::project_to_json(project));
+    const host::ProjectLoad loaded = builder.load_project(temp.text());
+    CHECK(loaded.ok);
+    if (loaded.ok) {
+        CHECK_EQ(loaded.project.selections.single("runtime"),
+                 std::string("local"));
+        CHECK_EQ(loaded.project.selections.for_group("libraries").size(),
+                 static_cast<std::size_t>(2));
+    }
+}
+
+KRDBG_TEST(project_builder_reports_the_overlay_file_on_catalog_error) {
+    TempDir temp;
+    const host::ToolchainPaths paths = flags_toolchain(temp);
+    temp.write(".krdbg/targets/kr232/overlay.json",
+               R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":"kr232",
+                 "groups":[{"id":"libraries","items":[
+                   {"id":"broken","label":"Broken",
+                    "units":[{"path":"vendor/missing.c","kind":"source"}]}]}]})json");
+    const host::ProjectBuilder builder(paths);
+    const pm::Project project = simple_project("kr232");
+    const pm::ProjectLocation location = fake_location(temp, "kr232");
+    host::ProjectBuildOptions options;
+    const host::ProjectBuildPlan plan = builder.plan(project, location, options);
+    CHECK(!plan.ok);
+    const std::string overlay = temp.child(".krdbg/targets/kr232/overlay.json");
+    CHECK(plan.error.find(overlay) != std::string::npos);
 }

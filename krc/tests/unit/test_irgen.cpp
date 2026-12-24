@@ -5450,6 +5450,183 @@ int main() { return dynamic_global.value + constexpr_global.value; }
           std::string::npos);
 }
 
+TEST_CASE("A non-main unit registers constructor globals in init_array") {
+    const std::string source = R"SRC(
+struct S { int value; S() : value(7) {} ~S() {} };
+S global;
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK_FALSE(generated.had_errors);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* init_entry =
+            global_named(*generated.module, "__krc_init_array_entry");
+        REQUIRE(init_entry != nullptr);
+        CHECK(init_entry->section == krc::ir::GlobalSection::InitArray);
+        const auto* init_addresses =
+            dynamic_cast<const krc::ir::ConstantAddressArray*>(
+                init_entry->initializer);
+        REQUIRE(init_addresses != nullptr);
+        REQUIRE_EQ(init_addresses->elements.size(), 1u);
+        const auto* init_target = dynamic_cast<const krc::ir::Function*>(
+            init_addresses->elements.front());
+        REQUIRE(init_target != nullptr);
+        CHECK_EQ(init_target->name, std::string("__krc_init_globals"));
+        CHECK(count_calls(*generated.module, "__krc_init_globals",
+                          "__krc_global_ctor_0") == 1u);
+
+        const auto* fini_entry =
+            global_named(*generated.module, "__krc_fini_array_entry");
+        REQUIRE(fini_entry != nullptr);
+        CHECK(fini_entry->section == krc::ir::GlobalSection::FiniArray);
+        const auto* fini_addresses =
+            dynamic_cast<const krc::ir::ConstantAddressArray*>(
+                fini_entry->initializer);
+        REQUIRE(fini_addresses != nullptr);
+        REQUIRE_EQ(fini_addresses->elements.size(), 1u);
+        const auto* fini_target = dynamic_cast<const krc::ir::Function*>(
+            fini_addresses->elements.front());
+        REQUIRE(fini_target != nullptr);
+        CHECK_EQ(fini_target->name, std::string("__krc_destroy_globals"));
+    }
+}
+
+TEST_CASE("The main unit keeps the wrapper and adds no init_array entry") {
+    const auto generated = generate_cxx(R"SRC(
+struct S { int value; S() : value(7) {} ~S() {} };
+S global;
+int main() { return global.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(global_named(*generated.module, "__krc_init_array_entry") == nullptr);
+    CHECK(global_named(*generated.module, "__krc_fini_array_entry") == nullptr);
+    bool user_main = false;
+    for (const auto& function : generated.module->functions()) {
+        if (function && function->name == "__krc_user_main") {
+            user_main = true;
+        }
+    }
+    CHECK(user_main);
+    CHECK(count_calls(*generated.module, "main", "__krc_init_globals") == 1u);
+    CHECK(count_calls(*generated.module, "main", "__krc_destroy_globals") == 1u);
+}
+
+TEST_CASE("A non-constructor-only unit does not register an init_array entry") {
+    const auto generated = generate_cxx(R"SRC(
+int compute();
+int dynamic_value = compute();
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(global_named(*generated.module, "__krc_init_array_entry") == nullptr);
+    CHECK(global_named(*generated.module, "__krc_fini_array_entry") == nullptr);
+}
+
+TEST_CASE("A non-constant DMI record global keeps its explicit brace value") {
+    const auto generated = generate_cxx(R"SRC(
+int make_value(int value);
+struct WithDefault { int x = 5; int y = 6; };
+WithDefault global{make_value(9)};
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto* global = global_named(*generated.module, "global");
+    REQUIRE(global != nullptr);
+    CHECK(global->initializer == nullptr);
+    // The explicit element is evaluated in the global constructor rather than
+    // discarded in favour of the default-construct path.
+    CHECK(count_calls(*generated.module, "__krc_global_ctor_0",
+                      "make_value") == 1u);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("define internal void @__krc_global_ctor_0") !=
+          std::string::npos);
+}
+
+TEST_CASE("A direct-list DMI local aggregate keeps its explicit element") {
+    const auto generated = generate_cxx(R"SRC(
+int make_value(int value);
+struct WithDefault { int x = 5; int y = 6; };
+int main() {
+    WithDefault local{make_value(1)};
+    return local.x + local.y;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "main", "make_value") == 1u);
+    // A one-element brace list is aggregate initialization, not a copy of a
+    // temporary through the synthesized/declared default constructor.
+    CHECK(count_calls(*generated.module, "main", "WithDefault_ctor_0") == 0u);
+}
+
+TEST_CASE("A base-subobject aggregate global is initialized at run time") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base { int a; int b; };
+struct Derived : Base { int c; };
+Derived global{1, 2, 3};
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto* global = global_named(*generated.module, "global");
+    REQUIRE(global != nullptr);
+    CHECK(global->initializer == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("define internal void @__krc_init_globals") !=
+          std::string::npos);
+}
+
+TEST_CASE("A direct-list local aggregate initializes its base subobject") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base { int a; int b; };
+struct Derived : Base { int c; };
+int main() {
+    Derived local{1, 2, 3};
+    return local.a + local.b + local.c;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("A braced base initializer feeds the derived aggregate elements") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base { int a; int b; };
+struct Derived : Base { int c; };
+int main() {
+    Derived local{{1, 2}, 3};
+    return local.a + local.b + local.c;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("A coverage-layout bit-field base accepts aggregate initialization") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base { int a : 4; int b : 4; };
+struct Derived : Base { int c; };
+int main() {
+    Derived local{1, 2, 3};
+    return local.a + local.b + local.c;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
 TEST_CASE("Empty and single-element braces initialize scalars and pointers") {
     // `T x{}` / `T x = {}` value-initialize a scalar or pointer to zero, and
     // `T x{v}` / `T x = {v}` initialize from the single element. The parser uses
@@ -7662,13 +7839,18 @@ int main() { return touch(); }
     CHECK_FALSE(generated.had_errors);
     CHECK(generated.verifier_error.empty());
     CHECK(count_calls(*generated.module, "__krc_destroy_globals",
-                      "__krc_static_array_dtor_0") == 1u);
+                      "__krc_static_array_dtor_0") == 0u);
     CHECK(count_calls(*generated.module, "__krc_static_array_dtor_0",
                       "__krc_member_dtor_Item") == 1u);
 
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
-    CHECK(out.str().find("dtor.cond") != std::string::npos);
+    const auto text = out.str();
+    CHECK(text.find("dtor.cond") != std::string::npos);
+    // The wrapper is registered from the declaration's guard; the exit path
+    // walks the runtime list in reverse instead of calling it unconditionally.
+    CHECK(text.find("static.cleanup.fn") != std::string::npos);
+    CHECK(text.find("static.cleanup.cmp") != std::string::npos);
 }
 
 TEST_CASE("A static-local brace array is not default-constructed twice") {
@@ -7693,4 +7875,109 @@ int main() { return touch(); }
     CHECK(generated.verifier_error.empty());
     CHECK(count_calls(*generated.module, "touch", "Item_ctor_1_value") == 2u);
     CHECK(count_calls(*generated.module, "touch", "Item_ctor_0_value") == 0u);
+}
+
+TEST_CASE("Global initialization and destruction follow declaration order") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    ~Item() {}
+};
+Item first;
+Item middle[2];
+Item last;
+int main() { return 0; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto section = [&](const std::string& marker) {
+        const auto start = text.find("define internal void @" + marker);
+        REQUIRE(start != std::string::npos);
+        const auto end = text.find("\n}", start);
+        return text.substr(start, end - start);
+    };
+    const auto init = section("__krc_init_globals");
+    const auto first_ctor = init.find("__krc_global_ctor_0");
+    const auto array_ctor = init.find("__krc_global_array_ctor_0");
+    const auto last_ctor = init.find("__krc_global_ctor_1");
+    REQUIRE(first_ctor != std::string::npos);
+    REQUIRE(array_ctor != std::string::npos);
+    REQUIRE(last_ctor != std::string::npos);
+    CHECK(first_ctor < array_ctor);
+    CHECK(array_ctor < last_ctor);
+
+    const auto destroy = section("__krc_destroy_globals");
+    const auto last_dtor = destroy.find("__krc_global_dtor_1");
+    const auto array_dtor = destroy.find("__krc_global_array_dtor_");
+    const auto first_dtor = destroy.find("__krc_global_dtor_0");
+    REQUIRE(last_dtor != std::string::npos);
+    REQUIRE(array_dtor != std::string::npos);
+    REQUIRE(first_dtor != std::string::npos);
+    CHECK(last_dtor < array_dtor);
+    CHECK(array_dtor < first_dtor);
+}
+
+TEST_CASE("A static-local record destructor registers only from its guard") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    ~Item() {}
+};
+int touch() {
+    static Item item;
+    return item.value;
+}
+int main() { return touch(); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "__krc_destroy_globals",
+                      "__krc_static_dtor_0") == 0u);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto start = text.find("@touch(");
+    REQUIRE(start != std::string::npos);
+    const auto end = text.find("\n}", start);
+    const auto touch = text.substr(start, end - start);
+    CHECK(touch.find("static.cleanup.fn") != std::string::npos);
+    CHECK(touch.find("__krc_static_dtor_0") != std::string::npos);
+    CHECK(text.find("static.cleanup.cmp") != std::string::npos);
+}
+
+TEST_CASE("Nested record arrays flatten construction and reverse cleanup") {
+    const std::string source = R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    ~Item() {}
+};
+int touch() {
+    Item local[2][10];
+    static Item saved[2][3];
+    return local[1][9].value + saved[1][2].value;
+}
+int main() { return touch(); }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK_FALSE(generated.had_errors);
+        CHECK(generated.verifier_error.empty());
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        const auto text = out.str();
+        CHECK(text.find("array.constructor.base") != std::string::npos);
+        CHECK(text.find("static.array.ctor.base") != std::string::npos);
+        CHECK(text.find("static.cleanup.fn") != std::string::npos);
+    }
 }

@@ -23,13 +23,19 @@ bool make_object(const AssemblyResult& assembly, const target::TargetProfile& pr
     object.endianness = 0;
 
     // The assembler's section indices: 0 `.text`, 1 `.data`, 2 `.cpp_except`,
-    // and 3+ for the per-function `.text.<name>` sections in first-appearance
-    // order. Codegen leaves the base `.text` empty; drop it when it holds no
-    // bytes and nothing names it, so a backend object carries no empty section.
+    // 3+ for the per-function `.text.<name>` sections in first-appearance
+    // order, then `.init_array` and `.fini_array`. Codegen leaves the base
+    // `.text` empty; drop it when it holds no bytes and nothing names it, so a
+    // backend object carries no empty section. The startup arrays are dropped
+    // when empty too, keeping the historical object layout for ordinary units.
     // A hand-written `.text`-only or data-only object keeps its historical
     // layout.
     constexpr std::size_t kFixedSections = 3;
-    const std::size_t section_count = kFixedSections + assembly.text_sections.size();
+    const std::size_t init_array_section =
+        kFixedSections + assembly.text_sections.size();
+    const std::size_t fini_array_section = init_array_section + 1;
+    const std::size_t section_count =
+        kFixedSections + assembly.text_sections.size() + 2;
     for (const auto& symbol : assembly.symbols) {
         if (symbol.section >= section_count) {
             error = "a symbol names a section that does not exist";
@@ -58,6 +64,14 @@ bool make_object(const AssemblyResult& assembly, const target::TargetProfile& pr
     std::vector<bool> keep(section_count, true);
     if (!assembly.text_sections.empty() && assembly.text.empty() && !referenced(0)) {
         keep[0] = false;
+    }
+    if (assembly.init_array.empty() &&
+        !referenced(static_cast<std::uint32_t>(init_array_section))) {
+        keep[init_array_section] = false;
+    }
+    if (assembly.fini_array.empty() &&
+        !referenced(static_cast<std::uint32_t>(fini_array_section))) {
+        keep[fini_array_section] = false;
     }
     std::vector<std::uint32_t> output_section(
         section_count, std::numeric_limits<std::uint32_t>::max());
@@ -116,6 +130,28 @@ bool make_object(const AssemblyResult& assembly, const target::TargetProfile& pr
         object.sections.push_back(std::move(named));
     }
 
+    if (keep[init_array_section]) {
+        linker::KroSection init_array;
+        init_array.name = ".init_array";
+        init_array.type = linker::KroSectionType::InitArray;
+        init_array.flags = 0x1 | 0x2;
+        init_array.alignment = 4;
+        init_array.size = assembly.init_array.size();
+        init_array.data = assembly.init_array;
+        object.sections.push_back(std::move(init_array));
+    }
+
+    if (keep[fini_array_section]) {
+        linker::KroSection fini_array;
+        fini_array.name = ".fini_array";
+        fini_array.type = linker::KroSectionType::FiniArray;
+        fini_array.flags = 0x1 | 0x2;
+        fini_array.alignment = 4;
+        fini_array.size = assembly.fini_array.size();
+        fini_array.data = assembly.fini_array;
+        object.sections.push_back(std::move(fini_array));
+    }
+
     std::unordered_map<std::string, std::uint32_t> symbol_indices;
     for (const auto& symbol : assembly.symbols) {
         linker::KroSymbol output;
@@ -125,7 +161,9 @@ bool make_object(const AssemblyResult& assembly, const target::TargetProfile& pr
                              : symbol.global ? linker::KroSymbolBinding::Global
                                              : linker::KroSymbolBinding::Local;
         const bool text_symbol =
-            symbol.section == 0 || symbol.section >= kFixedSections;
+            symbol.section == 0 ||
+            (symbol.section >= kFixedSections &&
+             symbol.section < init_array_section);
         output.type = text_symbol && !symbol.name.empty() &&
                               symbol.name.front() != '.'
                           ? linker::KroSymbolType::Function

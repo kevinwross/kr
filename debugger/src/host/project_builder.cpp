@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "catalog_build.h"
 #include "process.h"
 
 namespace krdbg::host {
@@ -22,6 +23,12 @@ namespace {
 
 namespace fs = std::filesystem;
 namespace pm = krdbg::project;
+using catalog_build::catalog_unit_compiles;
+using catalog_build::catalog_layer_paths;
+using catalog_build::first_catalog_error;
+using catalog_build::item_link_settings;
+using catalog_build::LinkSettings;
+using catalog_build::unit_far_calls;
 
 std::string environment_value(const char* name) {
 #if defined(_WIN32)
@@ -53,6 +60,8 @@ ToolchainPaths absolute_toolchain(ToolchainPaths paths) {
     paths.krc = absolute_or_unchanged(paths.krc);
     paths.krld = absolute_or_unchanged(paths.krld);
     paths.sysroot = absolute_or_unchanged(paths.sysroot);
+    paths.user_config_directory =
+        absolute_or_unchanged(paths.user_config_directory);
     return paths;
 }
 
@@ -817,18 +826,13 @@ CatalogContext resolve_catalog(const ToolchainPaths& paths,
     CatalogContext context;
     const std::string catalog_path = target_catalog_path_from_sysroot(
         paths.sysroot.generic_string(), target);
-    TargetCatalogLoadResult loaded = load_target_catalog(catalog_path);
+    const TargetCatalogLayerPaths layers = catalog_layer_paths(
+        paths.sysroot.generic_string(),
+        paths.user_config_directory.generic_string(), root, target);
+    TargetCatalogLayeredLoadResult loaded = load_target_catalog_layers(layers);
     if (!loaded.ok) {
-        std::string detail;
-        for (const TargetCatalogDiagnostic& diagnostic :
-             loaded.diagnostics.items) {
-            if (diagnostic.severity == TargetCatalogSeverity::Error) {
-                detail = format_catalog_diagnostic(
-                    diagnostic,
-                    loaded.file.empty() ? catalog_path : loaded.file);
-                break;
-            }
-        }
+        const std::string detail =
+            first_catalog_error(loaded.diagnostics, catalog_path);
         std::string message = "the target catalog for \"" +
                               std::string(target) + "\" is not installed at " +
                               catalog_path +
@@ -949,30 +953,6 @@ std::vector<std::string> prefix_for(
                           context.includes, far_calls, flags);
 }
 
-bool unit_is_assembly(const TargetCatalogUnit& unit) {
-    return fs::path(unit.path).extension() == ".s";
-}
-
-// A catalog source unit compiles with krc unless it is assembly that needs no
-// compiler-side flag: krc -c refuses assembly for kr32, so such a unit is
-// assembled by krld as a direct link input (the same shape a user `.s` source
-// has). Far-call assembly and assembly with compile flags still go through krc,
-// which owns --far-calls and the extra flags. Object units link as-is.
-bool catalog_unit_compiles(const TargetCatalogUnit& unit, bool far_calls) {
-    if (unit.kind == TargetCatalogUnitKind::Object) {
-        return false;
-    }
-    if (!unit_is_assembly(unit)) {
-        return true;
-    }
-    return far_calls || !unit.compile_flags.empty();
-}
-
-bool unit_far_calls(const pm::Project& project, const TargetCatalogItem& item,
-                    const TargetCatalogUnit& unit) {
-    return project.far_calls || item.far_calls || unit.far_calls;
-}
-
 // Adds one catalog item's units to `inputs` in item order, compiling the source
 // units that need krc. `object_directory` is where their objects/listings go
 // (runtime/ for runtime and library items, kernel/obj for the boot item).
@@ -985,8 +965,9 @@ void add_catalog_item_inputs(ProjectBuildPlan& plan,
                              std::set<std::string>& used_names,
                              std::vector<std::string>& inputs) {
     for (const TargetCatalogUnit& unit : item.units) {
-        const std::string asset = catalog.asset_path(unit.path);
-        const bool far_calls = unit_far_calls(compile.project, item, unit);
+        const std::string asset = catalog.asset_path(unit);
+        const bool far_calls =
+            unit_far_calls(compile.project.far_calls, item, unit);
         if (!catalog_unit_compiles(unit, far_calls)) {
             inputs.push_back(asset);
             continue;
@@ -1002,29 +983,6 @@ void add_catalog_item_inputs(ProjectBuildPlan& plan,
                             compile.listings);
         inputs.push_back(object.generic_string());
     }
-}
-
-// The linker settings a catalog item contributes. Item fields win over the
-// project; a unit's non-empty entry/base is the fallback when the item leaves
-// it empty.
-struct LinkSettings {
-    std::string entry;
-    std::string base;
-};
-
-LinkSettings item_link_settings(const TargetCatalogItem& item) {
-    LinkSettings settings;
-    settings.entry = item.entry;
-    settings.base = item.base;
-    for (const TargetCatalogUnit& unit : item.units) {
-        if (settings.entry.empty() && !unit.entry.empty()) {
-            settings.entry = unit.entry;
-        }
-        if (settings.base.empty() && !unit.base.empty()) {
-            settings.base = unit.base;
-        }
-    }
-    return settings;
 }
 
 // The program link: the project's entry/base, then the selected runtime item's
@@ -1613,9 +1571,10 @@ bool retry_with_fallback(const ToolchainPaths& paths,
                               bool force_far_calls,
                               std::vector<std::string>& inputs) -> bool {
         for (const TargetCatalogUnit& unit : item.units) {
-            const std::string asset = catalog.asset_path(unit.path);
+            const std::string asset = catalog.asset_path(unit);
             const bool far_calls =
-                force_far_calls || unit_far_calls(project, item, unit);
+                force_far_calls ||
+                unit_far_calls(project.far_calls, item, unit);
             if (!catalog_unit_compiles(unit, far_calls)) {
                 inputs.push_back(asset);
                 continue;
@@ -1845,18 +1804,15 @@ ProjectLoad ProjectBuilder::load_project(
     }
     const std::string catalog_path = target_catalog_path_from_sysroot(
         paths_.sysroot.generic_string(), loaded.project.target);
-    TargetCatalogLoadResult catalog = load_target_catalog(catalog_path);
+    const TargetCatalogLayerPaths layers = catalog_layer_paths(
+        paths_.sysroot.generic_string(),
+        paths_.user_config_directory.generic_string(), loaded.location.root,
+        loaded.project.target);
+    TargetCatalogLayeredLoadResult catalog =
+        load_target_catalog_layers(layers);
     if (!catalog.ok) {
-        std::string detail;
-        for (const TargetCatalogDiagnostic& diagnostic :
-             catalog.diagnostics.items) {
-            if (diagnostic.severity == TargetCatalogSeverity::Error) {
-                detail = format_catalog_diagnostic(
-                    diagnostic,
-                    catalog.file.empty() ? catalog_path : catalog.file);
-                break;
-            }
-        }
+        const std::string detail =
+            first_catalog_error(catalog.diagnostics, catalog_path);
         std::string message = "the target catalog for \"" +
                               loaded.project.target +
                               "\" is not installed at " + catalog_path +

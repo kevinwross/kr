@@ -1947,6 +1947,134 @@ void CIRGen::emit_exit_cleanups(const std::vector<LocalCleanup>& cleanups,
     }
 }
 
+bool CIRGen::flatten_record_array(ir::TypePtr type, ir::TypePtr& element,
+                                  std::uint64_t& count) const {
+    if (!type || type->kind != ir::TypeKind::Array) {
+        return false;
+    }
+    count = 1;
+    auto current = type;
+    while (current && current->kind == ir::TypeKind::Array) {
+        if (current->count == 0) {
+            return false;
+        }
+        count *= current->count;
+        current = current->element;
+    }
+    if (!current || current->kind != ir::TypeKind::Struct) {
+        return false;
+    }
+    element = current;
+    return count > 0;
+}
+
+void CIRGen::emit_array_constructors(ir::Value* base, ir::TypePtr type,
+                                     ir::TypePtr element, std::uint64_t count,
+                                     ir::Function* constructor,
+                                     const std::string& name) {
+    if (!base || !type || !element || !constructor || count == 0 ||
+        constructor->type->parameters.empty()) {
+        return;
+    }
+    const auto flat_type = module_->types().array_type(element, count);
+    auto* array_base = base;
+    if (!array_base->type ||
+        array_base->type->kind != ir::TypeKind::Pointer ||
+        !array_base->type->element ||
+        !ir::same_type(array_base->type->element, flat_type)) {
+        array_base = builder_.create(
+            ir::Opcode::BitCast,
+            module_->types().pointer_type(flat_type), {base},
+            name + ".base");
+    }
+    const auto zero = module_->constant_int(int_type(), 0);
+    const auto construct = [&](ir::Value* slot) {
+        auto* self = slot;
+        if (self->type != constructor->type->parameters[0]) {
+            self = builder_.create(
+                ir::Opcode::BitCast,
+                constructor->type->parameters[0], {self},
+                name + ".this");
+        }
+        create_call_instruction(constructor, {self}, nullptr, name);
+    };
+    if (count <= 16) {
+        for (std::uint64_t position = 0; position < count; ++position) {
+            auto* index = module_->constant_int(
+                int_type(), static_cast<std::int64_t>(position));
+            auto* slot = builder_.create_gep(
+                flat_type, array_base, {zero, index}, false, name + ".element");
+            slot->type = module_->types().pointer_type(element);
+            construct(slot);
+        }
+        return;
+    }
+    auto* index_slot = builder_.create_alloca(int_type(), 0, name + ".index");
+    builder_.create_store(zero, index_slot);
+    auto* condition = current_function_->add_block(name + ".cond");
+    auto* body = current_function_->add_block(name + ".body");
+    auto* done = current_function_->add_block(name + ".done");
+    emit_branch(condition);
+    builder_.set_insert_point(condition);
+    auto* index = builder_.create_load(int_type(), index_slot, false, 0,
+                                       name + ".index.load");
+    auto* limit = module_->constant_int(
+        int_type(), static_cast<std::int64_t>(count));
+    auto* compare = builder_.create_icmp(
+        ir::ICmpPredicate::Ult, index, limit, name + ".cmp");
+    emit_conditional_branch(compare, body, done);
+    builder_.set_insert_point(body);
+    auto* slot = builder_.create_gep(
+        flat_type, array_base, {zero, index}, false, name + ".element");
+    slot->type = module_->types().pointer_type(element);
+    construct(slot);
+    auto* next = builder_.create_add(
+        index, module_->constant_int(int_type(), 1), name + ".next");
+    builder_.create_store(next, index_slot);
+    emit_branch(condition);
+    builder_.set_insert_point(done);
+}
+
+void CIRGen::emit_static_cleanup_registration(ir::Function* wrapper) {
+    if (!wrapper) {
+        return;
+    }
+    const auto byte_type = module_->types().int_type(8, false);
+    const auto byte_pointer = module_->types().pointer_type(byte_type);
+    const auto pointer_alignment =
+        static_cast<std::uint32_t>(profile_.pointer_bits / 8);
+    if (!static_cleanup_head_) {
+        static_cleanup_head_ = module_->add_global(
+            "__krc_static_cleanup_head", byte_pointer, false,
+            pointer_alignment);
+        static_cleanup_head_->internal = true;
+    }
+    const auto node_type = module_->types().array_type(byte_pointer, 2);
+    auto* node = module_->add_global(
+        "__krc_static_cleanup_node_" +
+            std::to_string(static_cleanup_node_counter_++),
+        node_type, false, pointer_alignment);
+    node->internal = true;
+    const auto zero = module_->constant_int(int_type(), 0);
+    const auto one = module_->constant_int(int_type(), 1);
+    auto* function_slot = builder_.create_gep(
+        node_type, node, {zero, zero}, false, "static.cleanup.fn.slot");
+    function_slot->type = module_->types().pointer_type(byte_pointer);
+    auto* function_bytes = builder_.create(
+        ir::Opcode::BitCast, byte_pointer, {wrapper}, "static.cleanup.fn");
+    builder_.create_store(function_bytes, function_slot);
+    auto* previous_head = builder_.create_load(
+        byte_pointer, static_cleanup_head_, false, 0,
+        "static.cleanup.head");
+    auto* next_slot = builder_.create_gep(
+        node_type, node, {zero, one}, false, "static.cleanup.next.slot");
+    next_slot->type = module_->types().pointer_type(byte_pointer);
+    builder_.create_store(previous_head, next_slot);
+    auto* node_bytes = builder_.create(
+        ir::Opcode::BitCast, byte_pointer, {node}, "static.cleanup.node");
+    builder_.create_store(node_bytes, static_cleanup_head_);
+}
+
 void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
     for (const auto& cleanup : cleanups) {
         if (!cleanup.address || !cleanup.destructor ||
@@ -1965,23 +2093,32 @@ void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
                                  "dtor.call");
             continue;
         }
-        // Small constant arrays unroll their destructor calls. Besides being
-        // cheaper than a loop for the common two/three-element case, this keeps
-        // the element addresses constant-index GEPs, which every target backend
-        // (including KR216) can lower without a dynamic index.
-        if (cleanup.count <= 16 && cleanup.address->type &&
-            cleanup.address->type->kind == ir::TypeKind::Pointer &&
-            cleanup.address->type->element &&
-            cleanup.address->type->element->kind == ir::TypeKind::Array) {
-            const auto array_type = cleanup.address->type->element;
-            for (std::uint64_t element_position = 0;
-                 element_position < cleanup.count; ++element_position) {
+        // Every array shape uses a flat leaf-record view: nested arrays have the
+        // same contiguous layout, and reverse leaf order is the reverse of
+        // forward construction order. Small constant arrays unroll; larger ones
+        // run the index loop (KR216 lowers its dynamic GEP index).
+        const auto array_type =
+            module_->types().array_type(cleanup.element, cleanup.count);
+        auto* array_base = cleanup.address;
+        if (!array_base->type ||
+            array_base->type->kind != ir::TypeKind::Pointer ||
+            !array_base->type->element ||
+            !ir::same_type(array_base->type->element, array_type)) {
+            array_base = builder_.create(
+                ir::Opcode::BitCast,
+                module_->types().pointer_type(array_type), {cleanup.address},
+                "dtor.array");
+        }
+        if (cleanup.count <= 16) {
+            for (std::uint64_t element_position = cleanup.count;
+                 element_position > 0; --element_position) {
+                const auto position = element_position - 1;
                 auto* zero = module_->constant_int(int_type(), 0);
                 auto* element_index = module_->constant_int(
                     int_type(),
-                    static_cast<std::int64_t>(element_position));
+                    static_cast<std::int64_t>(position));
                 auto* element = builder_.create_gep(
-                    array_type, cleanup.address, {zero, element_index}, false,
+                    array_type, array_base, {zero, element_index}, false,
                     "dtor.element");
                 element->type = module_->types().pointer_type(cleanup.element);
                 auto* address = element;
@@ -2013,8 +2150,10 @@ void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
         emit_conditional_branch(compare, body, done);
         builder_.set_insert_point(body);
         auto* zero = module_->constant_int(int_type(), 0);
+        auto* reverse_index = builder_.create_sub(
+            limit, index, "dtor.reverse.index");
         auto* element = builder_.create_gep(
-            cleanup.address->type->element, cleanup.address, {zero, index},
+            array_type, array_base, {zero, reverse_index},
             false, "dtor.element");
         element->type = module_->types().pointer_type(cleanup.element);
         auto* address = element;
@@ -2562,6 +2701,48 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             const auto id = static_local_counter_++;
             auto* global = module_->add_global(
                 "__static_" + std::to_string(id) + "_" + name, type, false, 0);
+            ir::Function* static_cleanup_wrapper = nullptr;
+            ir::Function* static_cleanup_destructor = nullptr;
+            ir::TypePtr static_cleanup_element = nullptr;
+            std::uint64_t static_cleanup_count = 1;
+            if (type->kind == ir::TypeKind::Struct) {
+                const auto record = ir_records_.find(type);
+                if (record != ir_records_.end() && record->second) {
+                    static_cleanup_destructor =
+                        ensure_member_destructor(record->second);
+                    static_cleanup_element = type;
+                }
+            } else if (type->kind == ir::TypeKind::Array) {
+                ir::TypePtr element;
+                std::uint64_t count = 0;
+                if (flatten_record_array(type, element, count)) {
+                    const auto record = ir_records_.find(element);
+                    if (record != ir_records_.end() && record->second) {
+                        static_cleanup_destructor =
+                            ensure_member_destructor(record->second);
+                        static_cleanup_element = element;
+                        static_cleanup_count = count;
+                    }
+                }
+            }
+            if (static_cleanup_destructor) {
+                const auto void_type = module_->types().void_type();
+                const auto function_type = module_->types().function_type(
+                    void_type, {}, false);
+                const auto wrapper_name =
+                    type->kind == ir::TypeKind::Array
+                        ? "__krc_static_array_dtor_" +
+                              std::to_string(static_array_dtor_counter_++)
+                        : "__krc_static_dtor_" +
+                              std::to_string(static_local_dtor_counter_++);
+                static_cleanup_wrapper = module_->add_function(
+                    wrapper_name, function_type, ir::Linkage::Internal, false);
+                static_local_cleanups_.push_back(
+                    {global, static_cleanup_destructor,
+                     static_cleanup_element, static_cleanup_count,
+                     static_cleanup_wrapper});
+            }
+            bool static_cleanup_registered_in_guard = false;
             bool initialized_at_runtime = false;
             // A block-scope static whose type holds a floating-point scalar or a
             // Every pointer-free static aggregate whose initializer folds, and
@@ -2604,10 +2785,14 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                    init->children[1]->kind ==
                        frontend::AstKind::ExpressionStatement)) ||
                  (type->kind == ir::TypeKind::Struct &&
-                  init->children[1]->kind ==
-                      frontend::AstKind::InitializerList &&
                   frontend_type->record &&
-                  !select_constructor(frontend_type->record->tag, 0)));
+                  ((init->children[1]->kind ==
+                        frontend::AstKind::InitializerList &&
+                    !select_constructor(frontend_type->record->tag, 0)) ||
+                   (init->children[1]->kind ==
+                        frontend::AstKind::ExpressionStatement &&
+                    is_aggregate_record(*frontend_type->record) &&
+                    !select_constructor(frontend_type->record->tag, 0)))));
             if (aggregate_initializer) {
                 auto* guard = module_->add_global(
                     "__static_guard_" + std::to_string(id),
@@ -2631,6 +2816,10 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                     module_->constant_int(module_->types().int_type(8), 1),
                     guard);
                 emit_initializer(*init->children[1], global, type);
+                if (static_cleanup_wrapper) {
+                    emit_static_cleanup_registration(static_cleanup_wrapper);
+                    static_cleanup_registered_in_guard = true;
+                }
                 emit_branch(end_block);
                 builder_.set_insert_point(end_block);
             }
@@ -2772,97 +2961,98 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         }
                         create_call_instruction(constructor,
                                              std::move(arguments), nullptr,
-                                             "static.ctor");                        emit_branch(end_block);
-                        builder_.set_insert_point(end_block);
-                    }
-                }
-            }
-            if (type->kind == ir::TypeKind::Struct) {
-                const auto record = ir_records_.find(type);
-                if (record != ir_records_.end() && record->second) {
-                    for (auto* current = record->second; current != nullptr;
-                         current = current->base && current->base->record
-                                       ? current->base->record.get()
-                                       : nullptr) {
-                        const auto methods =
-                            class_methods_.find(current->tag);
-                        if (methods != class_methods_.end() &&
-                            methods->second.find("~" + current->tag) !=
-                                methods->second.end()) {
-                            local_static_dtors_.push_back(
-                                {global, record->second});
-                            break;
-                        }
-                    }
-                }
-            }
-            if (!aggregate_initializer &&
-                type->kind == ir::TypeKind::Array && type->element &&
-                type->element->kind == ir::TypeKind::Struct &&
-                type->count > 0) {
-                const auto record = ir_records_.find(type->element);
-                if (record != ir_records_.end() && record->second) {
-                    auto* constructor =
-                        ensure_default_constructor(record->second);
-                    if (constructor) {
-                        auto* guard = module_->add_global(
-                            "__static_array_guard_" + std::to_string(id),
-                            module_->types().int_type(8), false, 0);
-                        guard->initializer = module_->constant_int(
-                            module_->types().int_type(8), 0);
-                        auto* guard_value = builder_.create_load(
-                            module_->types().int_type(8), guard, false, 0,
-                            "static.array.guard");
-                        auto* zero = module_->constant_int(
-                            module_->types().int_type(8), 0);
-                        auto* condition = builder_.create_icmp(
-                            ir::ICmpPredicate::Eq, guard_value, zero,
-                            "static.array.cmp");
-                        auto* init_block = current_function_->add_block(
-                            "static.array.init." + std::to_string(id));
-                        auto* end_block = current_function_->add_block(
-                            "static.array.end." + std::to_string(id));
-                        emit_conditional_branch(condition, init_block,
-                                                end_block);
-                        builder_.set_insert_point(init_block);
-                        builder_.create_store(
-                            module_->constant_int(
-                                module_->types().int_type(8), 1),
-                            guard);
-                        for (std::uint64_t element_position = 0;
-                             element_position < type->count;
-                             ++element_position) {
-                            auto* element_index = module_->constant_int(
-                                int_type(),
-                                static_cast<std::int64_t>(element_position));
-                            auto* element = builder_.create_gep(
-                                type, global, {zero, element_index}, false,
-                                "static.array.element");
-                            element->type =
-                                module_->types().pointer_type(type->element);
-                            create_call_instruction(constructor, {element},
-                                                 nullptr, "static.array.ctor");
+                                             "static.ctor");
+                        if (static_cleanup_wrapper) {
+                            emit_static_cleanup_registration(
+                                static_cleanup_wrapper);
+                            static_cleanup_registered_in_guard = true;
                         }
                         emit_branch(end_block);
                         builder_.set_insert_point(end_block);
                     }
                 }
             }
-            // A static-local array owns every element until program exit, like
-            // the scalar record above; register one destructor for the array.
-            // Construction ran on whichever path above built the elements, so
-            // the cleanup only has to call the element destructor per element.
-            if (type->kind == ir::TypeKind::Array && type->element &&
-                type->element->kind == ir::TypeKind::Struct &&
-                type->count > 0) {
-                const auto record = ir_records_.find(type->element);
-                if (record != ir_records_.end() && record->second) {
-                    if (ir::Function* destructor =
-                            ensure_member_destructor(record->second)) {
-                        static_array_dtors_.push_back(
-                            {global, destructor, type->element, type->count});
+            if (!aggregate_initializer && init->children.size() <= 1 &&
+                type->kind == ir::TypeKind::Array) {
+                ir::TypePtr element;
+                std::uint64_t count = 0;
+                if (flatten_record_array(type, element, count)) {
+                    const auto record = ir_records_.find(element);
+                    if (record != ir_records_.end() && record->second) {
+                        auto* constructor =
+                            ensure_default_constructor(record->second);
+                        if (constructor) {
+                            auto* guard = module_->add_global(
+                                "__static_array_guard_" +
+                                    std::to_string(id),
+                                module_->types().int_type(8), false, 0);
+                            guard->initializer = module_->constant_int(
+                                module_->types().int_type(8), 0);
+                            auto* guard_value = builder_.create_load(
+                                module_->types().int_type(8), guard, false, 0,
+                                "static.array.guard");
+                            auto* zero = module_->constant_int(
+                                module_->types().int_type(8), 0);
+                            auto* condition = builder_.create_icmp(
+                                ir::ICmpPredicate::Eq, guard_value, zero,
+                                "static.array.cmp");
+                            auto* init_block = current_function_->add_block(
+                                "static.array.init." + std::to_string(id));
+                            auto* end_block = current_function_->add_block(
+                                "static.array.end." + std::to_string(id));
+                            emit_conditional_branch(condition, init_block,
+                                                    end_block);
+                            builder_.set_insert_point(init_block);
+                            builder_.create_store(
+                                module_->constant_int(
+                                    module_->types().int_type(8), 1),
+                                guard);
+                            emit_array_constructors(
+                                global, type, element, count, constructor,
+                                "static.array.ctor");
+                            if (static_cleanup_wrapper) {
+                                emit_static_cleanup_registration(
+                                    static_cleanup_wrapper);
+                                static_cleanup_registered_in_guard = true;
+                            }
+                            emit_branch(end_block);
+                            builder_.set_insert_point(end_block);
+                        }
                     }
                 }
+            }
+            // A block-scope static object or array with a destructor registers
+            // its wrapper only when its declaration executes. A constant data
+            // image has no construction guard, so a registration-only guard
+            // records the first execution without touching the initialized bytes.
+            if (static_cleanup_wrapper &&
+                !static_cleanup_registered_in_guard) {
+                auto* guard = module_->add_global(
+                    "__static_dtor_guard_" + std::to_string(id),
+                    module_->types().int_type(8), false, 0);
+                guard->initializer = module_->constant_int(
+                    module_->types().int_type(8), 0);
+                auto* guard_value = builder_.create_load(
+                    module_->types().int_type(8), guard, false, 0,
+                    "static.dtor.guard");
+                auto* zero = module_->constant_int(
+                    module_->types().int_type(8), 0);
+                auto* condition = builder_.create_icmp(
+                    ir::ICmpPredicate::Eq, guard_value, zero,
+                    "static.dtor.cmp");
+                auto* init_block = current_function_->add_block(
+                    "static.dtor.init." + std::to_string(id));
+                auto* end_block = current_function_->add_block(
+                    "static.dtor.end." + std::to_string(id));
+                emit_conditional_branch(condition, init_block, end_block);
+                builder_.set_insert_point(init_block);
+                builder_.create_store(
+                    module_->constant_int(
+                        module_->types().int_type(8), 1),
+                    guard);
+                emit_static_cleanup_registration(static_cleanup_wrapper);
+                emit_branch(end_block);
+                builder_.set_insert_point(end_block);
             }
             declare_local(name, LocalBinding{global, type, frontend_type});
         }
@@ -3062,29 +3252,21 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                                    name + ".addr");
         declare_local(name, LocalBinding{address, type, frontend_type});
         if (type && type->kind == ir::TypeKind::Array &&
-            type->element && type->element->kind == ir::TypeKind::Struct &&
-            type->count > 0 && init->children.size() <= 1) {
-            const auto record = ir_records_.find(type->element);
-            if (record != ir_records_.end() && record->second) {
-                // A record whose default member initializers, base or virtual
-                // dispatch need construction has a synthesized default
-                // constructor; every array element must run it.
-                auto* constructor = ensure_default_constructor(record->second);
-                if (constructor) {
-                    for (std::uint64_t element_position = 0;
-                         element_position < type->count;
-                         ++element_position) {
-                        auto* zero = module_->constant_int(int_type(), 0);
-                        auto* element_index = module_->constant_int(
-                            int_type(),
-                            static_cast<std::int64_t>(element_position));
-                        auto* element = builder_.create_gep(
-                            type, address, {zero, element_index}, false,
-                            "array.element");
-                        element->type =
-                            module_->types().pointer_type(type->element);
-                        create_call_instruction(constructor, {element}, nullptr,
-                                             "array.constructor");
+            init->children.size() <= 1) {
+            ir::TypePtr element;
+            std::uint64_t count = 0;
+            if (flatten_record_array(type, element, count)) {
+                const auto record = ir_records_.find(element);
+                if (record != ir_records_.end() && record->second) {
+                    // A record whose default member initializers, base or virtual
+                    // dispatch need construction has a synthesized default
+                    // constructor; every flattened element must run it.
+                    auto* constructor =
+                        ensure_default_constructor(record->second);
+                    if (constructor) {
+                        emit_array_constructors(
+                            address, type, element, count, constructor,
+                            "array.constructor");
                     }
                 }
             }
@@ -3144,6 +3326,17 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 builder_.create_store(value.value, address);
                 continue;
             }
+        }
+        if (init->children.size() > 1 && init->children[1] &&
+            init->children[1]->kind == frontend::AstKind::ExpressionStatement &&
+            std::find(init->children[1]->labels.begin(),
+                      init->children[1]->labels.end(), "braced") !=
+                init->children[1]->labels.end() &&
+            type && type->kind == ir::TypeKind::Array) {
+            // Direct-list-initialised local array (`T a[N]{...}`): the brace
+            // elements are an aggregate list, not a single parenthesised value.
+            emit_initializer(*init->children[1], address, type);
+            continue;
         }
         if (init->children.size() > 1 && init->children[1] &&
             init->children[1]->kind == frontend::AstKind::ExpressionStatement &&
@@ -3215,6 +3408,21 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 }
                 constructor = select_constructor(
                     record->second->tag, constructor_arguments, reference_mode);
+            }
+            const auto braced_label =
+                std::find(init->children[1]->labels.begin(),
+                          init->children[1]->labels.end(), "braced");
+            if (!constructor && braced_label != init->children[1]->labels.end() &&
+                record != ir_records_.end() && record->second &&
+                is_aggregate_record(*record->second)) {
+                // A direct-list-initialised aggregate (`T x{...}`) uses the same
+                // aggregate lowering as `T x = {...}`: explicit elements are
+                // written, omitted members take their DMI (or are value-
+                // initialized), and bit-field members go through the packed bit
+                // writer. The old field loop here treated a single expression as
+                // a copy of a temporary and stored bit-fields as whole fields.
+                emit_initializer(*init->children[1], address, type);
+                continue;
             }
             if (!constructor) {
             }
@@ -3666,20 +3874,22 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                     note_scope_cleanup();
                 }
             }
-        } else if (type && type->kind == ir::TypeKind::Array &&
-                   type->element &&
-                   type->element->kind == ir::TypeKind::Struct &&
-                   type->count > 0) {
+        } else if (type && type->kind == ir::TypeKind::Array) {
             // Register the array's destructor cleanup after initialization,
             // whichever initializer form ran: a default-constructed array and an
-            // array initialized from a brace list both own every element.
-            const auto record = ir_records_.find(type->element);
-            if (record != ir_records_.end() && record->second) {
-                if (ir::Function* cleanup =
-                        ensure_member_destructor(record->second)) {
-                    local_cleanups_.push_back(
-                        {address, cleanup, type->count, type->element});
-                    note_scope_cleanup();
+            // array initialized from a brace list both own every element, and a
+            // nested array owns them at its flattened leaf positions.
+            ir::TypePtr element;
+            std::uint64_t count = 0;
+            if (flatten_record_array(type, element, count)) {
+                const auto record = ir_records_.find(element);
+                if (record != ir_records_.end() && record->second) {
+                    if (ir::Function* cleanup =
+                            ensure_member_destructor(record->second)) {
+                        local_cleanups_.push_back(
+                            {address, cleanup, count, element});
+                        note_scope_cleanup();
+                    }
                 }
             }
         }
@@ -4795,10 +5005,15 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             return false;
         }
         const auto record = ir_records_.find(type);
-        if (record == ir_records_.end() || !record->second ||
-            record->second->base ||
-            class_constructors_.find(record->second->tag) !=
-                class_constructors_.end()) {
+        if (record == ir_records_.end() || !record->second) {
+            return false;
+        }
+        if (record->second->base) {
+            if (!is_aggregate_record(*record->second)) {
+                return false;
+            }
+        } else if (class_constructors_.find(record->second->tag) !=
+                   class_constructors_.end()) {
             return false;
         }
         if (initializer.children.size() != 1 ||
@@ -4839,7 +5054,7 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 auto* constructor =
                     select_constructor(record->second->tag, 1, 0);
                 if (constructor && constructor->type &&
-                    constructor->type->parameters.size() == 2) {
+                    constructor->type->parameters.size() >= 2) {
                     auto argument = emit_expression(initializer);
                     if (argument.value) {
                         argument.value = promote(
@@ -4876,6 +5091,54 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
         }
     }
     if (aggregate_list) {
+        // A record's aggregate elements flatten its base subobject's members
+        // first (brace elision), and its IR fields flatten the base's fields.
+        // Resolve a positional index to the record and member that own it so a
+        // base member's DMI, type and bit-field layout come from the base
+        // record rather than the derived one. A coverage-layout bit-field base
+        // has more members than IR fields, so the mapping is by aggregate
+        // element count, not by IR field count.
+        const auto aggregate_element_count =
+            [&](auto&& self, const frontend::RecordInfo& record) -> std::size_t {
+            std::size_t count = record.members.size();
+            if (record.base && record.base->kind == frontend::TypeKind::Record &&
+                record.base->record) {
+                count += self(self, *record.base->record);
+            }
+            return count;
+        };
+        const auto resolve_record_member =
+            [&](auto&& self, ir::TypePtr struct_type,
+                std::size_t element_index,
+                const frontend::RecordInfo*& owner,
+                std::size_t& member_index) -> bool {
+            const auto found = ir_records_.find(struct_type);
+            if (found == ir_records_.end() || !found->second ||
+                found->second->polymorphic) {
+                return false;
+            }
+            const frontend::RecordInfo* record = found->second;
+            std::size_t base_elements = 0;
+            if (record->base && record->base->kind == frontend::TypeKind::Record &&
+                record->base->record) {
+                base_elements = aggregate_element_count(
+                    aggregate_element_count, *record->base->record);
+                if (element_index < base_elements) {
+                    if (!struct_type->base_type) {
+                        return false;
+                    }
+                    return self(self, struct_type->base_type, element_index,
+                                owner, member_index);
+                }
+            }
+            const std::size_t local = element_index - base_elements;
+            if (local >= record->members.size()) {
+                return false;
+            }
+            owner = record;
+            member_index = local;
+            return true;
+        };
         const auto member_address = [&](ir::Value* base, ir::TypePtr aggregate,
                                         std::size_t index,
                                         ir::TypePtr member_type) {
@@ -4884,25 +5147,50 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             // the packed member offsets). Address every member through Sema's
             // byte offset so initializer stores land where member reads look.
             const auto record = ir_records_.find(aggregate);
-            if (record != ir_records_.end() && record->second &&
-                std::any_of(record->second->members.begin(),
-                            record->second->members.end(),
-                            [](const frontend::RecordMember& member) {
-                                return member.bit_field;
-                            })) {
-                const auto offsets = sema_.record_member_offsets(*record->second);
-                if (index < offsets.size()) {
-                    auto* byte_type = module_->types().int_type(8, false);
-                    auto* byte_pointer = builder_.create(
-                        ir::Opcode::BitCast,
-                        module_->types().pointer_type(byte_type), {base},
-                        "init.member.byte");
-                    auto* offset = module_->constant_int(
-                        int_type(), static_cast<std::int64_t>(offsets[index]));
-                    auto* member = builder_.create_gep(
-                        byte_type, byte_pointer, {offset}, false, "init.member");
-                    member->type = module_->types().pointer_type(member_type);
-                    return member;
+            if (record != ir_records_.end() && record->second) {
+                const bool record_has_bitfield =
+                    std::any_of(record->second->members.begin(),
+                                record->second->members.end(),
+                                [](const frontend::RecordMember& member) {
+                                    return member.bit_field;
+                                });
+                const frontend::RecordInfo* owner = record->second;
+                std::size_t owner_index = index;
+                bool resolved = false;
+                if (!record->second->polymorphic) {
+                    resolved = resolve_record_member(
+                        resolve_record_member, aggregate, index, owner,
+                        owner_index);
+                }
+                const bool owner_is_bitfield =
+                    resolved && owner && owner_index < owner->members.size() &&
+                    owner->members[owner_index].bit_field;
+                if (!resolved) {
+                    owner = record->second;
+                    owner_index = index;
+                }
+                if ((resolved &&
+                     (owner != record->second || owner_is_bitfield ||
+                      record_has_bitfield ||
+                      index >= aggregate->fields.size())) ||
+                    (!resolved && record_has_bitfield)) {
+                    const auto offsets = sema_.record_member_offsets(*owner);
+                    if (owner_index < offsets.size()) {
+                        auto* byte_type = module_->types().int_type(8, false);
+                        auto* byte_pointer = builder_.create(
+                            ir::Opcode::BitCast,
+                            module_->types().pointer_type(byte_type), {base},
+                            "init.member.byte");
+                        auto* offset = module_->constant_int(
+                            int_type(),
+                            static_cast<std::int64_t>(offsets[owner_index]));
+                        auto* member = builder_.create_gep(
+                            byte_type, byte_pointer, {offset}, false,
+                            "init.member");
+                        member->type =
+                            module_->types().pointer_type(member_type);
+                        return member;
+                    }
                 }
             }
             auto* zero = module_->constant_int(int_type(), 0);
@@ -5009,22 +5297,31 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 [&](ir::Value* base, ir::TypePtr struct_type,
                     std::size_t index, const frontend::AstNode& value) {
                 const frontend::RecordInfo* member_record = nullptr;
-                if (const auto found = ir_records_.find(struct_type);
-                    found != ir_records_.end()) {
-                    member_record = found->second;
+                std::size_t member_index = index;
+                const bool resolved = resolve_record_member(
+                    resolve_record_member, struct_type, index,
+                    member_record, member_index);
+                if (!resolved) {
+                    if (const auto found = ir_records_.find(struct_type);
+                        found != ir_records_.end()) {
+                        member_record = found->second;
+                    }
                 }
-                const bool bitfield_record =
+                const bool bitfield_member =
                     member_record &&
-                    std::any_of(member_record->members.begin(),
-                                member_record->members.end(),
-                                [](const frontend::RecordMember& member) {
-                                    return member.bit_field;
-                                });
+                    member_index < member_record->members.size() &&
+                    member_record->members[member_index].bit_field &&
+                    member_record->members[member_index].bit_width > 0;
                 ir::TypePtr member_type = nullptr;
-                if (bitfield_record &&
-                    index < member_record->members.size()) {
-                    if (member_record->members[index].type) {
-                        member_type = map_type(member_record->members[index].type);
+                if (resolved && member_record &&
+                    member_index < member_record->members.size() &&
+                    member_record->members[member_index].type) {
+                    member_type = map_type(
+                        member_record->members[member_index].type);
+                } else if (bitfield_member) {
+                    if (member_record->members[member_index].type) {
+                        member_type = map_type(
+                            member_record->members[member_index].type);
                     }
                 } else if (index < struct_type->fields.size()) {
                     member_type = struct_type->fields[index];
@@ -5032,14 +5329,12 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 if (!member_type) {
                     return;
                 }
-                if (member_record && index < member_record->members.size() &&
-                    member_record->members[index].bit_field &&
-                    member_record->members[index].bit_width > 0) {
+                if (bitfield_member) {
                     const auto offsets =
                         sema_.record_member_offsets(*member_record);
-                    const auto byte_offset = offsets[index];
+                    const auto byte_offset = offsets[member_index];
                     std::uint32_t bit_offset = 0;
-                    for (std::size_t previous = 0; previous < index;
+                    for (std::size_t previous = 0; previous < member_index;
                          ++previous) {
                         if (member_record->members[previous].bit_field &&
                             offsets[previous] == byte_offset &&
@@ -5073,12 +5368,43 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     bitfield.bit_field = true;
                     bitfield.bit_offset = bit_offset;
                     bitfield.bit_width =
-                        member_record->members[index].bit_width;
+                        member_record->members[member_index].bit_width;
                     static_cast<void>(write_bitfield(bitfield, converted));
                     return;
                 }
                 auto* member = member_address(base, struct_type, index, member_type);
                 emit_initializer(value, member, member_type);
+            };
+            const std::size_t base_element_count =
+                init_record && init_record->base &&
+                        init_record->base->record
+                    ? aggregate_element_count(
+                          aggregate_element_count,
+                          *init_record->base->record)
+                    : 0;
+            const std::size_t positional_count =
+                init_record && !init_record->polymorphic
+                    ? aggregate_element_count(aggregate_element_count,
+                                              *init_record)
+                    : (init_record
+                           ? std::max(type->fields.size(),
+                                      init_record->members.size())
+                           : type->fields.size());
+            const std::size_t top_base_fields = base_element_count;
+            std::vector<bool> member_initialized(positional_count, false);
+            const auto member_index_named =
+                [&](std::string_view name) -> std::size_t {
+                if (!init_record) {
+                    return positional_count;
+                }
+                for (std::size_t index = 0;
+                     index < init_record->members.size(); ++index) {
+                    if (init_record->members[index].name == name) {
+                        const auto top = top_base_fields + index;
+                        return top < positional_count ? top : positional_count;
+                    }
+                }
+                return positional_count;
             };
             const bool designated = std::any_of(
                 initializer.children.begin(), initializer.children.end(),
@@ -5088,9 +5414,47 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             if (designated) {
                 emit_zero_initializer(address, type);
             }
+            // A base subobject is the first aggregate element: an explicitly
+            // braced base (`Derived d{{1,2},3}`) contributes its own elements in
+            // order, which flatten onto the derived record's leading base
+            // fields exactly as brace elision does for `Derived d{1,2,3}`.
+            std::vector<const frontend::AstNode*> elements;
+            elements.reserve(initializer.children.size());
+            for (const auto& child : initializer.children) {
+                if (child) {
+                    elements.push_back(child.get());
+                }
+            }
+            if (init_record && init_record->base &&
+                init_record->base->record && !elements.empty() &&
+                elements.front() &&
+                elements.front()->kind == frontend::AstKind::InitializerList) {
+                const auto* base_initializer = elements.front();
+                elements.clear();
+                std::size_t base_elements = 0;
+                for (const auto& child : base_initializer->children) {
+                    if (!child || base_elements >= top_base_fields) {
+                        continue;
+                    }
+                    elements.push_back(child.get());
+                    ++base_elements;
+                }
+                while (elements.size() < top_base_fields) {
+                    elements.push_back(nullptr);
+                }
+                for (std::size_t index = 1;
+                     index < initializer.children.size(); ++index) {
+                    if (initializer.children[index]) {
+                        elements.push_back(initializer.children[index].get());
+                    }
+                }
+            }
             std::size_t positional = 0;
-            for (const auto& element : initializer.children) {
+            for (const auto* element : elements) {
                 if (!element) {
+                    // A short braced base initializer leaves the remaining base
+                    // fields uninitialized (their DMI or value-init fills them).
+                    ++positional;
                     continue;
                 }
                 if (element->kind == frontend::AstKind::DesignatedInitializer) {
@@ -5098,17 +5462,20 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                         element->children.front()->kind != frontend::AstKind::Identifier) {
                         continue;
                     }
+                    if (const auto named =
+                            member_index_named(element->children.front()->text);
+                        named < positional_count) {
+                        member_initialized[named] = true;
+                    }
                     const auto& value = *element->children.back();
                     const std::size_t path_count = element->children.size() - 1;
                     if (path_count == 1 && init_record &&
                         element->children.front()) {
-                        for (std::size_t index = 0;
-                             index < init_record->members.size(); ++index) {
-                            if (init_record->members[index].name ==
-                                element->children.front()->text) {
-                                store_member(address, type, index, value);
-                                break;
-                            }
+                        if (const auto named = member_index_named(
+                                element->children.front()->text);
+                            named < positional_count) {
+                            store_member(address, type, named, value);
+                            member_initialized[named] = true;
                         }
                         continue;
                     }
@@ -5187,19 +5554,44 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     static_cast<void>(apply(address, type, 0));
                     continue;
                 }
-                const std::size_t positional_count =
-                    init_record &&
-                            std::any_of(init_record->members.begin(),
-                                        init_record->members.end(),
-                                        [](const frontend::RecordMember& member) {
-                                            return member.bit_field;
-                                        })
-                        ? init_record->members.size()
-                        : type->fields.size();
                 if (positional < positional_count) {
+                    member_initialized[positional] = true;
                     store_member(address, type, positional, *element);
                 }
                 ++positional;
+            }
+            // An omitted member with a default member initializer takes that
+            // initializer even when another member was brace-initialized
+            // explicitly; one without a default is value-initialized. Bit-field
+            // members are written through the packed bit writer, not as whole
+            // fields.
+            frontend::AstNode empty_initializer;
+            empty_initializer.kind = frontend::AstKind::InitializerList;
+            empty_initializer.location = initializer.location;
+            frontend::AstNode zero_initializer;
+            zero_initializer.kind = frontend::AstKind::IntegerLiteral;
+            zero_initializer.text = "0";
+            zero_initializer.location = initializer.location;
+            for (std::size_t index = 0; index < positional_count; ++index) {
+                if (member_initialized[index]) {
+                    continue;
+                }
+                const frontend::RecordInfo* owner = nullptr;
+                std::size_t member_index = index;
+                if (resolve_record_member(resolve_record_member, type, index,
+                                          owner, member_index) &&
+                    owner) {
+                    if (const auto* dmi = default_member_value(
+                            owner->members[member_index])) {
+                        store_member(address, type, index, *dmi);
+                        continue;
+                    }
+                    if (owner->members[member_index].bit_field) {
+                        store_member(address, type, index, zero_initializer);
+                        continue;
+                    }
+                }
+                store_member(address, type, index, empty_initializer);
             }
             return;
         }
@@ -5276,6 +5668,37 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                                                 "array.default.ctor");
                     } else {
                         emit_zero_initializer(element, type->element);
+                    }
+                }
+            } else if (type->element->kind == ir::TypeKind::Array) {
+                ir::TypePtr leaf;
+                std::uint64_t leaf_count = 0;
+                if (flatten_record_array(type->element, leaf, leaf_count)) {
+                    const auto record = ir_records_.find(leaf);
+                    ir::Function* constructor = nullptr;
+                    if (record != ir_records_.end() && record->second) {
+                        constructor =
+                            ensure_default_constructor(record->second);
+                    }
+                    for (std::size_t index = 0; index < type->count; ++index) {
+                        if (initialized[index]) {
+                            continue;
+                        }
+                        auto* zero = module_->constant_int(int_type(), 0);
+                        auto* element_index = module_->constant_int(
+                            int_type(), static_cast<std::int64_t>(index));
+                        auto* element = builder_.create_gep(
+                            type, address, {zero, element_index}, false,
+                            "array.default");
+                        element->type =
+                            module_->types().pointer_type(type->element);
+                        if (constructor) {
+                            emit_array_constructors(
+                                element, type->element, leaf, leaf_count,
+                                constructor, "array.default");
+                        } else {
+                            emit_zero_initializer(element, type->element);
+                        }
                     }
                 }
             }
@@ -5557,7 +5980,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
                 auto* constructor =
                     select_constructor(record->second->tag, 1, 0);
                 if (constructor && constructor->type &&
-                    constructor->type->parameters.size() == 2) {
+                    constructor->type->parameters.size() >= 2) {
                     auto value = emit_expression(*statement.children.front());
                     if (value.value) {
                         value.value = promote(

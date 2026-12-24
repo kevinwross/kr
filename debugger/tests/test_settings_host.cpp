@@ -707,8 +707,10 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
     };
     const SettingDescriptor* font = descriptor("ui.font_scale");
     const SettingDescriptor* display = descriptor("ui.display_font_scale");
+    const SettingDescriptor* auto_continue = descriptor("ui.auto_continue");
     CHECK(font != nullptr);
     CHECK(display != nullptr);
+    CHECK(auto_continue != nullptr);
     if (font != nullptr && display != nullptr) {
         // The aggregator prefixes every provider id with the provider id.
         CHECK_EQ(font->group, std::string("ui.presentation"));
@@ -725,6 +727,12 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
         CHECK_EQ(display->default_json, std::string("130"));
         CHECK(!font->requires_restart);
         CHECK(!display->requires_restart);
+    }
+    if (auto_continue != nullptr) {
+        CHECK_EQ(auto_continue->group, std::string("ui.presentation"));
+        CHECK(auto_continue->type == SettingType::Bool);
+        CHECK_EQ(auto_continue->default_json, std::string("true"));
+        CHECK(!auto_continue->requires_restart);
     }
     // Every key is synthesised from its canonical default: the current built-in
     // behaviour, not an empty placeholder.
@@ -743,8 +751,10 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
     CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.font_scale")), 100);
     CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.display_font_scale")),
              130);
+    CHECK_EQ(std::get<bool>(defaults.values.at("ui.auto_continue")), true);
     CHECK_EQ(presentation.settings().font_scale, 100);
     CHECK_EQ(presentation.settings().display_font_scale, 130);
+    CHECK(presentation.settings().auto_continue);
 
     SettingsSnapshot next = aggregator.values();
     next.values["ui.com_scrollback"] = std::int64_t{2000};
@@ -761,6 +771,15 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
     CHECK_EQ(presentation.settings().display_font_scale, 170);
     CHECK_EQ(aggregator.values().origins.at("ui.com_scrollback"),
              SettingOrigin::User);
+    // Automatic Continue is on by default and can be turned off as a shared
+    // user setting; the value round-trips through the aggregator.
+    SettingsSnapshot disabled = aggregator.values();
+    disabled.values["ui.auto_continue"] = false;
+    disabled.origins["ui.auto_continue"] = SettingOrigin::User;
+    CHECK(aggregator.apply(disabled, SettingsLayer::User).ok);
+    CHECK(!presentation.settings().auto_continue);
+    CHECK_EQ(std::get<bool>(aggregator.values().values.at("ui.auto_continue")),
+             false);
 
     // Each scale is validated by its own row's range: out-of-range or off-step
     // values are rejected and leave the previous values in place.
@@ -1335,10 +1354,14 @@ KRDBG_TEST(build_chain_rejects_targets_the_debugger_cannot_build) {
 
 KRDBG_TEST(build_chain_passes_compiler_settings_to_the_krc_command_line) {
     // A toolchain path that does not exist: the process cannot start, but the
-    // command the chain composed is recorded before it runs.
+    // command the chain composed is recorded before it runs. The catalog is the
+    // checkout's installed layout, so the single-source runtime resolution
+    // succeeds and reaches the first compile.
     host::ToolchainPaths paths;
     paths.krc = "krc-not-installed";
     paths.krld = "krld-not-installed";
+    paths.sysroot = std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path() /
+                    "krc" / "sysroot";
     host::BuildChain chain(paths);
     host::BuildOptions options;
     options.target = "kr32";

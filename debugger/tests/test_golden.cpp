@@ -327,7 +327,9 @@ KRDBG_TEST(golden_home_recents_matches_the_committed_hash) {
     golden_write(root, "alpha.kr232proj", kGoldenAlphaProject);
     golden_write(root, "examples/app.cpp", "int main() { return 0; }\n");
     golden_write(root, "examples/app.kr232", "image\n");
-    krdbg::test::TestScene scene(false);
+    // Home-UI golden: disable the startup auto-Continue so the recents screen
+    // stays visible (auto-Continue has its own surface tests).
+    krdbg::test::TestScene scene(false, false, false, true, true, false, false);
     scene.host.recent_entries_list = {
         {krdbg::RecentEntryKind::Project,
          (root / "alpha.kr232proj").generic_string(), "kr232"},
@@ -355,7 +357,9 @@ KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
     golden_write(root, "examples/app.cpp", "int main() { return 0; }\n");
     golden_write(root, "examples/app.kr232", "image\n");
     golden_write(root, "other.kr216proj", "{}");
-    krdbg::test::TestScene scene(false);
+    // Home-UI golden: keep the locked Home visible; auto-Continue is covered
+    // separately.
+    krdbg::test::TestScene scene(false, false, false, true, true, false, false);
     scene.host.target_locked_value = true;
     scene.host.active_target_value = "kr232";
     scene.host.recent_entries_list = {

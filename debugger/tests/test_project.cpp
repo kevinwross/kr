@@ -4,8 +4,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,6 +33,22 @@ const pm::Diagnostic* find_code(const pm::Diagnostics& diagnostics,
         }
     }
     return nullptr;
+}
+
+const pm::Diagnostic* find_diag(const pm::Diagnostics& diagnostics,
+                                pm::DiagnosticCode code,
+                                std::string_view field) {
+    for (const pm::Diagnostic& diagnostic : diagnostics.items) {
+        if (diagnostic.code == code && diagnostic.field == field) {
+            return &diagnostic;
+        }
+    }
+    return nullptr;
+}
+
+bool has_diag(const pm::Diagnostics& diagnostics, pm::DiagnosticCode code,
+              std::string_view field) {
+    return find_diag(diagnostics, code, field) != nullptr;
 }
 
 std::size_t warning_count(const pm::Diagnostics& diagnostics) {
@@ -65,6 +83,15 @@ const tc::TargetCatalog& shipped_catalog(std::string_view target) {
     CHECK(loaded.ok);
     const auto inserted = cache.emplace(key, std::move(loaded.catalog));
     return inserted.first->second;
+}
+
+pm::TargetCatalogMap catalogs_for(
+    std::initializer_list<std::string_view> targets) {
+    pm::TargetCatalogMap map;
+    for (const std::string_view target : targets) {
+        map.emplace(std::string(target), &shipped_catalog(target));
+    }
+    return map;
 }
 
 struct TempDir {
@@ -164,6 +191,45 @@ constexpr std::string_view kLegacyMultiTarget = R"json({
     "kind": "external",
     "command": ["cmake", "-DKRC=<krc>", "-DKRLD=<krld>", "-P", "build.cmake"],
     "image": "out/build/game.kr32"
+  }
+})json";
+
+constexpr std::string_view kMinimalV3 = R"json({
+  "format": "krproj",
+  "version": 3,
+  "sources": ["main.cpp"],
+  "targets": {
+    "kr232": {}
+  }
+})json";
+
+constexpr std::string_view kMultiTargetV3 = R"json({
+  "format": "krproj", "version": 3,
+  "name": "formtest", "description": "multi-target form test",
+  "build_root": "out/build",
+  "sources": ["sources/main.cpp", "sources/shared.cpp"],
+  "targets": {
+    "kr32": {
+      "optimization": "-O1", "listings": true,
+      "selections": { "runtime": "standard" },
+      "output": "artifacts/formtest.kr32", "entry": "_start",
+      "base": "0x10000", "far_calls": true,
+      "include_paths": ["include/kr32"], "defines": ["KR32=1", "DEBUG"]
+    },
+    "kr232": {
+      "optimization": "-Os",
+      "selections": { "runtime": "standard", "libraries": ["display", "input"], "kernel": "minimal" },
+      "include_paths": ["include/kr232", "../shared/inc"],
+      "defines": ["KR232=1"],
+      "custom_objects": ["custom/extra.kro"]
+    },
+    "kr216": { "optimization": "-O0" }
+  },
+  "external": [{"path": "../shared", "reason": "shared library"}],
+  "build": {
+    "kind": "external",
+    "command": ["cmake", "-DKRC=<krc>", "-P", "build.cmake"],
+    "image": "out/build/formtest.kr232"
   }
 })json";
 
@@ -1715,4 +1781,1148 @@ KRDBG_TEST(project_v1_conversion_save_refuses_collisions_and_failures) {
     CHECK(!not_enabled.ok);
     CHECK(has_code(not_enabled.diagnostics,
                    pm::DiagnosticCode::InvalidTarget));
+}
+
+// ---------------------------------------------------------------------------
+// Version 3 multi-target document
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(project_v3_file_names_versions_and_profile_helpers) {
+    CHECK_EQ(pm::kMultiTargetProjectFormatVersion, 3u);
+    CHECK_EQ(pm::kMultiTargetProjectExtension, std::string_view(".krproj"));
+    CHECK(pm::is_multi_target_project_file_name("formtest.krproj"));
+    CHECK(!pm::is_multi_target_project_file_name(".krproj"));
+    CHECK(!pm::is_multi_target_project_file_name("formtest.kr232proj"));
+    CHECK(pm::is_project_file_name("formtest.krproj"));
+    CHECK_EQ(pm::multi_target_project_file_name("formtest"),
+             std::string("formtest.krproj"));
+    CHECK_EQ(pm::multi_target_project_file_name(""),
+             std::string("project.krproj"));
+    CHECK_EQ(pm::multi_target_project_file_name("done.krproj"),
+             std::string("done.krproj"));
+
+    CHECK(pm::project_document_version(kMinimalV3) ==
+          std::optional<std::uint32_t>(3u));
+    CHECK(pm::project_document_version(kMinimalV2) ==
+          std::optional<std::uint32_t>(2u));
+    CHECK(pm::project_document_version(kLegacyMultiTarget) ==
+          std::optional<std::uint32_t>(1u));
+    CHECK(!pm::project_document_version("not json").has_value());
+    CHECK(!pm::project_document_version("[]").has_value());
+    CHECK(!pm::project_document_version(R"json({"format":"krproj"})json")
+               .has_value());
+    CHECK(!pm::project_document_version(
+               R"json({"format":"krproj","version":"3"})json")
+               .has_value());
+    CHECK(!pm::project_document_version(
+               R"json({"format":"krproj","version":-1})json")
+               .has_value());
+
+    // Defaults and shared-field resolution.
+    pm::MultiTargetProject multi;
+    CHECK_EQ(multi.version, 3u);
+    CHECK_EQ(multi.build_root, std::string(".krdbg/build"));
+    CHECK(multi.targets.empty());
+    multi.name = "orbits";
+    CHECK_EQ(pm::resolve_name(multi, "C:/work/ignored"),
+             std::string("orbits"));
+    CHECK_EQ(pm::resolve_build_root(multi), std::string(".krdbg/build"));
+    CHECK_EQ(pm::resolve_project_file(multi, "C:/work"),
+             std::string("C:/work/orbits.krproj"));
+    pm::MultiTargetProject unnamed;
+    CHECK_EQ(pm::resolve_name(unnamed, "C:/work/orbits"),
+             std::string("orbits"));
+    CHECK_EQ(pm::resolve_name(pm::MultiTargetProject{}, ""),
+             std::string("project"));
+    unnamed.build_root = "";
+    CHECK_EQ(pm::resolve_build_root(unnamed), std::string(".krdbg/build"));
+    CHECK_EQ(pm::resolve_project_file(pm::MultiTargetProject{}, ""),
+             std::string("project.krproj"));
+    CHECK_EQ(pm::resolve_project_file(pm::MultiTargetProject{}, "C:/work"),
+             std::string("C:/work/work.krproj"));
+
+    // A v2 project promotes to a one-profile v3 document and resolves back.
+    pm::Project source = base_project("kr232");
+    source.optimization = "-Os";
+    source.listings = true;
+    source.output = "out/game.kr232";
+    source.entry = "_start";
+    source.base = "0x100";
+    source.far_calls = true;
+    source.include_paths = {"include"};
+    source.defines = {"KR232=1"};
+    source.custom_objects = {"custom/a.kro"};
+    source.selections.set_single("runtime", "standard");
+    source.external.push_back({"../shared", "shared"});
+    pm::ExternalBuild build;
+    build.command = {"cmake", "-P", "build.cmake"};
+    build.image = "out/game.kr232";
+    source.build = build;
+
+    const pm::MultiTargetProject promoted =
+        pm::multi_target_from_project(source);
+    CHECK_EQ(promoted.version, 3u);
+    CHECK_EQ(promoted.name, source.name);
+    CHECK_EQ(promoted.description, source.description);
+    CHECK(promoted.sources == source.sources);
+    CHECK(promoted.external == source.external);
+    CHECK(promoted.build == source.build);
+    CHECK(promoted.targets.size() == 1u);
+    CHECK(pm::has_target_profile(promoted, "kr232"));
+    CHECK(!pm::has_target_profile(promoted, "kr32"));
+    CHECK(pm::target_profile_ids(promoted) ==
+          std::vector<std::string>({"kr232"}));
+
+    const pm::TargetResolutionResult resolved =
+        pm::resolve_target_project(promoted, "kr232");
+    CHECK(resolved.ok);
+    CHECK(!resolved.diagnostics.has_errors());
+    CHECK_EQ(resolved.project.version, 2u);
+    CHECK_EQ(resolved.project.target, std::string("kr232"));
+    CHECK(resolved.project == source);
+    CHECK(pm::target_profile_from_project(source) ==
+          promoted.targets.at("kr232"));
+
+    // Canonical order for profiled ids; unknown ids follow in map order so a
+    // malformed model can still be inspected.
+    pm::MultiTargetProject ordered;
+    ordered.targets["kr232"] = {};
+    ordered.targets["kr32"] = {};
+    ordered.targets["kr216"] = {};
+    CHECK(pm::target_profile_ids(ordered) ==
+          std::vector<std::string>({"kr32", "kr216", "kr232"}));
+    ordered.targets["kr64"] = {};
+    CHECK(pm::target_profile_ids(ordered) ==
+          std::vector<std::string>({"kr32", "kr216", "kr232", "kr64"}));
+    CHECK(pm::has_target_profile(ordered, "kr64"));
+
+    // Missing, unknown and empty target selections fail with InvalidTarget.
+    const pm::TargetResolutionResult missing =
+        pm::resolve_target_project(promoted, "kr32");
+    CHECK(!missing.ok);
+    CHECK(has_code(missing.diagnostics, pm::DiagnosticCode::InvalidTarget));
+    const pm::TargetResolutionResult unknown =
+        pm::resolve_target_project(promoted, "kr64");
+    CHECK(!unknown.ok);
+    CHECK(has_code(unknown.diagnostics, pm::DiagnosticCode::InvalidTarget));
+    const pm::TargetResolutionResult empty_target =
+        pm::resolve_target_project(promoted, "");
+    CHECK(!empty_target.ok);
+    CHECK(has_code(empty_target.diagnostics,
+                   pm::DiagnosticCode::InvalidTarget));
+
+    // An untargeted single-target model promotes to a document with no
+    // profiles (which validation rejects as NoTargets).
+    pm::Project untargeted = base_project();
+    untargeted.target.clear();
+    CHECK(pm::multi_target_from_project(untargeted).targets.empty());
+    CHECK(has_code(
+        pm::validate_multi_target_project(
+            pm::multi_target_from_project(untargeted)),
+        pm::DiagnosticCode::NoTargets));
+}
+
+KRDBG_TEST(project_v3_parses_the_minimal_document_and_applies_catalog_defaults) {
+    pm::Diagnostics diagnostics;
+    pm::MultiTargetProject project;
+    CHECK(pm::multi_target_project_from_json(kMinimalV3, project, diagnostics));
+    CHECK_EQ(diagnostics.error_count(), static_cast<std::size_t>(0));
+    CHECK_EQ(project.version, 3u);
+    CHECK_EQ(project.name, std::string(""));
+    CHECK_EQ(project.build_root, std::string(".krdbg/build"));
+    CHECK(project.sources == std::vector<std::string>({"main.cpp"}));
+    CHECK_EQ(project.targets.size(), static_cast<std::size_t>(1));
+    const pm::TargetProfile& profile = project.targets.at("kr232");
+    CHECK_EQ(profile.optimization, std::string("-O2"));
+    CHECK(!profile.listings);
+    CHECK(profile.selections.groups.empty());
+    CHECK(profile.output.empty());
+    CHECK(profile.entry.empty());
+    CHECK(profile.base.empty());
+    CHECK(!profile.far_calls);
+    CHECK(profile.include_paths.empty());
+    CHECK(profile.defines.empty());
+    CHECK(profile.custom_objects.empty());
+    CHECK(!project.build.has_value());
+    CHECK(!pm::validate_multi_target_project(project).has_errors());
+
+    // With a catalog for the profiled target, its defaults are applied.
+    diagnostics = {};
+    pm::MultiTargetProject with_catalog;
+    const pm::TargetCatalogMap catalogs = catalogs_for({"kr232", "kr32"});
+    CHECK(pm::multi_target_project_from_json(kMinimalV3, catalogs,
+                                             with_catalog, diagnostics));
+    CHECK_EQ(diagnostics.error_count(), static_cast<std::size_t>(0));
+    const pm::TargetProfile& defaults = with_catalog.targets.at("kr232");
+    CHECK_EQ(defaults.selections.single("runtime"), std::string("standard"));
+    CHECK_EQ(defaults.selections.for_group("libraries").size(),
+             static_cast<std::size_t>(6));
+    CHECK(!defaults.selections.has_group("kernel"));
+    CHECK_EQ(defaults.selections.many_groups.count("libraries"),
+             static_cast<std::size_t>(1));
+    CHECK_EQ(with_catalog.targets.size(), static_cast<std::size_t>(1));
+
+    // A catalog whose target is not profiled leaves the document untouched.
+    diagnostics = {};
+    pm::MultiTargetProject kr32_only;
+    CHECK(pm::multi_target_project_from_json(
+        kMinimalV3, catalogs_for({"kr32"}), kr32_only, diagnostics));
+    CHECK(kr32_only.targets.at("kr232").selections.groups.empty());
+}
+
+KRDBG_TEST(project_v3_parses_the_contract_schema_example) {
+    const pm::TargetCatalogMap catalogs =
+        catalogs_for({"kr32", "kr216", "kr232"});
+    pm::Diagnostics diagnostics;
+    pm::MultiTargetProject project;
+    CHECK(pm::multi_target_project_from_json(kMultiTargetV3, catalogs,
+                                             project, diagnostics));
+    CHECK(!diagnostics.has_errors());
+    CHECK_EQ(project.version, 3u);
+    CHECK_EQ(project.name, std::string("formtest"));
+    CHECK_EQ(project.description, std::string("multi-target form test"));
+    CHECK_EQ(project.build_root, std::string("out/build"));
+    CHECK(project.sources ==
+          std::vector<std::string>({"sources/main.cpp", "sources/shared.cpp"}));
+    CHECK(pm::target_profile_ids(project) ==
+          std::vector<std::string>({"kr32", "kr216", "kr232"}));
+
+    const pm::TargetProfile& kr32 = project.targets.at("kr32");
+    CHECK_EQ(kr32.optimization, std::string("-O1"));
+    CHECK(kr32.listings);
+    CHECK_EQ(kr32.selections.single("runtime"), std::string("standard"));
+    CHECK(!kr32.selections.has_group("libraries"));
+    CHECK_EQ(kr32.output, std::string("artifacts/formtest.kr32"));
+    CHECK_EQ(kr32.entry, std::string("_start"));
+    CHECK_EQ(kr32.base, std::string("0x10000"));
+    CHECK(kr32.far_calls);
+    CHECK(kr32.include_paths ==
+          std::vector<std::string>({"include/kr32"}));
+    CHECK(kr32.defines ==
+          std::vector<std::string>({"KR32=1", "DEBUG"}));
+    CHECK(kr32.custom_objects.empty());
+
+    const pm::TargetProfile& kr216 = project.targets.at("kr216");
+    CHECK_EQ(kr216.optimization, std::string("-O0"));
+    CHECK_EQ(kr216.selections.single("runtime"), std::string("standard"));
+    CHECK(!kr216.far_calls);
+
+    const pm::TargetProfile& kr232 = project.targets.at("kr232");
+    CHECK_EQ(kr232.optimization, std::string("-Os"));
+    CHECK(!kr232.listings);
+    CHECK(kr232.selections.for_group("libraries") ==
+          std::vector<std::string>({"display", "input"}));
+    CHECK_EQ(kr232.selections.single("kernel"), std::string("minimal"));
+    CHECK(kr232.include_paths ==
+          std::vector<std::string>({"include/kr232", "../shared/inc"}));
+    CHECK(kr232.defines == std::vector<std::string>({"KR232=1"}));
+    CHECK(kr232.custom_objects ==
+          std::vector<std::string>({"custom/extra.kro"}));
+
+    CHECK_EQ(project.external.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(project.external.front().path, std::string("../shared"));
+    CHECK(project.build.has_value());
+    CHECK(project.build->command ==
+          std::vector<std::string>(
+              {"cmake", "-DKRC=<krc>", "-P", "build.cmake"}));
+    CHECK_EQ(project.build->image, std::string("out/build/formtest.kr232"));
+    // The external include is covered by the shared external entry.
+    CHECK(has_diag(diagnostics, pm::DiagnosticCode::ExternalPathUsed,
+                   "targets.kr232.include_paths[1]"));
+
+    // Structural parse (no catalogs) keeps written selections and skips
+    // catalog-dependent validation/defaults.
+    pm::Diagnostics structural_diag;
+    pm::MultiTargetProject structural;
+    CHECK(pm::multi_target_project_from_json(kMultiTargetV3, structural,
+                                             structural_diag));
+    CHECK(!structural_diag.has_errors());
+    CHECK(!structural.targets.at("kr216").selections.has_group("runtime"));
+    CHECK_EQ(structural.targets.at("kr232").selections.for_group("libraries").size(),
+             static_cast<std::size_t>(2));
+    CHECK_EQ(structural.targets.at("kr232").selections.many_groups.count("libraries"),
+             static_cast<std::size_t>(0));
+}
+
+KRDBG_TEST(project_v3_round_trips_through_canonical_json) {
+    const pm::TargetCatalogMap catalogs =
+        catalogs_for({"kr32", "kr216", "kr232"});
+    pm::Diagnostics diagnostics;
+    pm::MultiTargetProject project;
+    CHECK(pm::multi_target_project_from_json(kMultiTargetV3, catalogs,
+                                             project, diagnostics));
+    CHECK(!diagnostics.has_errors());
+
+    const std::string json = pm::multi_target_project_to_json(project);
+    CHECK(json.find("\"format\": \"krproj\"") != std::string::npos);
+    CHECK(json.find("\"version\": 3") != std::string::npos);
+    CHECK(json.find("\"targets\": {") != std::string::npos);
+    CHECK(json.find("\"target\":") == std::string::npos);
+    CHECK(json.find("\"runtime\": \"standard\"") != std::string::npos);
+    CHECK(json.find("\"libraries\": [") != std::string::npos);
+    CHECK(json.find("\"kernel\": \"minimal\"") != std::string::npos);
+    CHECK(json.find("\"build\": {") != std::string::npos);
+
+    // Root field order.
+    const std::vector<std::string> order = {
+        "\"format\"",    "\"version\"",  "\"name\"", "\"description\"",
+        "\"build_root\"", "\"sources\"", "\"targets\"", "\"external\"",
+        "\"build\""};
+    std::size_t previous = 0;
+    for (const std::string& key : order) {
+        const std::size_t at = json.find(key);
+        CHECK(at != std::string::npos);
+        CHECK(at >= previous);
+        previous = at;
+    }
+
+    // Profiles are written in canonical target order regardless of map order.
+    const std::size_t kr32_at = json.find("\"kr32\": {");
+    const std::size_t kr216_at = json.find("\"kr216\": {");
+    const std::size_t kr232_at = json.find("\"kr232\": {");
+    CHECK(kr32_at != std::string::npos);
+    CHECK(kr216_at != std::string::npos);
+    CHECK(kr232_at != std::string::npos);
+    CHECK(kr32_at < kr216_at);
+    CHECK(kr216_at < kr232_at);
+
+    pm::MultiTargetProject parsed;
+    pm::Diagnostics reparse;
+    CHECK(pm::multi_target_project_from_json(json, catalogs, parsed, reparse));
+    CHECK_EQ(reparse.error_count(), static_cast<std::size_t>(0));
+    CHECK(parsed == project);
+    CHECK_EQ(pm::multi_target_project_to_json(parsed), json);
+
+    // Explicit none: null for a one-of group, arrays for many groups.
+    pm::MultiTargetProject with_none = project;
+    with_none.targets.at("kr232").selections.groups["kernel"] = {};
+    CHECK(!pm::validate_multi_target_project(with_none, catalogs).has_errors());
+    const std::string none_json = pm::multi_target_project_to_json(with_none);
+    CHECK(none_json.find("\"kernel\": null") != std::string::npos);
+    pm::MultiTargetProject none_parsed;
+    pm::Diagnostics none_diag;
+    CHECK(pm::multi_target_project_from_json(none_json, catalogs, none_parsed,
+                                             none_diag));
+    CHECK(none_parsed.targets.at("kr232").selections.has_group("kernel"));
+    CHECK(none_parsed.targets.at("kr232").selections.for_group("kernel").empty());
+    CHECK(none_parsed.targets.at("kr232").selections.for_group("libraries") ==
+          with_none.targets.at("kr232").selections.for_group("libraries"));
+
+    // The exact canonical shape of the minimal document.
+    pm::MultiTargetProject minimal;
+    pm::Diagnostics minimal_diag;
+    CHECK(pm::multi_target_project_from_json(kMinimalV3, minimal, minimal_diag));
+    const std::string expected =
+        "{\n"
+        "  \"format\": \"krproj\",\n"
+        "  \"version\": 3,\n"
+        "  \"name\": \"\",\n"
+        "  \"description\": \"\",\n"
+        "  \"build_root\": \".krdbg/build\",\n"
+        "  \"sources\": [\n"
+        "    \"main.cpp\"\n"
+        "  ],\n"
+        "  \"targets\": {\n"
+        "    \"kr232\": {\n"
+        "      \"optimization\": \"-O2\",\n"
+        "      \"listings\": false,\n"
+        "      \"selections\": {},\n"
+        "      \"output\": \"\",\n"
+        "      \"entry\": \"\",\n"
+        "      \"base\": \"\",\n"
+        "      \"far_calls\": false,\n"
+        "      \"include_paths\": [],\n"
+        "      \"defines\": [],\n"
+        "      \"custom_objects\": []\n"
+        "    }\n"
+        "  },\n"
+        "  \"external\": [],\n"
+        "  \"build\": null\n"
+        "}";
+    CHECK_EQ(pm::multi_target_project_to_json(minimal), expected);
+    CHECK(pm::validate_multi_target_project(minimal).items.empty());
+}
+
+KRDBG_TEST(project_v3_rejects_unknown_fields_and_bad_shape) {
+    const auto fails_with = [](std::string_view json,
+                               pm::DiagnosticCode code) {
+        pm::Diagnostics diagnostics;
+        pm::MultiTargetProject project;
+        CHECK(!pm::multi_target_project_from_json(json, project, diagnostics));
+        CHECK(has_code(diagnostics, code));
+    };
+
+    // Root and profile shape is strict; v2-only fields are not v3 fields.
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{}},"target":"kr232"})json",
+        pm::DiagnosticCode::UnknownField);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{}},"optimization":"-O2"})json",
+        pm::DiagnosticCode::UnknownField);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"runtime":"standard"}}})json",
+        pm::DiagnosticCode::UnknownField);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"sources":["a.cpp"]}}})json",
+        pm::DiagnosticCode::UnknownField);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"libraries":[]}}})json",
+        pm::DiagnosticCode::UnknownField);
+
+    // Wrong types and missing required fields.
+    fails_with(R"json({"version":3,"sources":[],"targets":{"kr232":{}}})json",
+               pm::DiagnosticCode::MissingField);
+    fails_with(
+        R"json({"format":"krcatalog","version":3,"sources":[],"targets":{"kr232":{}}})json",
+        pm::DiagnosticCode::UnsupportedFormat);
+    fails_with(
+        R"json({"format":"krproj","version":"3","sources":[],"targets":{"kr232":{}}})json",
+        pm::DiagnosticCode::WrongType);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":[]})json",
+        pm::DiagnosticCode::WrongType);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":[]}})json",
+        pm::DiagnosticCode::WrongType);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"listings":"yes"}}})json",
+        pm::DiagnosticCode::WrongType);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"selections":[]}}})json",
+        pm::DiagnosticCode::WrongType);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr232":{"include_paths":"inc"}}})json",
+        pm::DiagnosticCode::WrongType);
+
+    // Missing/empty targets and unknown/duplicate target ids.
+    fails_with(R"json({"format":"krproj","version":3,"sources":[]})json",
+               pm::DiagnosticCode::MissingField);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{}})json",
+        pm::DiagnosticCode::NoTargets);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr64":{}}})json",
+        pm::DiagnosticCode::InvalidTarget);
+    fails_with(
+        R"json({"format":"krproj","version":3,"sources":[],"targets":{"kr32":{},"KR32":{}}})json",
+        pm::DiagnosticCode::DuplicateTarget);
+
+    // Version 1 (legacy), 2 (single-target) and unknown versions are refused.
+    fails_with(kLegacyMultiTarget, pm::DiagnosticCode::UnsupportedVersion);
+    fails_with(kMinimalV2, pm::DiagnosticCode::UnsupportedVersion);
+    fails_with(
+        R"json({"format":"krproj","version":4,"sources":[],"targets":{"kr232":{}}})json",
+        pm::DiagnosticCode::UnsupportedVersion);
+
+    // The version messages name the format the document actually is.
+    {
+        pm::Diagnostics diagnostics;
+        pm::MultiTargetProject project;
+        CHECK(!pm::multi_target_project_from_json(kLegacyMultiTarget, project,
+                                                  diagnostics));
+        const pm::Diagnostic* version =
+            find_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion);
+        CHECK(version != nullptr);
+        if (version != nullptr) {
+            CHECK(version->message.find("legacy") != std::string::npos);
+        }
+    }
+    {
+        pm::Diagnostics diagnostics;
+        pm::MultiTargetProject project;
+        CHECK(!pm::multi_target_project_from_json(kMinimalV2, project,
+                                                  diagnostics));
+        const pm::Diagnostic* version =
+            find_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion);
+        CHECK(version != nullptr);
+        if (version != nullptr) {
+            CHECK(version->message.find("single-target") != std::string::npos);
+        }
+    }
+}
+
+KRDBG_TEST(project_v3_validates_structural_paths_values_and_external) {
+    const pm::TargetCatalogMap catalogs = catalogs_for({"kr32", "kr232"});
+    pm::MultiTargetProject clean;
+    clean.name = "clean";
+    clean.sources = {"main.cpp"};
+    clean.targets["kr32"].selections.set_single("runtime", "standard");
+    clean.targets["kr232"].selections.set_single("runtime", "standard");
+    CHECK(!pm::validate_multi_target_project(clean).has_errors());
+    CHECK(!pm::validate_multi_target_project(clean, catalogs).has_errors());
+
+    // Profile values and paths use `targets.<id>.` field roots.
+    pm::MultiTargetProject bad = clean;
+    pm::TargetProfile& kr32 = bad.targets["kr32"];
+    kr32.optimization = "-O3";
+    kr32.entry = "bad entry";
+    kr32.base = "not-an-address";
+    kr32.output = "../outside.kr32";
+    kr32.include_paths = {"inc", "inc/"};
+    kr32.defines = {"1BAD", "OK=1"};
+    kr32.custom_objects = {"obj/a.kro", "obj/a.kro"};
+    const pm::Diagnostics bad_diag = pm::validate_multi_target_project(bad);
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::InvalidOptimization,
+                   "targets.kr32.optimization"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::InvalidValue,
+                   "targets.kr32.entry"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::InvalidValue,
+                   "targets.kr32.base"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::PathEscapesRoot,
+                   "targets.kr32.output"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::DuplicatePath,
+                   "targets.kr32.include_paths[1]"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::InvalidDefine,
+                   "targets.kr32.defines[0]"));
+    CHECK(has_diag(bad_diag, pm::DiagnosticCode::DuplicatePath,
+                   "targets.kr32.custom_objects[1]"));
+    CHECK(!has_code(bad_diag, pm::DiagnosticCode::UnknownField));
+
+    // Shared sources, duplicates and the build root.
+    pm::MultiTargetProject shared = clean;
+    shared.sources = {"../shared/outside.cpp"};
+    CHECK(has_diag(pm::validate_multi_target_project(shared),
+                   pm::DiagnosticCode::PathEscapesRoot, "sources[0]"));
+    shared.external.push_back({"../shared", "shared sources"});
+    const pm::Diagnostics covered = pm::validate_multi_target_project(shared);
+    CHECK(!covered.has_errors());
+    CHECK(has_diag(covered, pm::DiagnosticCode::ExternalPathUsed,
+                   "sources[0]"));
+
+    pm::MultiTargetProject dup_sources = clean;
+    dup_sources.sources = {"src/a.cpp", "src\\a.cpp"};
+    CHECK(has_diag(pm::validate_multi_target_project(dup_sources),
+                   pm::DiagnosticCode::DuplicatePath, "sources[1]"));
+
+    pm::MultiTargetProject root = clean;
+    root.build_root = "../build";
+    CHECK(has_diag(pm::validate_multi_target_project(root),
+                   pm::DiagnosticCode::PathEscapesRoot, "build_root"));
+    root.build_root = "C:/abs/build";
+    CHECK(has_diag(pm::validate_multi_target_project(root),
+                   pm::DiagnosticCode::AbsolutePath, "build_root"));
+    root.build_root = "";
+    CHECK(has_diag(pm::validate_multi_target_project(root),
+                   pm::DiagnosticCode::InvalidPath, "build_root"));
+
+    // Per-profile escapes are covered by the shared external entry too.
+    pm::MultiTargetProject profile_escape = clean;
+    profile_escape.targets["kr232"].include_paths = {"../shared/include"};
+    profile_escape.targets["kr232"].custom_objects = {"../shared/obj/a.kro"};
+    pm::Diagnostics pe = pm::validate_multi_target_project(profile_escape);
+    CHECK(has_diag(pe, pm::DiagnosticCode::PathEscapesRoot,
+                   "targets.kr232.include_paths[0]"));
+    CHECK(has_diag(pe, pm::DiagnosticCode::PathEscapesRoot,
+                   "targets.kr232.custom_objects[0]"));
+    profile_escape.external.push_back({"../shared", "shared includes"});
+    pe = pm::validate_multi_target_project(profile_escape);
+    CHECK(!pe.has_errors());
+    CHECK(has_diag(pe, pm::DiagnosticCode::ExternalPathUsed,
+                   "targets.kr232.include_paths[0]"));
+    CHECK(has_diag(pe, pm::DiagnosticCode::ExternalPathUsed,
+                   "targets.kr232.custom_objects[0]"));
+
+    // External entries and the external build keep their v2 rules.
+    pm::MultiTargetProject ext = clean;
+    ext.external.push_back({"../shared", ""});
+    CHECK(has_diag(pm::validate_multi_target_project(ext),
+                   pm::DiagnosticCode::ExternalReasonMissing,
+                   "external[0].reason"));
+
+    pm::MultiTargetProject build_bad = clean;
+    pm::ExternalBuild external_build;
+    external_build.kind = "cmake";
+    external_build.command = {"cmake", "<bogus>"};
+    external_build.image = "../image.kr32";
+    build_bad.build = external_build;
+    pm::Diagnostics bd = pm::validate_multi_target_project(build_bad);
+    CHECK(has_diag(bd, pm::DiagnosticCode::InvalidBuildKind, "build.kind"));
+    CHECK(has_diag(bd, pm::DiagnosticCode::UnknownPlaceholder,
+                   "build.command[1]"));
+    CHECK(has_diag(bd, pm::DiagnosticCode::PathEscapesRoot, "build.image"));
+    external_build.kind = "external";
+    external_build.command.clear();
+    build_bad.build = external_build;
+    CHECK(has_diag(pm::validate_multi_target_project(build_bad),
+                   pm::DiagnosticCode::InvalidBuildCommand,
+                   "build.command"));
+
+    // The structural overload leaves catalog selection rules to the catalog
+    // overload (which roots them at targets.<id>.).
+    pm::MultiTargetProject ghost = clean;
+    ghost.targets["kr232"].selections.set_single("ghost", "x");
+    CHECK(!pm::validate_multi_target_project(ghost).has_errors());
+    CHECK(has_diag(
+        pm::validate_multi_target_project(ghost, catalogs_for({"kr232"})),
+        pm::DiagnosticCode::UnknownSelection,
+        "targets.kr232.selections.ghost"));
+}
+
+KRDBG_TEST(project_v3_validates_profiles_against_catalogs) {
+    const tc::TargetCatalog& kr232 = shipped_catalog("kr232");
+    const tc::TargetCatalog& kr32 = shipped_catalog("kr32");
+
+    pm::MultiTargetProject project;
+    project.sources = {"main.cpp"};
+    project.targets["kr32"].selections.set_single("runtime", "standard");
+    project.targets["kr232"].selections.set_single("runtime", "standard");
+    project.targets["kr232"].selections.set("libraries", {"display"});
+    CHECK(!pm::validate_multi_target_project(
+               project, catalogs_for({"kr32", "kr232"}))
+               .has_errors());
+
+    // Per-target optimization offer and listings support.
+    tc::TargetCatalog limited = kr32;
+    limited.optimization_levels = {"-O0", "-O2"};
+    limited.default_optimization = "-O2";
+    limited.supports_listings = false;
+    pm::MultiTargetProject profile_bad = project;
+    profile_bad.targets["kr32"].optimization = "-Os";
+    profile_bad.targets["kr32"].listings = true;
+    const pm::TargetCatalogMap limited_map = {{"kr32", &limited},
+                                              {"kr232", &kr232}};
+    pm::Diagnostics diag =
+        pm::validate_multi_target_project(profile_bad, limited_map);
+    CHECK(has_diag(diag, pm::DiagnosticCode::InvalidOptimization,
+                   "targets.kr32.optimization"));
+    CHECK(has_diag(diag, pm::DiagnosticCode::ListingsUnsupported,
+                   "targets.kr32.listings"));
+
+    // Unknown group, unknown item, duplicate item and one-of cardinality.
+    {
+        pm::MultiTargetProject selections = project;
+        selections.targets["kr232"].selections.set_single("runtime", "ghost");
+        selections.targets["kr232"].selections.set_single("mystery", "x");
+        selections.targets["kr232"].selections.set("libraries",
+                                                   {"display", "display"});
+        diag = pm::validate_multi_target_project(selections,
+                                                 catalogs_for({"kr232"}));
+        CHECK(has_diag(diag, pm::DiagnosticCode::UnknownSelection,
+                       "targets.kr232.selections.runtime[0]"));
+        CHECK(has_diag(diag, pm::DiagnosticCode::UnknownSelection,
+                       "targets.kr232.selections.mystery"));
+        CHECK(has_diag(diag, pm::DiagnosticCode::DuplicateSelection,
+                       "targets.kr232.selections.libraries[1]"));
+    }
+    {
+        pm::MultiTargetProject selections = project;
+        selections.targets["kr232"].selections.set("runtime",
+                                                   {"standard", "full"});
+        diag = pm::validate_multi_target_project(selections,
+                                                 catalogs_for({"kr232"}));
+        CHECK(has_diag(diag, pm::DiagnosticCode::InvalidSelection,
+                       "targets.kr232.selections.runtime"));
+    }
+    {
+        pm::MultiTargetProject selections = project;
+        selections.targets["kr232"].selections.groups["runtime"] = {};
+        diag = pm::validate_multi_target_project(selections,
+                                                 catalogs_for({"kr232"}));
+        CHECK(has_diag(diag, pm::DiagnosticCode::SelectionNotAllowed,
+                       "targets.kr232.selections.runtime"));
+    }
+    {
+        pm::MultiTargetProject selections = project;
+        selections.targets["kr232"].selections.clear_group("runtime");
+        diag = pm::validate_multi_target_project(selections,
+                                                 catalogs_for({"kr232"}));
+        CHECK(has_diag(diag, pm::DiagnosticCode::MissingSelection,
+                       "targets.kr232.selections.runtime"));
+    }
+
+    // Requires/conflicts for the profiled target.
+    ConstraintCatalog fixture;
+    pm::MultiTargetProject constrained;
+    constrained.sources = {"main.cpp"};
+    constrained.targets["kr232"].selections.set(
+        "runtime", {"a"});
+    constrained.targets["kr232"].selections.set("extras", {"x", "y"});
+    const pm::TargetCatalogMap constraint_map = {{"kr232", &fixture.catalog}};
+    diag = pm::validate_multi_target_project(constrained, constraint_map);
+    CHECK(has_diag(diag, pm::DiagnosticCode::Conflict,
+                   "targets.kr232.selections.extras[0]"));
+    CHECK(has_diag(diag, pm::DiagnosticCode::Conflict,
+                   "targets.kr232.selections.extras[1]"));
+
+    // A catalog for the wrong target is reported at the profile.
+    const pm::TargetCatalogMap mismatch_map = {{"kr32", &kr232}};
+    diag = pm::validate_multi_target_project(project, mismatch_map);
+    CHECK(has_diag(diag, pm::DiagnosticCode::TargetMismatch, "targets.kr32"));
+    pm::MultiTargetProject defaults_bad = project;
+    CHECK(has_diag(pm::apply_catalog_defaults(defaults_bad, mismatch_map),
+                   pm::DiagnosticCode::TargetMismatch, "targets.kr32"));
+
+    // Defaults are applied independently per profiled target.
+    pm::MultiTargetProject defaults;
+    defaults.sources = {"main.cpp"};
+    defaults.targets["kr232"] = {};
+    defaults.targets["kr32"] = {};
+    CHECK(!pm::apply_catalog_defaults(
+               defaults, catalogs_for({"kr32", "kr232"}))
+               .has_errors());
+    CHECK_EQ(defaults.targets.at("kr32").selections.single("runtime"),
+             std::string("standard"));
+    CHECK_EQ(defaults.targets.at("kr232").selections.single("runtime"),
+             std::string("standard"));
+    CHECK_EQ(defaults.targets.at("kr232").selections.for_group("libraries").size(),
+             static_cast<std::size_t>(6));
+    CHECK(defaults.targets.at("kr32").selections.for_group("libraries").empty());
+    CHECK(!pm::validate_multi_target_project(
+               defaults, catalogs_for({"kr32", "kr232"}))
+               .has_errors());
+}
+
+KRDBG_TEST(project_v3_discovers_one_active_project_per_root) {
+    TempDir dir;
+
+    // A version-3 `.krproj` is an active project, not legacy migration input.
+    dir.write("formtest.krproj", kMultiTargetV3);
+    pm::DiscoveryResult discovered = pm::discover_project(dir.text());
+    CHECK(discovered.ok);
+    CHECK(!discovered.legacy);
+    CHECK(discovered.multi_target);
+    CHECK_EQ(discovered.location.root,
+             dir.path.lexically_normal().generic_string());
+    CHECK_EQ(discovered.location.file,
+             (dir.path / "formtest.krproj").generic_string());
+    const pm::DiscoveryResult by_file =
+        pm::discover_project(dir.child("formtest.krproj"));
+    CHECK(by_file.ok);
+    CHECK(!by_file.legacy);
+    CHECK(by_file.multi_target);
+    CHECK_EQ(by_file.location.file, discovered.location.file);
+
+    // A v2 target-extension file beside the v3 document is a second active
+    // project: ambiguous.
+    dir.write("other.kr32proj",
+              R"json({"format":"krproj","version":2,"target":"kr32","sources":[]})json");
+    discovered = pm::discover_project(dir.text());
+    CHECK(!discovered.ok);
+    CHECK(has_code(discovered.diagnostics,
+                   pm::DiagnosticCode::MultipleProjectFiles));
+    CHECK(!pm::discover_project(dir.child("formtest.krproj")).ok);
+    CHECK(!pm::discover_project(dir.child("other.kr32proj")).ok);
+    dir.remove("other.kr32proj");
+
+    // A legacy v1 `.krproj` beside the v3 document is left in place: the active
+    // project wins, exactly as a v2 file wins over legacy.
+    dir.write("legacy.krproj", kLegacyMultiTarget);
+    discovered = pm::discover_project(dir.text());
+    CHECK(discovered.ok);
+    CHECK(!discovered.legacy);
+    CHECK(discovered.multi_target);
+    CHECK_EQ(discovered.location.file,
+             (dir.path / "formtest.krproj").generic_string());
+    const pm::DiscoveryResult explicit_legacy =
+        pm::discover_project(dir.child("legacy.krproj"));
+    CHECK(!explicit_legacy.ok);
+    CHECK(has_code(explicit_legacy.diagnostics,
+                   pm::DiagnosticCode::MultipleProjectFiles));
+    dir.remove("legacy.krproj");
+
+    // Two v3 documents are ambiguous.
+    dir.write("second.krproj", kMinimalV3);
+    discovered = pm::discover_project(dir.text());
+    CHECK(!discovered.ok);
+    CHECK(has_code(discovered.diagnostics,
+                   pm::DiagnosticCode::MultipleProjectFiles));
+    dir.remove("second.krproj");
+
+    // A v2 document in a .krproj file is neither legacy nor multi-target: it is
+    // discovered in the legacy slot and the loader explains the extension rule.
+    dir.remove("formtest.krproj");
+    dir.write("misnamed.krproj", kMinimalV2);
+    discovered = pm::discover_project(dir.text());
+    CHECK(discovered.ok);
+    CHECK(discovered.legacy);
+    CHECK(!discovered.multi_target);
+    const pm::LoadResult misnamed = pm::load_project(dir.text(), nullptr);
+    CHECK(!misnamed.ok);
+    CHECK(!misnamed.legacy);
+    CHECK(!misnamed.multi_target);
+    CHECK(has_code(misnamed.diagnostics,
+                   pm::DiagnosticCode::UnsupportedVersion));
+    dir.remove("misnamed.krproj");
+
+    // A v1 legacy document alone still discovers and loads read-only.
+    dir.write("project.krproj", kLegacyMultiTarget);
+    discovered = pm::discover_project(dir.text());
+    CHECK(discovered.ok);
+    CHECK(discovered.legacy);
+    CHECK(!discovered.multi_target);
+    const pm::LoadResult legacy = pm::load_project(dir.text(), nullptr);
+    CHECK(legacy.ok);
+    CHECK(legacy.legacy);
+    CHECK(!legacy.multi_target);
+    CHECK(legacy.legacy_project.targets.size() == static_cast<std::size_t>(3));
+    dir.remove("project.krproj");
+
+    // A v3 document hidden behind a target extension is refused.
+    dir.write("wrong.kr232proj", kMinimalV3);
+    discovered = pm::discover_project(dir.text());
+    CHECK(discovered.ok);
+    CHECK(!discovered.multi_target);
+    const pm::LoadResult wrong = pm::load_project(dir.text(), nullptr, "kr232");
+    CHECK(!wrong.ok);
+    CHECK(has_code(wrong.diagnostics, pm::DiagnosticCode::UnsupportedVersion));
+    CHECK(!pm::load_multi_target_project(dir.text()).ok);
+    dir.remove("wrong.kr232proj");
+}
+
+KRDBG_TEST(project_v3_loads_target_profiles_and_save_round_trip) {
+    TempDir dir;
+    const tc::TargetCatalog& kr232 = shipped_catalog("kr232");
+    const pm::TargetCatalogMap all =
+        catalogs_for({"kr32", "kr216", "kr232"});
+
+    pm::Diagnostics diagnostics;
+    pm::MultiTargetProject project;
+    CHECK(pm::multi_target_project_from_json(kMultiTargetV3, all, project,
+                                             diagnostics));
+    CHECK(!diagnostics.has_errors());
+
+    const std::string file = dir.child("formtest.krproj");
+    CHECK(pm::save_multi_target_project_file(file, project, all, diagnostics));
+    CHECK(!diagnostics.has_errors());
+    CHECK(dir.exists("formtest.krproj"));
+
+    // Resolving kr232 gives the single-target view plus the whole document.
+    pm::LoadResult loaded = pm::load_project(file, &kr232, "kr232");
+    CHECK(loaded.ok);
+    CHECK(loaded.multi_target);
+    CHECK(!loaded.legacy);
+    CHECK_EQ(loaded.project.version, 2u);
+    CHECK_EQ(loaded.project.target, std::string("kr232"));
+    CHECK_EQ(loaded.project.name, std::string("formtest"));
+    CHECK_EQ(loaded.project.description, std::string("multi-target form test"));
+    CHECK_EQ(loaded.project.build_root, std::string("out/build"));
+    CHECK(loaded.project.sources ==
+          std::vector<std::string>({"sources/main.cpp", "sources/shared.cpp"}));
+    CHECK_EQ(loaded.project.optimization, std::string("-Os"));
+    CHECK(!loaded.project.listings);
+    CHECK_EQ(loaded.project.selections.single("runtime"),
+             std::string("standard"));
+    CHECK(loaded.project.selections.for_group("libraries") ==
+          std::vector<std::string>({"display", "input"}));
+    CHECK_EQ(loaded.project.selections.single("kernel"),
+             std::string("minimal"));
+    CHECK(loaded.project.include_paths ==
+          std::vector<std::string>({"include/kr232", "../shared/inc"}));
+    CHECK(loaded.project.defines == std::vector<std::string>({"KR232=1"}));
+    CHECK(loaded.project.custom_objects ==
+          std::vector<std::string>({"custom/extra.kro"}));
+    CHECK(loaded.project.external == project.external);
+    CHECK(loaded.project.build.has_value());
+    CHECK_EQ(loaded.multi_project.targets.size(), static_cast<std::size_t>(3));
+    CHECK(loaded.project ==
+          pm::resolve_target_project(loaded.multi_project, "kr232").project);
+    CHECK_EQ(pm::resolve_output(loaded.project),
+             std::string("out/build/kr232/debug/formtest.kr232"));
+
+    // A different target resolves its own profile from the same document.
+    const pm::LoadResult kr32_loaded =
+        pm::load_project(file, &shipped_catalog("kr32"), "kr32");
+    CHECK(kr32_loaded.ok);
+    CHECK(kr32_loaded.multi_target);
+    CHECK_EQ(kr32_loaded.project.target, std::string("kr32"));
+    CHECK_EQ(kr32_loaded.project.optimization, std::string("-O1"));
+    CHECK(kr32_loaded.project.listings);
+    CHECK_EQ(kr32_loaded.project.output, std::string("artifacts/formtest.kr32"));
+    CHECK_EQ(kr32_loaded.project.entry, std::string("_start"));
+    CHECK_EQ(kr32_loaded.project.base, std::string("0x10000"));
+    CHECK(kr32_loaded.project.far_calls);
+    CHECK_EQ(kr32_loaded.project.selections.single("runtime"),
+             std::string("standard"));
+    CHECK(!kr32_loaded.project.selections.has_group("libraries"));
+
+    // Structural load (no catalog) resolves the same profile without applying
+    // further defaults; the saved document already carries them.
+    const pm::LoadResult structural =
+        pm::load_project(file, nullptr, "kr216");
+    CHECK(structural.ok);
+    CHECK(structural.multi_target);
+    CHECK_EQ(structural.project.target, std::string("kr216"));
+    CHECK_EQ(structural.project.optimization, std::string("-O0"));
+    CHECK_EQ(structural.project.selections.single("runtime"),
+             std::string("standard"));
+
+    // Without a target a v3 load fails safely but still returns the document.
+    pm::LoadResult no_target = pm::load_project(file);
+    CHECK(!no_target.ok);
+    CHECK(no_target.multi_target);
+    CHECK(has_code(no_target.diagnostics, pm::DiagnosticCode::InvalidTarget));
+    CHECK(no_target.multi_project.targets.size() == static_cast<std::size_t>(3));
+    CHECK(no_target.project.target.empty());
+
+    // Wrong catalog for the selected target.
+    const pm::LoadResult wrong_catalog =
+        pm::load_project(file, &shipped_catalog("kr32"), "kr232");
+    CHECK(!wrong_catalog.ok);
+    CHECK(has_code(wrong_catalog.diagnostics,
+                   pm::DiagnosticCode::TargetMismatch));
+
+    // A target with no profile is rejected; the message names the profiles.
+    pm::MultiTargetProject two_targets = project;
+    two_targets.targets.erase("kr216");
+    diagnostics = {};
+    CHECK(pm::save_multi_target_project_file(file, two_targets, all,
+                                             diagnostics));
+    CHECK(!diagnostics.has_errors());
+    const pm::LoadResult missing_profile =
+        pm::load_project(file, nullptr, "kr216");
+    CHECK(!missing_profile.ok);
+    const pm::Diagnostic* missing_diag =
+        find_code(missing_profile.diagnostics,
+                  pm::DiagnosticCode::InvalidTarget);
+    CHECK(missing_diag != nullptr);
+    if (missing_diag != nullptr) {
+        CHECK(missing_diag->message.find("kr232") != std::string::npos);
+    }
+    const pm::LoadResult unknown_target =
+        pm::load_project(file, nullptr, "kr64");
+    CHECK(!unknown_target.ok);
+    CHECK(has_code(unknown_target.diagnostics,
+                   pm::DiagnosticCode::InvalidTarget));
+    CHECK(!pm::load_project(file, &kr232, "kr64").ok);
+
+    // The dedicated multi-target loader validates defaults for every profiled
+    // target whose catalog was supplied, and round-trips.
+    dir.remove("formtest.krproj");
+    CHECK(pm::save_multi_target_project_file(file, project, all, diagnostics));
+    const pm::MultiTargetLoadResult multi_loaded =
+        pm::load_multi_target_project(file, all);
+    CHECK(multi_loaded.ok);
+    CHECK(!multi_loaded.diagnostics.has_errors());
+    CHECK_EQ(multi_loaded.location.root,
+             dir.path.lexically_normal().generic_string());
+    CHECK_EQ(multi_loaded.location.file,
+             (dir.path / "formtest.krproj").generic_string());
+    CHECK(multi_loaded.project == project);
+    CHECK_EQ(pm::multi_target_project_to_json(multi_loaded.project),
+             pm::multi_target_project_to_json(project));
+
+    // Without any catalogs the structural loader still reads the document.
+    const pm::MultiTargetLoadResult structural_multi =
+        pm::load_multi_target_project(file);
+    CHECK(structural_multi.ok);
+    CHECK(structural_multi.project == project);
+
+    // The dedicated loader refuses legacy v1 and single-target v2 documents.
+    TempDir other;
+    other.write("legacy.krproj", kLegacyMultiTarget);
+    CHECK(!pm::load_multi_target_project(other.text()).ok);
+    other.remove("legacy.krproj");
+    other.write("single.kr232proj", kMinimalV2);
+    CHECK(!pm::load_multi_target_project(other.text()).ok);
+}
+
+KRDBG_TEST(project_v3_save_refuses_bad_models_and_collisions) {
+    TempDir dir;
+    const pm::TargetCatalogMap all = catalogs_for({"kr32", "kr232"});
+    pm::MultiTargetProject project;
+    project.name = "formtest";
+    project.sources = {"main.cpp"};
+    project.targets["kr232"] = {};
+    CHECK(!pm::apply_catalog_defaults(project, all).has_errors());
+
+    pm::Diagnostics diagnostics;
+    CHECK(pm::save_multi_target_project_file(dir.child("formtest.krproj"),
+                                             project, all, diagnostics));
+    CHECK(!diagnostics.has_errors());
+
+    // A target-extension path is not a multi-target document.
+    diagnostics = {};
+    CHECK(!pm::save_multi_target_project_file(
+        dir.child("formtest.kr232proj"), project, all, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::NotAProjectFile));
+    CHECK(!dir.exists("formtest.kr232proj"));
+
+    // Another project file in the folder blocks a v3 save.
+    dir.write("other.kr32proj",
+              R"json({"format":"krproj","version":2,"target":"kr32","sources":[]})json");
+    diagnostics = {};
+    CHECK(!pm::save_multi_target_project_file(dir.child("new.krproj"),
+                                              project, all, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::MultipleProjectFiles));
+    CHECK(!dir.exists("new.krproj"));
+    dir.remove("other.kr32proj");
+
+    // Leave no saved project behind so a differently named destination reaches
+    // model validation instead of the one-active-project rule.
+    dir.remove("formtest.krproj");
+
+    // Invalid models are not written: profile values and catalog selections.
+    pm::MultiTargetProject invalid = project;
+    invalid.targets["kr232"].optimization = "-O3";
+    diagnostics = {};
+    CHECK(!pm::save_multi_target_project_file(dir.child("bad.krproj"),
+                                              invalid, all, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::InvalidOptimization));
+    CHECK(!dir.exists("bad.krproj"));
+
+    pm::MultiTargetProject bad_selection = project;
+    bad_selection.targets["kr232"].selections.set_single("runtime", "ghost");
+    diagnostics = {};
+    CHECK(!pm::save_multi_target_project_file(
+        dir.child("badsel.krproj"), bad_selection, all, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::UnknownSelection));
+    CHECK(!dir.exists("badsel.krproj"));
+
+    // An existing legacy v1 document at the destination is read-only.
+    dir.remove("formtest.krproj");
+    dir.write("formtest.krproj", kLegacyMultiTarget);
+    diagnostics = {};
+    CHECK(!pm::save_multi_target_project_file(
+        dir.child("formtest.krproj"), project, all, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::LegacyProjectReadOnly));
+    CHECK_EQ(dir.read("formtest.krproj"), std::string(kLegacyMultiTarget));
+    dir.remove("formtest.krproj");
+
+    // Overwriting the same v3 document is fine; a v2 save in the folder is not.
+    diagnostics = {};
+    CHECK(pm::save_multi_target_project_file(dir.child("formtest.krproj"),
+                                             project, all, diagnostics));
+    pm::Project v2 = base_project("kr232");
+    pm::Diagnostics v2_diag;
+    CHECK(!pm::save_project_file(dir.child("v2.kr232proj"), v2,
+                                 shipped_catalog("kr232"), v2_diag));
+    CHECK(has_code(v2_diag, pm::DiagnosticCode::MultipleProjectFiles));
+    CHECK(!dir.exists("v2.kr232proj"));
+
+    // Structural save (no catalogs) writes the model as validated.
+    TempDir bare;
+    pm::MultiTargetProject minimal;
+    pm::Diagnostics minimal_diag;
+    CHECK(pm::multi_target_project_from_json(kMinimalV3, minimal,
+                                             minimal_diag));
+    pm::Diagnostics bare_diag;
+    CHECK(pm::save_multi_target_project_file(bare.child("bare.krproj"),
+                                             minimal, bare_diag));
+    CHECK(!bare_diag.has_errors());
+    const pm::MultiTargetLoadResult bare_loaded =
+        pm::load_multi_target_project(bare.child("bare.krproj"));
+    CHECK(bare_loaded.ok);
+    CHECK(bare_loaded.project == minimal);
+
+    // A save with catalogs fills the profiled target's defaults on the way
+    // out, so the file matches what a catalog reload yields.
+    TempDir defaults_dir;
+    pm::MultiTargetProject omitted;
+    omitted.sources = {"main.cpp"};
+    omitted.targets["kr232"] = {};
+    pm::Diagnostics defaults_diag;
+    CHECK(pm::save_multi_target_project_file(
+        defaults_dir.child("omitted.krproj"), omitted, all, defaults_diag));
+    CHECK(!defaults_diag.has_errors());
+    const pm::MultiTargetLoadResult defaults_loaded =
+        pm::load_multi_target_project(defaults_dir.child("omitted.krproj"),
+                                      all);
+    CHECK(defaults_loaded.ok);
+    CHECK_EQ(defaults_loaded.project.targets.at("kr232")
+                 .selections.single("runtime"),
+             std::string("standard"));
+    CHECK_EQ(defaults_loaded.project.targets.at("kr232")
+                 .selections.for_group("libraries")
+                 .size(),
+             static_cast<std::size_t>(6));
+}
+
+KRDBG_TEST(project_v3_and_v2_document_forms_stay_separate) {
+    // The single-target parser and the legacy parser refuse a v3 document.
+    pm::Diagnostics diagnostics;
+    pm::Project v2;
+    CHECK(!pm::project_from_json(kMinimalV3, v2, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion));
+    diagnostics = {};
+    pm::v1::Project v1;
+    CHECK(!pm::v1::project_from_json(kMinimalV3, v1, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion));
+
+    // The v3 parser refuses v2 and legacy v1 documents.
+    diagnostics = {};
+    pm::MultiTargetProject v3;
+    CHECK(!pm::multi_target_project_from_json(kMinimalV2, v3, diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion));
+    diagnostics = {};
+    CHECK(!pm::multi_target_project_from_json(kLegacyMultiTarget, v3,
+                                              diagnostics));
+    CHECK(has_code(diagnostics, pm::DiagnosticCode::UnsupportedVersion));
+
+    // The v2 validator refuses a v3-shaped model handed to it by mistake.
+    pm::Project wrong_version = base_project();
+    wrong_version.version = pm::kMultiTargetProjectFormatVersion;
+    CHECK(has_code(pm::validate_project(wrong_version),
+                   pm::DiagnosticCode::UnsupportedVersion));
+
+    // A v2 project promoted to v3 keeps building the same resolved target.
+    const tc::TargetCatalog& catalog = shipped_catalog("kr232");
+    pm::Project original = base_project();
+    original.optimization = "-Os";
+    original.listings = true;
+    original.output = "out/game.kr232";
+    original.defines = {"KR232=1"};
+    original.selections.set_single("runtime", "standard");
+    original.selections.set_single("kernel", "minimal");
+    CHECK(!pm::apply_catalog_defaults(original, catalog).has_errors());
+    const pm::MultiTargetProject promoted =
+        pm::multi_target_from_project(original);
+    const pm::TargetResolutionResult resolved =
+        pm::resolve_target_project(promoted, "kr232");
+    CHECK(resolved.ok);
+    CHECK(resolved.project == original);
+    CHECK(!pm::validate_multi_target_project(
+               promoted, catalogs_for({"kr232"}))
+               .has_errors());
+
+    TempDir dir;
+    pm::Diagnostics save_diag;
+    CHECK(pm::save_multi_target_project_file(
+        dir.child("promoted.krproj"), promoted, catalogs_for({"kr232"}),
+        save_diag));
+    const pm::LoadResult loaded =
+        pm::load_project(dir.child("promoted.krproj"), &catalog, "kr232");
+    CHECK(loaded.ok);
+    CHECK(loaded.project == original);
+    CHECK(loaded.multi_project.targets.size() == static_cast<std::size_t>(1));
+
+    // While the v3 document is the active project, a legacy v1 conversion in
+    // the same folder is refused and leaves the legacy file untouched.
+    dir.write("legacy.krproj", kLegacyMultiTarget);
+    pm::v1::Project legacy_model;
+    pm::Diagnostics legacy_diag;
+    CHECK(pm::v1::project_from_json(kLegacyMultiTarget, legacy_model,
+                                    legacy_diag));
+    const pm::LegacyConversionResult converted =
+        pm::convert_legacy_project(legacy_model, catalog, "kr232");
+    CHECK(converted.ok);
+    const pm::LegacySaveResult blocked = pm::save_converted_legacy_project(
+        dir.child("legacy.krproj"), dir.child("converted.kr232proj"),
+        converted.project, catalog);
+    CHECK(!blocked.ok);
+    CHECK(has_code(blocked.diagnostics,
+                   pm::DiagnosticCode::MultipleProjectFiles));
+    CHECK(dir.exists("legacy.krproj"));
+    CHECK(!dir.exists("converted.kr232proj"));
+    CHECK(!dir.exists("legacy.krproj.bak"));
+
+    // The v2 writer still emits a single-target document (no targets map) and
+    // the v3 writer never emits a top-level target.
+    CHECK(pm::project_to_json(original).find("\"targets\"") == std::string::npos);
+    CHECK(pm::multi_target_project_to_json(promoted).find("\"target\":") ==
+          std::string::npos);
+
+    // A single-target v2 file still loads with or without a matching target
+    // argument; a different target argument is a mismatch.
+    TempDir single;
+    single.write("formtest.kr232proj", kMinimalV2);
+    const pm::LoadResult plain =
+        pm::load_project(single.child("formtest.kr232proj"), &catalog, "kr232");
+    CHECK(plain.ok);
+    CHECK(!plain.multi_target);
+    CHECK_EQ(plain.project.target, std::string("kr232"));
+    CHECK(plain.multi_project.targets.empty());
+    const pm::LoadResult requested =
+        pm::load_project(single.child("formtest.kr232proj"), &catalog, "kr32");
+    CHECK(!requested.ok);
+    CHECK(has_code(requested.diagnostics, pm::DiagnosticCode::TargetMismatch));
 }

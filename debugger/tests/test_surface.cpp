@@ -2751,6 +2751,24 @@ void replace_editor_field(krdbg::test::TestScene& scene, krdbg::Rect rect,
     scene.send_key(krdbg::platform::key::Enter);
 }
 
+// Replaces the text of the open external-source prompt (empty, reason or path).
+void replace_external_prompt(krdbg::test::TestScene& scene,
+                             std::string_view text) {
+    for (int index = 0; index < 200; ++index) {
+        scene.send_key(krdbg::platform::key::Backspace);
+    }
+    for (char character : text) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
+    }
+}
+
+void type_external_prompt(krdbg::test::TestScene& scene,
+                          std::string_view text) {
+    for (char character : text) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
+    }
+}
+
 std::vector<std::string> source_row_paths(krdbg::test::TestScene& scene) {
     std::vector<std::string> paths;
     for (const std::string& row : scene.surface->project_editor_source_rows()) {
@@ -2960,6 +2978,129 @@ KRDBG_TEST(surface_home_newest_missing_continue_does_not_fall_back) {
     scene.surface->set_program_info(krdbg::ProgramInfo{});
 }
 
+KRDBG_TEST(surface_home_auto_continue_default_on_and_one_shot) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    const std::string project_path = fixture.location.file;
+    krdbg::test::TestScene scene(false);
+    scene.host.recent_entries_list = {
+        {krdbg::RecentEntryKind::Project, project_path, "kr232"},
+        {krdbg::RecentEntryKind::Source, fixture.root() + "/main.cpp", "kr232"}};
+    scene.host.after_recent_load = [&scene, project_path]() {
+        krdbg::ProgramInfo info;
+        info.path = project_path;
+        info.name = "surface-project.kr232";
+        info.loaded = true;
+        scene.surface->set_program_info(std::move(info));
+    };
+    // Default setting is on: the first interactive tick Continues the newest
+    // compatible recent through the normal action.
+    scene.surface->tick();
+    CHECK_EQ(scene.host.load_recent_calls, 1);
+    CHECK_EQ(scene.host.last_recent_entry.path, project_path);
+    CHECK(scene.surface->program_info().loaded);
+    CHECK(!scene.surface->home_visible());
+
+    // Returning to Home does not retrigger the one-shot startup action.
+    scene.surface->set_program_info(krdbg::ProgramInfo{});
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_continue_index(), 0);
+    CHECK_EQ(scene.host.load_recent_calls, 1);
+}
+
+KRDBG_TEST(surface_home_auto_continue_compatibility_and_missing_newest) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    const std::string helper_path = fixture.root() + "/main.cpp";
+    // A locked kr232 host skips a newer kr216 recent and Continues the newest
+    // compatible kr232 one.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.target_locked_value = true;
+        scene.host.active_target_value = "kr232";
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Source, fixture.root() + "/other216.cpp",
+             "kr216"},
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        scene.surface->tick();
+        CHECK_EQ(scene.host.load_recent_calls, 1);
+        CHECK_EQ(scene.host.last_recent_entry.path, helper_path);
+        CHECK_EQ(scene.host.last_recent_entry.target, std::string("kr232"));
+    }
+    // The newest compatible entry is missing: Continue opens LOCATE, never the
+    // older present fallback row, and the one-shot attempt is not retried.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Project,
+             fixture.root() + "/missing.kr232proj", "kr232"},
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        scene.host.choose_recent_replacement_cancel = true;
+        scene.surface->tick();
+        CHECK_EQ(scene.host.choose_recent_replacement_calls, 1);
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+        CHECK(scene.surface->home_visible());
+        CHECK_EQ(scene.surface->home_continue_index(), 1);
+        scene.surface->tick();
+        CHECK_EQ(scene.host.choose_recent_replacement_calls, 1);
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+    }
+}
+
+KRDBG_TEST(surface_home_auto_continue_failure_opt_out_and_non_startup) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    const std::string helper_path = fixture.root() + "/main.cpp";
+    // A failed load is reported on Home and never retried by a later tick.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        scene.host.load_recent_ok = false;
+        scene.host.load_recent_error = "no such image";
+        scene.surface->tick();
+        CHECK_EQ(scene.host.load_recent_calls, 1);
+        CHECK(scene.surface->home_visible());
+        CHECK(scene.surface->home_message().find("no such image") !=
+              std::string::npos);
+        scene.surface->tick();
+        CHECK_EQ(scene.host.load_recent_calls, 1);
+    }
+    // The setting disables the startup action.
+    {
+        krdbg::test::TestScene scene(false, false, false, true, true, false,
+                                     false);
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        scene.surface->tick();
+        CHECK(scene.surface->home_visible());
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+    }
+    // A direct startup load never auto-Continues, and returning to Home after
+    // it later does not either.
+    {
+        krdbg::test::TestScene scene(true);
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        scene.surface->tick();
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+        scene.surface->set_program_info(krdbg::ProgramInfo{});
+        scene.surface->tick();
+        CHECK(scene.surface->home_visible());
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+    }
+    // Headless rendering does not call tick(), so recents never auto-load and
+    // the Home screen is not shown.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.recent_entries_list = {
+            {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+        CHECK(!scene.surface->home_visible());
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+    }
+}
+
 KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
     EditorFixture fixture;
     fixture.make("kr232", {"main.cpp"});
@@ -2979,7 +3120,10 @@ KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
     // other-model and unresolved rows are hidden, the stored history is
     // unchanged, and RECENT/MISSING count only the visible rows.
     {
-        krdbg::test::TestScene scene(false);
+        // This test renders Home with recents; opt out of the startup
+        // auto-Continue so the recents screen is what it can inspect.
+        krdbg::test::TestScene scene(false, false, false, true, true, false,
+                                     false);
         scene.host.target_locked_value = true;
         scene.host.active_target_value = "kr232";
         scene.host.recent_entries_list = entries;
@@ -3024,7 +3168,8 @@ KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
     // krdbg_demo keeps all models and unresolved entries; the selector updates
     // the model used for examples and source builds, and no row is disabled.
     {
-        krdbg::test::TestScene scene(false);
+        krdbg::test::TestScene scene(false, false, false, true, true, false,
+                                     false);
         scene.host.recent_entries_list = entries;
         scene.surface->tick();
         CHECK(!scene.surface->home_target_locked());
@@ -3393,14 +3538,32 @@ KRDBG_TEST(surface_project_editor_sources_multiselect_add_remove_reorder) {
         outside.child("external.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
     CHECK_EQ(scene.host.choose_source_files_calls, 1);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 5);
+    // Out-of-root files are staged behind a required reason prompt: nothing is
+    // added until the reason is confirmed.
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 0);
+    scene.send_key(key::Enter);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
+          std::string::npos);
+    for (char character : std::string("shared target runtime")) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
+    }
+    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 6);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
     paths = source_row_paths(scene);
     CHECK(std::find(paths.begin(), paths.end(), "gamma.cpp") != paths.end());
     CHECK(std::find(paths.begin(), paths.end(), "delta.cpp") != paths.end());
-    CHECK(std::find(paths.begin(), paths.end(), "external.cpp") == paths.end());
-    CHECK(scene.surface->project_editor_error().find("outside the project root") !=
-          std::string::npos);
-    CHECK_EQ(scene.surface->project_editor_selected_sources().size(), 2U);
+    CHECK(std::any_of(paths.begin(), paths.end(), [](const std::string& path) {
+        return path.size() > 12 &&
+               path.compare(path.size() - 12, 12, "external.cpp") == 0;
+    }));
+    CHECK(scene.surface->project_editor_external_source_rows()[0].find(
+              "shared target runtime") != std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_selected_sources().size(), 3U);
 
     // Bulk REMOVE SELECTED removes both newly added rows at once.
     click_rect(scene, scene.surface->layout().project_editor_remove);
@@ -3457,6 +3620,194 @@ KRDBG_TEST(surface_project_editor_sources_multiselect_add_remove_reorder) {
     click_rect(missing_scene, missing_scene.surface->layout().project_editor_remove);
     CHECK_EQ(missing_scene.surface->project_editor_source_count(), 1);
     CHECK(std::filesystem::exists(missing.root() + "/main.cpp"));
+}
+
+KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
+    using namespace krdbg::platform;
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    SurfaceTempDir outside;
+    outside.write("shared.cpp", "int shared_runtime() { return 7; }\n");
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 1);
+    CHECK(scene.surface->project_editor_external_source_rows().empty());
+
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {outside.child("shared.cpp")};
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    CHECK_EQ(scene.host.choose_source_files_calls, 1);
+    // Nothing is added until the required reason is entered.
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 1);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 0);
+    scene.send_key(key::Enter);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
+          std::string::npos);
+    // Whitespace-only text is still not a reason.
+    type_external_prompt(scene, "   ");
+    scene.send_key(key::Enter);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
+          std::string::npos);
+    // A reason is trimmed and saved with the sources path's explicit entry.
+    replace_external_prompt(scene, "  shared KR232 runtime  ");
+    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+    const std::vector<std::string> rows =
+        scene.surface->project_editor_external_source_rows();
+    CHECK_EQ(rows.size(), 1U);
+    CHECK(rows[0].find("shared.cpp") != std::string::npos);
+    CHECK(rows[0].find("shared KR232 runtime") != std::string::npos);
+    CHECK(scene.surface->project_editor_dirty());
+    CHECK(scene.surface->project_editor_error().empty());
+
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK(!scene.host.saved_projects.empty());
+    const krdbg::project::Project saved = scene.host.saved_projects.back();
+    CHECK_EQ(saved.sources.size(), 2U);
+    const std::string external_source = saved.sources.back();
+    CHECK(external_source.size() > 12 &&
+          external_source.compare(external_source.size() - 10, 10,
+                                  "shared.cpp") == 0);
+    CHECK(external_source.rfind("../", 0) == 0);
+    CHECK_EQ(saved.external.size(), 1U);
+    CHECK_EQ(saved.external[0].path, external_source);
+    CHECK_EQ(saved.external[0].reason, std::string("shared KR232 runtime"));
+
+    // The document round-trips through the shared loader with the same source
+    // and external entry.
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.location.file, &fixture.catalog);
+    CHECK(loaded.ok);
+    CHECK_EQ(loaded.project.sources, saved.sources);
+    CHECK_EQ(loaded.project.external, saved.external);
+
+    // Selecting the same outside file again is a duplicate: no prompt, no
+    // second source row and no second external entry.
+    scene.host.chosen_source_files = {outside.child("shared.cpp")};
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+    CHECK(scene.surface->project_editor_error().find("already listed") !=
+          std::string::npos);
+
+    // Cancelling the reason prompt discards the whole pending add.
+    outside.write("other.cpp", "int other() { return 3; }\n");
+    scene.host.chosen_source_files = {outside.child("other.cpp")};
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    click_rect(scene,
+               scene.surface->layout().project_editor_external_prompt_cancel);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // ADD FOLDER outside the root uses the same staged reason flow.
+    outside.write("folder/inner.cpp", "int inner() { return 4; }\n");
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = outside.child("folder");
+    click_rect(scene, scene.surface->layout().project_editor_add_folder);
+    CHECK_EQ(scene.host.choose_folder_calls, 1);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    type_external_prompt(scene, "shared folder source");
+    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 2);
+}
+
+KRDBG_TEST(surface_project_editor_external_sources_edit_remove_validate) {
+    using namespace krdbg::platform;
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    SurfaceTempDir outside;
+    outside.write("shared.cpp", "int shared_runtime() { return 7; }\n");
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 1);
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {outside.child("shared.cpp")};
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    type_external_prompt(scene, "initial reason");
+    scene.send_key(key::Enter);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(!scene.surface->project_editor_dirty());
+    const std::string original_path =
+        scene.host.saved_projects.back().sources.back();
+
+    // Edit the required reason: empty is refused while the prompt stays up.
+    click_rect(scene,
+               scene.surface->layout().project_editor_external_rows[0]);
+    CHECK(!scene.surface->layout().project_editor_edit_external_reason.empty());
+    click_rect(scene,
+               scene.surface->layout().project_editor_edit_external_reason);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    replace_external_prompt(scene, "");
+    scene.send_key(key::Enter);
+    CHECK(scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
+          std::string::npos);
+    type_external_prompt(scene, "updated reason");
+    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_external_source_rows()[0].find(
+              "updated reason") != std::string::npos);
+    CHECK(scene.surface->project_editor_dirty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.saved_projects.back().external[0].reason,
+             std::string("updated reason"));
+
+    // Editing the path to one that no longer covers the external source makes
+    // the draft invalid; SAVE must not write it.
+    click_rect(scene,
+               scene.surface->layout().project_editor_external_rows[0]);
+    click_rect(scene, scene.surface->layout().project_editor_edit_external_path);
+    replace_external_prompt(scene, "../elsewhere/wrong.cpp");
+    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_error().find("escapes the project root") !=
+          std::string::npos);
+    int saves = scene.host.save_project_calls;
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, saves);
+    CHECK(scene.surface->project_editor_dirty());
+
+    // Restore the covering path; validation and a later SAVE succeed.
+    click_rect(scene,
+               scene.surface->layout().project_editor_external_rows[0]);
+    click_rect(scene, scene.surface->layout().project_editor_edit_external_path);
+    replace_external_prompt(scene, original_path);
+    scene.send_key(key::Enter);
+    CHECK(scene.surface->project_editor_error().empty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, saves + 1);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // Removing the entry leaves the source uncovered: validation reports it
+    // and SAVE refuses; removing the now-uncovered source repairs the draft.
+    click_rect(scene,
+               scene.surface->layout().project_editor_external_rows[0]);
+    click_rect(scene, scene.surface->layout().project_editor_remove_external);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 0);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK(scene.surface->project_editor_error().find("escapes the project root") !=
+          std::string::npos);
+    saves = scene.host.save_project_calls;
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, saves);
+    click_rect(scene, scene.surface->layout().project_editor_source_rows[1]);
+    click_rect(scene, scene.surface->layout().project_editor_remove);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 1);
+    CHECK(scene.surface->project_editor_error().empty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, saves + 1);
+    CHECK(scene.host.saved_projects.back().external.empty());
 }
 
 KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
@@ -3569,7 +3920,10 @@ KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
     CHECK(saved.selections.has_group("kernel"));
     CHECK(saved.selections.for_group("kernel").empty());
 
-    // A target without boot groups (kr32) hides the Boot card and its anchor.
+    // A target without boot groups hides the Boot card and its anchor. KR32's
+    // OS/BIOS loader is retired by owner decision (G-263(b)); KR216 likewise
+    // deliberately has no boot group because it has no kernel/privilege split
+    // (G-263(c)).
     EditorFixture kr32;
     kr32.make("kr32", {"main.cpp"});
     krdbg::test::TestScene kr32_scene(true);
@@ -5291,4 +5645,59 @@ KRDBG_TEST(surface_load_and_reset_open_the_popup_only_with_diagnostics) {
     CHECK(reset_diagnostics.surface->build_error_visible());
     CHECK(reset_diagnostics.surface->build_error_text().find("unknown type name") !=
           std::string::npos);
+}
+
+// G-263(d): the surface caches one merged catalog per target. A host generation
+// bump (project/settings/toolchain change, or a changed overlay/base document)
+// drops that cache; the next Home refresh reads the new catalog and its example
+// rows, and clicking an example loads the asset resolved through the example's
+// layer root rather than the raw relative path.
+KRDBG_TEST(surface_catalog_cache_refreshes_on_host_generation_bump) {
+    krdbg::test::TestScene scene(false);
+    krdbg::TargetCatalog catalog = krdbg::test::default_test_catalog("kr232");
+    catalog.examples = {
+        krdbg::TargetCatalogExample{"Base example", "examples/base.c",
+                                    "base", "base-root"},
+    };
+    scene.host.target_catalogs["kr232"] = catalog;
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_example_rows().size(),
+             static_cast<std::size_t>(1));
+    if (!scene.surface->home_example_rows().empty()) {
+        CHECK(scene.surface->home_example_rows().front().find("Base example") !=
+              std::string::npos);
+    }
+    const int calls_after_first = scene.host.target_catalog_calls;
+
+    krdbg::TargetCatalog updated = catalog;
+    updated.examples = {
+        krdbg::TargetCatalogExample{"Overlay example", "examples/local.c",
+                                    "added by overlay", "project-root"},
+    };
+    scene.host.target_catalogs["kr232"] = updated;
+    ++scene.host.catalog_generation_value;
+    scene.surface->tick();
+    CHECK(scene.host.target_catalog_calls > calls_after_first);
+    CHECK_EQ(scene.surface->home_example_rows().size(),
+             static_cast<std::size_t>(1));
+    if (!scene.surface->home_example_rows().empty()) {
+        CHECK(scene.surface->home_example_rows().front().find(
+                  "Overlay example") != std::string::npos);
+    }
+
+    scene.host.load_path_ok = true;
+    scene.host.after_load_path = [&scene]() {
+        krdbg::ProgramInfo info;
+        info.path = "loaded";
+        info.name = "local.c";
+        info.loaded = true;
+        scene.surface->set_program_info(std::move(info));
+    };
+    scene.surface->tick();
+    click_rect(scene, scene.surface->layout().home_examples[0]);
+    CHECK_EQ(scene.host.load_path_calls, 1);
+    CHECK_EQ(scene.host.last_loaded_path,
+             (std::filesystem::path("project-root") / "examples" / "local.c")
+                 .generic_string());
 }

@@ -200,6 +200,23 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             Section{name, {}, 4, 5, linker::KroSectionType::Text});
         return static_cast<std::uint32_t>(out.program.sections.size() - 1);
     };
+    // The startup-walked constructor/destructor tables are ordinary allocated
+    // data sections placed after the fixed slots in first-appearance order, so
+    // an ordinary unit's section numbering is unchanged.
+    const auto ensure_array_section = [&](const std::string& name) -> std::uint32_t {
+        for (std::size_t index = kExceptionSection + 1;
+             index < out.program.sections.size(); ++index) {
+            if (out.program.sections[index].name == name) {
+                return static_cast<std::uint32_t>(index);
+            }
+        }
+        const auto type = name == ".init_array"
+                              ? linker::KroSectionType::InitArray
+                              : linker::KroSectionType::FiniArray;
+        out.program.sections.push_back(
+            Section{name, {}, 4, 0x1 | 0x2, type});
+        return static_cast<std::uint32_t>(out.program.sections.size() - 1);
+    };
     // Offset of the current section's bytes; the section vector holds the bytes,
     // so this is just a named view. Text offsets are the same number the emitter
     // uses for instruction positions within that section.
@@ -256,6 +273,10 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             current_section = ensure_text_section(line);
             continue;
         }
+        if (line == ".init_array" || line == ".fini_array") {
+            current_section = ensure_array_section(line);
+            continue;
+        }
         if (line.rfind(".section", 0) == 0) {
             std::string rest = trim(line.substr(8));
             const std::size_t comma = rest.find(',');
@@ -268,6 +289,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                 current_section = kDataSection;
             } else if (rest == ".cpp_except") {
                 current_section = kExceptionSection;
+            } else if (rest == ".init_array" || rest == ".fini_array") {
+                current_section = ensure_array_section(rest);
             } else if (rest.rfind(".text.", 0) == 0) {
                 current_section = ensure_text_section(rest);
             } else {

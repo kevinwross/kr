@@ -21,12 +21,16 @@ namespace {
 // The object's fixed section slots. Per-function `.text.<function>` sections
 // are appended after these in the order the assembler first meets them, so a
 // symbol's or relocation's section index is 0 for `.text`, 1 for `.data`, 2 for
-// `.cpp_except`, and 3+ for the named text sections. make_object() writes the
-// sections in this order.
+// `.cpp_except`, 3+ for the named text sections, and the two startup arrays
+// last. The parser stores sentinel indices for the arrays, remapped in layout
+// once the named text section count is known so existing section indices stay
+// unchanged.
 constexpr std::uint32_t kTextSection = 0;
 constexpr std::uint32_t kDataSection = 1;
 constexpr std::uint32_t kExceptionSection = 2;
 constexpr std::uint32_t kFirstNamedTextSection = 3;
+constexpr std::uint32_t kInitArraySection = 0xFFFFFFFEu;
+constexpr std::uint32_t kFiniArraySection = 0xFFFFFFFFu;
 
 enum class ItemKind { Label, Instruction, Bytes, Word, Zero, Align };
 
@@ -905,6 +909,12 @@ bool Assembler::parse(std::string_view source, std::string& error) {
                 section = kDataSection;
             } else if (directive == ".CPP_EXCEPT") {
                 section = kExceptionSection;
+            } else if (directive == ".INIT_ARRAY") {
+                section = kInitArraySection;
+                debug_info_section = false;
+            } else if (directive == ".FINI_ARRAY") {
+                section = kFiniArraySection;
+                debug_info_section = false;
             } else if (directive == ".GLOBAL" || directive == ".GLOBL") {
                 global_names_.emplace(std::string(rest));
             } else if (directive == ".WEAK") {
@@ -949,6 +959,12 @@ bool Assembler::parse(std::string_view source, std::string& error) {
                     debug_info_section = false;
                 } else if (name == ".cpp_except") {
                     section = kExceptionSection;
+                    debug_info_section = false;
+                } else if (name == ".init_array") {
+                    section = kInitArraySection;
+                    debug_info_section = false;
+                } else if (name == ".fini_array") {
+                    section = kFiniArraySection;
                     debug_info_section = false;
                 } else if (name == ".debug_info") {
                     debug_info_section = true;
@@ -1065,12 +1081,25 @@ bool Assembler::layout(std::string& error) {
     // The index-to-name table for every section; make_object() writes them in
     // this same order.
     section_names_.clear();
-    section_names_.reserve(kFirstNamedTextSection + text_section_names_.size());
+    section_names_.reserve(kFirstNamedTextSection + text_section_names_.size() + 2);
     section_names_.push_back(".text");
     section_names_.push_back(".data");
     section_names_.push_back(".cpp_except");
     section_names_.insert(section_names_.end(), text_section_names_.begin(),
                           text_section_names_.end());
+    section_names_.push_back(".init_array");
+    section_names_.push_back(".fini_array");
+    const auto init_array_section =
+        static_cast<std::uint32_t>(kFirstNamedTextSection +
+                                   text_section_names_.size());
+    const auto fini_array_section = init_array_section + 1;
+    for (auto& item : items_) {
+        if (item.section == kInitArraySection) {
+            item.section = init_array_section;
+        } else if (item.section == kFiniArraySection) {
+            item.section = fini_array_section;
+        }
+    }
     std::vector<std::size_t> offsets(section_names_.size(), 0);
     const auto section_offset = [&](std::uint32_t section) -> std::size_t& {
         return offsets[section];
@@ -1177,6 +1206,12 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
     result.text.assign(section_sizes_[kTextSection], 0);
     result.data.assign(section_sizes_[kDataSection], 0);
     result.exception.assign(section_sizes_[kExceptionSection], 0);
+    const auto init_array_section =
+        static_cast<std::uint32_t>(kFirstNamedTextSection +
+                                   text_section_names_.size());
+    const auto fini_array_section = init_array_section + 1;
+    result.init_array.assign(section_sizes_[init_array_section], 0);
+    result.fini_array.assign(section_sizes_[fini_array_section], 0);
     result.text_sections.clear();
     result.text_sections.reserve(text_section_names_.size());
     for (std::size_t index = 0; index < text_section_names_.size(); ++index) {
@@ -1194,6 +1229,12 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
         }
         if (section == kExceptionSection) {
             return result.exception;
+        }
+        if (section == init_array_section) {
+            return result.init_array;
+        }
+        if (section == fini_array_section) {
+            return result.fini_array;
         }
         return result.text_sections[section - kFirstNamedTextSection].bytes;
     };

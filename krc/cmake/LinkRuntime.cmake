@@ -113,15 +113,16 @@ endif()
 set(extra_objects)
 set(link_objects)
 if(link_target STREQUAL "kr216")
-    # The kr216 runtime is compiled from its five sources like the compiler test
+    # The kr216 runtime is compiled from its sources like the compiler test
     # recipe: RUNTIME names the runtime directory or its crt0.s. LIBC replaces
-    # libc.c when given (a source or a prebuilt .kro); IO is not implied.
+    # libc.c when given (a source or a prebuilt .kro); the standard formatter
+    # comes from printf_standard.c; IO is not implied.
     if(IS_DIRECTORY "${RUNTIME}")
         set(kr216_runtime_dir "${RUNTIME}")
     else()
         get_filename_component(kr216_runtime_dir "${RUNTIME}" DIRECTORY)
     endif()
-    foreach(name IN ITEMS crt0.s syscalls.s eh.s display.c)
+    foreach(name IN ITEMS crt0.s syscalls.s eh.s display.c printf_standard.c)
         set(runtime_object "${OUTPUT}.runtime.${name}.kro")
         file(REMOVE "${runtime_object}")
         execute_process(COMMAND "${KRC}" -c ${target_args} ${level_args} ${remap_args}

@@ -1545,6 +1545,102 @@ if(TARGET krc)
                     -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        add_test(NAME krc_run_kr232_cxx_constructor_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_constructor_default_argument_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_constructor_default_argument_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_braced_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_braced_default_argument_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_braced_default_argument_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # A global with a user constructor in a translation unit without main.
+        # The unit's per-TU initializer is in `.init_array`, so startup must run
+        # it even though only the main unit's wrapper runs its own initializer.
+        add_test(NAME krc_run_kr232_cross_tu_global_ctor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/main.cpp
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/globals.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cross_tu_global_ctor
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cross_tu_global_order
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/main.cpp
+                    "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_a.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_b.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_common.cpp;${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s"
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cross_tu_global_order
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_dmi_explicit_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_explicit_initializer_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_dmi_explicit_initializer_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_dmi_pointer_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_pointer_bitfield_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_dmi_pointer_bitfield_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_base_aggregate_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_initializer_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_base_aggregate_initializer_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_base_aggregate_dmi_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_dmi_bitfield_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_base_aggregate_dmi_bitfield_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         add_test(NAME krc_run_kr232_cxx_new_array_value_init_semantics
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -1811,6 +1907,38 @@ if(TARGET krc)
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_array_record_lifetime_semantics
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=static 54.*global 54"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_array_lifetime_guard_order_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_array_lifetime_guard_order_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_array_lifetime_guard_order_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=C1 C2 C3 C4 C5.*C6 C7 C8 C9 D9 D8 D7 D6.*C10 C11 C12 C13.*A4 A3 A2 A1 D13 D12 D11 D10 D5 D4 D3 D2 D1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_cxx_nested_record_array_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_nested_record_array_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_cxx_nested_record_array_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=nested 70 78"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
 
@@ -2891,7 +3019,22 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_runtime_strings_printf.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_runtime_strings_printf
                     -DEXPECT_EXIT=0
-                    "-DEXPECT_TRANSCRIPT=copy=hello cat=abcde n=xyz n2=wx;fmt=07|xy    |    9|   9|z     |abc;oct=10,010,0,00010,00010;hex=FF,0XFF,0X0000FF,000000FF ptr=0x0,       0x0;fmtf=[1.500000][2.67][2][2.][00003.50][3.50    ][   +2.2];ties=[0][2][2][4][0.2][0.8];big=[10000000000000000000.00][1234567890123456768.00];wide=[0.100000][0.100000000000000][1.500000000000000];negz=[-0.000000];special=[inf][-inf][nan][+inf][ inf][     inf][inf     ];upper=[INF][-INF][NAN][+INF][INF     ][     INF];sn=[s=7,ok,1.25] ret=11;trunc=[abcde] ret=8;sp=[sp=10,FF] ret=8;vsn=[v=9,ok] ret=6 vsp=[vp=8,hi] ret=7;unsupported=[%e][%g][%a];tail%"
+                    "-DEXPECT_TRANSCRIPT=copy=hello cat=abcde n=xyz n2=wx;fmt=07|xy    |    9|   9|z     |abc;oct=10,010,0,00010,00010;hex=FF,0XFF,0X0000FF,000000FF ptr=0x0,       0x0;fmtf=[1.500000][2.67][2][2.][00003.50][3.50    ][   +2.2];ties=[0][2][2][4][0.2][0.8];big=[10000000000000000000.00][1234567890123456768.00];wide=[0.100000][0.100000000000000][1.500000000000000];negz=[-0.000000];special=[inf][-inf][nan][+inf][ inf][     inf][inf     ];upper=[INF][-INF][NAN][+INF][INF     ][     INF];sn=[s=7,ok,1.25] ret=11;trunc=[abcde] ret=8;sp=[sp=10,FF] ret=8;vsn=[v=9,ok] ret=6 vsp=[vp=8,hi] ret=7;e1=[1.500000e+00][1.23e+04][1.500000E+00][0001.235e+00];e2=[   1.235e+00][1.235e+00   ][ -1.23e+00][1e+01];e3=[0.000000e+00][-0.000000e+00][1.000000E+00][9.999900e+00];e4=[1.000000e+20][1.000000e-20][1.000000e+308][inf];e5=[INF][-inf][nan];g1=[1.5][0][-0][100][0.0001];g2=[1e-05][1e+06][1e+06][10];g3=[1.5][0][1e+02][1.23e+04][     1.234];g4=[1.234     ][1.50000][1.][00000001.234];g5=[1e+308][4.94066e-324][1e-300];g6=[0.000123456789012345][12345.6789012345];a1=[0x1.8p+0][0x1p+0][0x1.0000000000000p+0][0x2p+0][0x2.00p+0];a2=[0X1.8P+0][0x2.000p+0][-0x001.80p+0][0X2.00P+0];a3=[0x0p+0][-0x0p+0][0x0.0000000000001p-1022][0x1.1ccf385ebc8ap+1023];a4=[inf][nan];tail%"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        # G-263(a): the printf-minimal catalog item. Only the basic integer,
+        # string, char and percent conversions are interpreted; every other
+        # form is literal and consumes no argument.
+        add_test(NAME krc_run_kr216_printf_minimal
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_printf_minimal.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_printf_minimal
+                    -DPRINTF_VARIANT=minimal
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=min=[-42][7][65535][ff][FF][ok][z][%];edge=[-32768][32767][65535];lit=[%f][%e][%g][%a][%o][%p][%ld][%llu];lit2=[%5d][%.2d][%#x][% d][%+d][%*d];snlit=[%05d][%ld][q];tail%;sn=[s=7,ok,%] ret=8;f=[42];vf=[ok];v=[x];ok"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
         add_test(NAME krc_run_kr216_containers_example_regression
             COMMAND ${CMAKE_COMMAND}
@@ -3273,6 +3416,96 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
+        add_test(NAME krc_run_kr216_cxx_constructor_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_constructor_default_argument_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_constructor_default_argument_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_braced_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_braced_default_argument_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_braced_default_argument_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cross_tu_global_ctor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/main.cpp
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/globals.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cross_tu_global_ctor
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cross_tu_global_order
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/main.cpp
+                    "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_a.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_b.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_common.cpp"
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cross_tu_global_order
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_dmi_explicit_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_explicit_initializer_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_dmi_explicit_initializer_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_dmi_pointer_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_pointer_bitfield_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_dmi_pointer_bitfield_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_base_aggregate_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_initializer_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_base_aggregate_initializer_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_base_aggregate_dmi_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_dmi_bitfield_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_base_aggregate_dmi_bitfield_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
         add_test(NAME krc_run_kr216_cxx_new_array_value_init_semantics
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -3488,6 +3721,30 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_array_record_lifetime_semantics
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=static 54;global 54"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_array_lifetime_guard_order_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_array_lifetime_guard_order_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_array_lifetime_guard_order_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=C1 C2 C3 C4 C5;C6 C7 C8 C9 D9 D8 D7 D6;C10 C11 C12 C13;A4 A3 A2 A1 D13 D12 D11 D10 D5 D4 D3 D2 D1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_cxx_nested_record_array_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_nested_record_array_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cxx_nested_record_array_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=nested 70 78"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
 
@@ -5594,6 +5851,88 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_default_argument_shadow_semantics_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    add_test(NAME krc_link_cxx_constructor_default_argument_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_constructor_default_argument_semantics.cpp
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_constructor_default_argument_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_braced_default_argument_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_braced_default_argument_semantics.cpp
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_braced_default_argument_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cross_tu_global_ctor
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/main.cpp
+                -DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_ctor/globals.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cross_tu_global_ctor.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cross_tu_global_order
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/main.cpp
+                "-DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_a.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_b.cpp;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cpp/cross_tu_global_order/order_common.cpp"
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cross_tu_global_order.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_dmi_explicit_initializer_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_explicit_initializer_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_dmi_explicit_initializer_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_dmi_pointer_bitfield_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_dmi_pointer_bitfield_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_dmi_pointer_bitfield_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_base_aggregate_initializer_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_initializer_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_base_aggregate_initializer_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_base_aggregate_dmi_bitfield_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_base_aggregate_dmi_bitfield_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_base_aggregate_dmi_bitfield_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     add_test(NAME krc_link_cxx_new_array_value_init_semantics
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -5748,6 +6087,26 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/array_record_lifetime_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_array_lifetime_guard_order_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_array_lifetime_guard_order_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_array_lifetime_guard_order_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_cxx_nested_record_array_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_nested_record_array_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_nested_record_array_semantics_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
 
@@ -6280,6 +6639,78 @@ add_test(NAME krc_link_catch_copy_terminate
         set_tests_properties(krc_run_cxx_default_argument_shadow_semantics PROPERTIES
             DEPENDS krc_link_cxx_default_argument_shadow_semantics)
 
+        add_test(NAME krc_run_cxx_constructor_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_constructor_default_argument_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_constructor_default_argument_semantics PROPERTIES
+            DEPENDS krc_link_cxx_constructor_default_argument_semantics)
+
+        add_test(NAME krc_run_cxx_braced_default_argument_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_braced_default_argument_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_braced_default_argument_semantics PROPERTIES
+            DEPENDS krc_link_cxx_braced_default_argument_semantics)
+
+        add_test(NAME krc_run_cross_tu_global_ctor
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cross_tu_global_ctor.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cross_tu_global_ctor PROPERTIES
+            DEPENDS krc_link_cross_tu_global_ctor)
+
+        add_test(NAME krc_run_cross_tu_global_order
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cross_tu_global_order.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cross_tu_global_order PROPERTIES
+            DEPENDS krc_link_cross_tu_global_order)
+
+        add_test(NAME krc_run_cxx_dmi_explicit_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_dmi_explicit_initializer_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_dmi_explicit_initializer_semantics PROPERTIES
+            DEPENDS krc_link_cxx_dmi_explicit_initializer_semantics)
+
+        add_test(NAME krc_run_cxx_dmi_pointer_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_dmi_pointer_bitfield_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_dmi_pointer_bitfield_semantics PROPERTIES
+            DEPENDS krc_link_cxx_dmi_pointer_bitfield_semantics)
+
+        add_test(NAME krc_run_cxx_base_aggregate_initializer_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_base_aggregate_initializer_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_base_aggregate_initializer_semantics PROPERTIES
+            DEPENDS krc_link_cxx_base_aggregate_initializer_semantics)
+
+        add_test(NAME krc_run_cxx_base_aggregate_dmi_bitfield_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_base_aggregate_dmi_bitfield_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_base_aggregate_dmi_bitfield_semantics PROPERTIES
+            DEPENDS krc_link_cxx_base_aggregate_dmi_bitfield_semantics)
+
         add_test(NAME krc_run_cxx_new_array_value_init_semantics
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -6445,6 +6876,26 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_array_record_lifetime_semantics PROPERTIES
             DEPENDS krc_link_array_record_lifetime_semantics)
+
+        add_test(NAME krc_run_cxx_array_lifetime_guard_order_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_array_lifetime_guard_order_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=C1 C2 C3 C4 C5.*C6 C7 C8 C9 D9 D8 D7 D6.*C10 C11 C12 C13.*A4 A3 A2 A1 D13 D12 D11 D10 D5 D4 D3 D2 D1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_array_lifetime_guard_order_semantics PROPERTIES
+            DEPENDS krc_link_cxx_array_lifetime_guard_order_semantics)
+
+        add_test(NAME krc_run_cxx_nested_record_array_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_nested_record_array_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=nested 70 78"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_cxx_nested_record_array_semantics PROPERTIES
+            DEPENDS krc_link_cxx_nested_record_array_semantics)
 
 
         set_tests_properties(krc_run_nonfoldable_float_semantics PROPERTIES

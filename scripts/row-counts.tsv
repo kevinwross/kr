@@ -11,12 +11,13 @@
 # `krdbg_kr232_source_eol`). A Linux x64 section takes precedence over
 # [default] when present.
 #
-# Counts at 2026-12-22 include the 2026-12 review additions (for example the
+# Counts at 2026-12-23 include the 2026-12 review additions (for example the
 # kr32 serial and syscall-dispatch unit rows and the Linux-only SDL ownership
-# row); integration re-counts with `ctest -N` before a gate.
+# row) plus the constructor/aggregate/lifetime C++ fixtures and the KR216
+# printf-minimal row; integration re-counts with `ctest -N` before a gate.
 
 [default]
-krc_	1459
+krc_	1500
 krld_	2
 krcm_	11
 kr216_	96
@@ -24,10 +25,10 @@ kr232_	43
 kr32_	74
 krdbg_	46
 other	4
-total	1735
+total	1776
 
 [linux]
-krc_	1459
+krc_	1500
 krld_	2
 krcm_	11
 kr216_	96
@@ -35,10 +36,10 @@ kr232_	43
 kr32_	74
 krdbg_	47
 other	4
-total	1736
+total	1777
 
 [sanitize]
-krc_	1459
+krc_	1500
 krld_	2
 krcm_	11
 kr216_	96
@@ -46,10 +47,10 @@ kr232_	41
 kr32_	74
 krdbg_	47
 other	4
-total	1734
+total	1775
 
 [arm64]
-krc_	1459
+krc_	1500
 krld_	2
 krcm_	11
 kr216_	96
@@ -57,10 +58,10 @@ kr232_	43
 kr32_	74
 krdbg_	44
 other	4
-total	1733
+total	1774
 
 [sanitize-arm64]
-krc_	1459
+krc_	1500
 krld_	2
 krcm_	11
 kr216_	96
@@ -68,4 +69,4 @@ kr232_	41
 kr32_	74
 krdbg_	44
 other	4
-total	1731
+total	1772

@@ -12,6 +12,7 @@ The merged tree's authoritative documents live at the repository root:
 | [docs/dbg-command.md](dbg-command.md) | the in-VM debugger command: design, milestones and decisions |
 | [docs/project-manager-plan.md](project-manager-plan.md) | folder-rooted multi-file project model, manifest, project manager UI, multi-target artifacts and build plan |
 | [docs/project-workflow-implementation.md](project-workflow-implementation.md) | approved implementation contract for the recents-first home, single-target catalog-driven projects, PROJECT/return navigation, kr232 kernel pair and Build-card memory map ([mockups](mockups/project-workflow/README.md)) |
+| [docs/project-multi-target-v3.md](project-multi-target-v3.md) | version-3 multi-target `.krproj` schema, profile resolution/validation API, discovery/coexistence and the pending host/builder/UI wiring (ADR 0086) |
 | [docs/code-size.md](code-size.md) | the checked code-size measurement: audit source set, metrics and baseline |
 | [p0-checklist.md](../p0-checklist.md) | P0's execution checklist |
 | [p0/](../p0/) | P0 working papers, including the frozen parity corpus |

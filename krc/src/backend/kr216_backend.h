@@ -22,15 +22,21 @@ namespace krc::backend {
                                     std::uint32_t& offset, std::string& error);
 
 // The address arithmetic a `getelementptr` performs under the kr216 layout.
-// Constant indices contribute byte offsets; at most one index may be dynamic,
-// and it selects an array element (or the pointer's own element when it is the
-// first index). The emitter computes `base + offset + index * element_size`.
-// Exposed so the unit suite can pin the lowering without executing a fixture.
+// Constant indices contribute byte offsets; any number of array-element indices
+// may be dynamic, and each contributes `index * element_size`. Exposed so the
+// unit suite can pin the lowering without executing a fixture.
+struct Kr216DynamicGepIndex {
+    std::uint32_t element_size = 0;
+    std::size_t operand = 0;
+};
+
 struct Kr216GepAddress {
     std::uint32_t offset = 0;
     bool dynamic = false;
+    // The first dynamic term, kept for the single-index diagnostics and tests.
     std::uint32_t element_size = 0;
     std::size_t dynamic_operand = 0;
+    std::vector<Kr216DynamicGepIndex> dynamic_indices;
 };
 
 [[nodiscard]] bool kr216_gep_address(const ir::Instruction& instruction,

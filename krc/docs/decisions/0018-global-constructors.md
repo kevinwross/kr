@@ -40,3 +40,9 @@ place to run initialization before user code.
   no change.
 - The wrapper approach is single-translation-unit only until the relocatable
   linker owns init arrays.
+
+## Amendment (2026-12-23)
+
+[ADR 0088](0088-cross-tu-global-init.md) keeps this wrapper for the main
+translation unit and registers non-main units' per-TU initializers and
+destructors in `.init_array`/`.fini_array`; startup walks both arrays.

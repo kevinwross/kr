@@ -400,6 +400,12 @@ struct Function final : Value {
     [[nodiscard]] BasicBlock* find_block(std::string_view block_name) const;
 };
 
+// The object section a global's bytes belong in. Ordinary globals stay in the
+// target's data section; the per-translation-unit initializer registry uses
+// the startup-walked `.init_array` and `.fini_array` arrays the linker already
+// roots and bounds.
+enum class GlobalSection { Default, InitArray, FiniArray };
+
 struct GlobalVariable final : Value {
     TypePtr element_type = nullptr;
     Value* initializer = nullptr;
@@ -411,6 +417,7 @@ struct GlobalVariable final : Value {
     // weak so two translation units that use the same class agree on it.
     bool weak = false;
     std::uint32_t alignment = 0;
+    GlobalSection section = GlobalSection::Default;
 };
 
 class Module {

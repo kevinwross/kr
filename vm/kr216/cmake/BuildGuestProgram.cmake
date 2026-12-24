@@ -54,8 +54,9 @@ compile_object("${runtime}/syscalls.s" "${WORK}/syscalls.kro")
 compile_object("${runtime}/eh.s" "${WORK}/eh.kro")
 compile_object("${runtime}/libc.c" "${WORK}/libc.kro")
 compile_object("${runtime}/display.c" "${WORK}/display.kro")
+compile_object("${runtime}/printf_standard.c" "${WORK}/printf_standard.kro")
 list(APPEND objects "${WORK}/syscalls.kro" "${WORK}/eh.kro" "${WORK}/libc.kro"
-                   "${WORK}/display.kro")
+                   "${WORK}/display.kro" "${WORK}/printf_standard.kro")
 
 compile_object("${SOURCE}" "${WORK}/source.kro")
 list(APPEND objects "${WORK}/source.kro")

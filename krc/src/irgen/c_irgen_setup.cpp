@@ -9,6 +9,25 @@ CIRGen::CIRGen(frontend::Sema& sema, const frontend::AstNode& translation_unit,
       exceptions_enabled_(exceptions), rtti_enabled_(rtti),
       module_(std::make_unique<ir::Module>(profile.id)), builder_(module_->types()) {}
 
+bool CIRGen::is_aggregate_record(const frontend::RecordInfo& record) const {
+    if (record.polymorphic) {
+        return false;
+    }
+    const auto constructors = class_constructors_.find(record.tag);
+    if (constructors != class_constructors_.end() &&
+        !constructors->second.empty()) {
+        return false;
+    }
+    if (record.base) {
+        if (record.base->kind != frontend::TypeKind::Record ||
+            !record.base->record ||
+            !is_aggregate_record(*record.base->record)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CIRGen::is_referenced(ir::Function* target) const {
     if (target == nullptr) {
         return false;
@@ -583,16 +602,28 @@ ir::Function* CIRGen::ensure_member_destructor(
 
 void CIRGen::generate_global_constructors() {
     if (global_ctors_.empty() && global_initializers_.empty() &&
-        global_arrays_.empty() && local_static_dtors_.empty() &&
-        static_array_dtors_.empty()) {
+        global_arrays_.empty() && static_local_cleanups_.empty()) {
         return;
     }
+    // A translation unit that does not define `main` cannot rely on the main
+    // wrapper to reach its initializer. Its per-TU init/destroy functions join
+    // the linker-rooted `.init_array`/`.fini_array` walked by startup, in object
+    // link order. The `main` unit keeps the wrapper path (its init runs after
+    // those arrays and its destroy before the `.fini_array` walk), preserving
+    // the existing single-TU ordering and wrapper behavior.
+    const bool defines_main = functions_.find("main") != functions_.end();
+    const bool has_constructor_globals =
+        !global_ctors_.empty() || !global_arrays_.empty() ||
+        !static_local_cleanups_.empty();
     const auto void_type = module_->types().void_type();
     const auto void_function =
         module_->types().function_type(void_type, {}, false);
     std::vector<ir::Function*> constructors;
+    std::vector<ir::Function*> ctor_functions(global_ctors_.size(), nullptr);
     std::size_t constructor_index = 0;
-    for (const auto& info : global_ctors_) {
+    for (std::size_t info_index = 0;
+         info_index < global_ctors_.size(); ++info_index) {
+        const auto& info = global_ctors_[info_index];
         if (!info.global || !info.record) {
             continue;
         }
@@ -631,10 +662,44 @@ void CIRGen::generate_global_constructors() {
             current_class_ = previous_class;
             builder_.set_insert_point(previous_block);
             constructors.push_back(function);
+            ctor_functions[info_index] = function;
             continue;
         }
         auto* constructor =
             select_constructor(info.record->tag, info.arguments);
+        if (!constructor && info.aggregate_initializer != nullptr) {
+            // An aggregate record with default member initializers but no
+            // user constructor: write the explicit brace elements at run time
+            // and fill the omitted members from their defaults. Falling into
+            // the default-construct path here would discard the explicit
+            // element and leave only the DMI value.
+            auto* function = module_->add_function(
+                "__krc_global_ctor_" + std::to_string(constructor_index++),
+                void_function, ir::Linkage::Internal, false);
+            const auto previous_function = current_function_;
+            const auto previous_class = current_class_;
+            auto* previous_block = builder_.insert_block();
+            const auto previous_scopes = std::move(scopes_);
+            scopes_.clear();
+            current_function_ = function;
+            current_class_ = nullptr;
+            begin_synthesized_body(function);
+            auto* entry = function->add_block("entry");
+            builder_.reset_value_names();
+            builder_.set_insert_point(entry);
+            push_scope();
+            emit_initializer(*info.aggregate_initializer, info.global,
+                             info.global->element_type);
+            builder_.create_ret(nullptr);
+            end_synthesized_body();
+            scopes_ = std::move(previous_scopes);
+            current_function_ = previous_function;
+            current_class_ = previous_class;
+            builder_.set_insert_point(previous_block);
+            constructors.push_back(function);
+            ctor_functions[info_index] = function;
+            continue;
+        }
         if (!constructor && info.default_construct) {
             auto* function = module_->add_function(
                 "__krc_global_ctor_" + std::to_string(constructor_index++),
@@ -772,6 +837,7 @@ void CIRGen::generate_global_constructors() {
             current_class_ = previous_class;
             builder_.set_insert_point(previous_block);
             constructors.push_back(function);
+            ctor_functions[info_index] = function;
             continue;
         }
         if (!constructor) {
@@ -824,14 +890,19 @@ void CIRGen::generate_global_constructors() {
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
         constructors.push_back(function);
+        ctor_functions[info_index] = function;
     }
     // A bare array of class records with a default constructor needs each
-    // element constructed at run time; one loop serves any element count, so a
-    // long array does not multiply the image by unrolled constructor calls.
+    // flattened leaf element constructed at run time; one loop serves any
+    // element count, so a long or nested array does not multiply the image.
+    std::vector<ir::Function*> array_ctor_functions(global_arrays_.size(),
+                                                    nullptr);
     std::size_t array_constructor_index = 0;
-    for (const auto& info : global_arrays_) {
-        if (!info.global || !info.default_constructor ||
-            !info.global->element_type || info.count == 0 ||
+    for (std::size_t info_index = 0;
+         info_index < global_arrays_.size(); ++info_index) {
+        const auto& info = global_arrays_[info_index];
+        if (!info.global || !info.default_constructor || !info.element ||
+            info.count == 0 ||
             info.default_constructor->type->parameters.empty()) {
             continue;
         }
@@ -851,49 +922,9 @@ void CIRGen::generate_global_constructors() {
         builder_.reset_value_names();
         builder_.set_insert_point(entry);
         push_scope();
-        auto* index_slot = builder_.create_alloca(
-            int_type(), 0, "global.array.ctor.index");
-        builder_.create_store(module_->constant_int(int_type(), 0),
-                              index_slot);
-        auto* condition = current_function_->add_block(
-            "global.array.ctor.cond");
-        auto* body = current_function_->add_block(
-            "global.array.ctor.body");
-        auto* done = current_function_->add_block(
-            "global.array.ctor.done");
-        emit_branch(condition);
-        builder_.set_insert_point(condition);
-        auto* index = builder_.create_load(
-            int_type(), index_slot, false, 0,
-            "global.array.ctor.index.load");
-        auto* limit = module_->constant_int(
-            int_type(), static_cast<std::int64_t>(info.count));
-        auto* compare = builder_.create_icmp(
-            ir::ICmpPredicate::Ult, index, limit,
-            "global.array.ctor.cmp");
-        emit_conditional_branch(compare, body, done);
-        builder_.set_insert_point(body);
-        auto* zero = module_->constant_int(int_type(), 0);
-        auto* element = builder_.create_gep(
-            info.global->element_type, info.global, {zero, index}, false,
-            "global.array.ctor.element");
-        element->type = module_->types().pointer_type(info.element);
-        auto* self = element;
-        if (self->type !=
-            info.default_constructor->type->parameters[0]) {
-            self = builder_.create(
-                ir::Opcode::BitCast,
-                info.default_constructor->type->parameters[0], {self},
-                "global.array.ctor.this");
-        }
-        create_call_instruction(info.default_constructor, {self}, nullptr,
-                                "global.array.ctor");
-        auto* next = builder_.create_add(
-            index, module_->constant_int(int_type(), 1),
-            "global.array.ctor.next");
-        builder_.create_store(next, index_slot);
-        emit_branch(condition);
-        builder_.set_insert_point(done);
+        emit_array_constructors(
+            info.global, info.global->element_type, info.element, info.count,
+            info.default_constructor, "global.array.ctor");
         builder_.create_ret(nullptr);
         end_synthesized_body();
         scopes_ = std::move(previous_scopes);
@@ -901,10 +932,18 @@ void CIRGen::generate_global_constructors() {
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
         constructors.push_back(function);
+        array_ctor_functions[info_index] = function;
     }
     std::vector<ir::Function*> destructors;
+    std::vector<ir::Function*> global_ctor_dtors(global_ctors_.size(), nullptr);
+    std::vector<ir::Function*> global_array_dtors(global_arrays_.size(),
+                                                  nullptr);
+    std::vector<std::pair<std::uint64_t, ir::Function*>>
+        ordered_global_destructors;
     std::size_t destructor_index = 0;
-    for (const auto& info : global_ctors_) {
+    for (std::size_t info_index = 0;
+         info_index < global_ctors_.size(); ++info_index) {
+        const auto& info = global_ctors_[info_index];
         if (!info.global || !info.record) {
             continue;
         }
@@ -1134,12 +1173,14 @@ void CIRGen::generate_global_constructors() {
         current_function_ = previous_function;
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
-        destructors.push_back(function);
+        ordered_global_destructors.push_back({info.order, function});
+        global_ctor_dtors[info_index] = function;
     }
-    // A file-scope array of class records is destroyed after `main` returns,
-    // before the single global records and after any static-local object
-    // (those are constructed later, during program execution).
-    for (const auto& info : global_arrays_) {
+    // A file-scope array of class records is destroyed after `main` returns;
+    // its entry joins the same construction-order sort as single globals.
+    for (std::size_t info_index = 0;
+         info_index < global_arrays_.size(); ++info_index) {
+        const auto& info = global_arrays_[info_index];
         if (!info.global || !info.destructor || !info.element ||
             info.count == 0) {
             continue;
@@ -1168,71 +1209,18 @@ void CIRGen::generate_global_constructors() {
         current_function_ = previous_function;
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
-        destructors.push_back(function);
+        ordered_global_destructors.push_back({info.order, function});
+        global_array_dtors[info_index] = function;
     }
-    for (const auto& [global, record] : local_static_dtors_) {
-        if (!global || !record) {
+    // Fill the placeholder wrappers created when a block-scope static
+    // declaration was lowered. Registration happens at that declaration's guard,
+    // so only constructed statics enter the runtime reverse-order list.
+    for (const auto& info : static_local_cleanups_) {
+        if (!info.wrapper || !info.global || !info.destructor ||
+            !info.element || info.count == 0) {
             continue;
         }
-        ir::Function* destructor = nullptr;
-        for (auto* current = record; current != nullptr;
-             current = current->base && current->base->record
-                           ? current->base->record.get()
-                           : nullptr) {
-            const auto methods = class_methods_.find(current->tag);
-            if (methods == class_methods_.end()) {
-                continue;
-            }
-            const auto found = methods->second.find("~" + current->tag);
-            if (found != methods->second.end()) {
-                destructor = found->second;
-                break;
-            }
-        }
-        if (!destructor) {
-            continue;
-        }
-        auto* function = module_->add_function(
-            "__krc_static_dtor_" + std::to_string(destructor_index++),
-            void_function, ir::Linkage::Internal, false);
-        const auto previous_function = current_function_;
-        const auto previous_class = current_class_;
-        auto* previous_block = builder_.insert_block();
-        const auto previous_scopes = std::move(scopes_);
-        scopes_.clear();
-        current_function_ = function;
-        current_class_ = nullptr;
-        begin_synthesized_body(function);
-        auto* entry = function->add_block("entry");
-        builder_.reset_value_names();
-        builder_.set_insert_point(entry);
-        push_scope();
-        auto* self = static_cast<ir::Value*>(global);
-        if (self->type != destructor->type->parameters[0]) {
-            self = builder_.create(ir::Opcode::BitCast,
-                                   destructor->type->parameters[0], {self},
-                                   "static.dtor.this");
-        }
-        create_call_instruction(destructor, {self}, nullptr, "static.dtor");
-        builder_.create_ret(nullptr);
-        end_synthesized_body();
-        scopes_ = std::move(previous_scopes);
-        current_function_ = previous_function;
-        current_class_ = previous_class;
-        builder_.set_insert_point(previous_block);
-        destructors.push_back(function);
-    }
-    // A static-local array is constructed on first execution of its
-    // declaration, after every namespace-scope object, and is destroyed before
-    // the globals at program exit.
-    for (const auto& info : static_array_dtors_) {
-        if (!info.global || !info.destructor || !info.element ||
-            info.count == 0) {
-            continue;
-        }
-        auto* function = module_->add_function(
-            "__krc_static_array_dtor_" + std::to_string(destructor_index++),
-            void_function, ir::Linkage::Internal, false);
+        auto* function = info.wrapper;
         const auto previous_function = current_function_;
         const auto previous_class = current_class_;
         auto* previous_block = builder_.insert_block();
@@ -1254,7 +1242,16 @@ void CIRGen::generate_global_constructors() {
         current_function_ = previous_function;
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
-        destructors.push_back(function);
+    }
+    // Destruction is the exact reverse of the dynamic initialization order.
+    std::stable_sort(
+        ordered_global_destructors.begin(),
+        ordered_global_destructors.end(),
+        [](const auto& left, const auto& right) {
+            return left.first < right.first;
+        });
+    for (const auto& entry : ordered_global_destructors) {
+        destructors.push_back(entry.second);
     }
 
     auto* init_function = module_->add_function(
@@ -1271,20 +1268,59 @@ void CIRGen::generate_global_constructors() {
     builder_.reset_value_names();
     builder_.set_insert_point(entry);
     push_scope();
-    for (auto* constructor : constructors) {
-        create_call_instruction(constructor, {}, nullptr, "init.global");
+    // One action list in declaration order: single-object constructors, array
+    // constructor loops and run-time aggregate/scalar initializers all join the
+    // same ordering, so destruction (the reverse list) is exact.
+    struct GlobalInitAction {
+        std::uint64_t order = 0;
+        int kind = 0;  // 0 = single ctor, 1 = array ctor, 2 = initializer
+        std::size_t index = 0;
+    };
+    std::vector<GlobalInitAction> init_actions;
+    for (std::size_t index = 0; index < global_ctors_.size(); ++index) {
+        if (ctor_functions[index] != nullptr) {
+            init_actions.push_back(
+                {global_ctors_[index].order, 0, index});
+        }
     }
-    for (const auto& info : global_initializers_) {
-        if (!info.global || !info.expression) {
+    for (std::size_t index = 0; index < global_arrays_.size(); ++index) {
+        if (array_ctor_functions[index] != nullptr) {
+            init_actions.push_back(
+                {global_arrays_[index].order, 1, index});
+        }
+    }
+    for (std::size_t index = 0; index < global_initializers_.size(); ++index) {
+        if (global_initializers_[index].global &&
+            global_initializers_[index].expression) {
+            init_actions.push_back(
+                {global_initializers_[index].order, 2, index});
+        }
+    }
+    std::stable_sort(
+        init_actions.begin(), init_actions.end(),
+        [](const GlobalInitAction& left, const GlobalInitAction& right) {
+            return left.order < right.order;
+        });
+    for (const auto& action : init_actions) {
+        if (action.kind == 0) {
+            create_call_instruction(ctor_functions[action.index], {},
+                                    nullptr, "init.global");
             continue;
         }
+        if (action.kind == 1) {
+            create_call_instruction(array_ctor_functions[action.index], {},
+                                    nullptr, "init.array");
+            continue;
+        }
+        const auto& info = global_initializers_[action.index];
         if (info.expression->kind == frontend::AstKind::InitializerList ||
             (info.expression->kind == frontend::AstKind::ExpressionStatement &&
              info.global->element_type &&
              (info.global->element_type->kind == ir::TypeKind::Struct ||
               info.global->element_type->kind == ir::TypeKind::Union ||
               info.global->element_type->kind == ir::TypeKind::Array))) {
-            if (emit_constant_global_initializer(*info.expression, info.global)) {
+            if (emit_constant_global_initializer(*info.expression,
+                                                 info.global)) {
                 continue;
             }
             emit_initializer(*info.expression, info.global,
@@ -1312,9 +1348,11 @@ void CIRGen::generate_global_constructors() {
             const auto string_type = module_->types().array_type(
                 module_->types().int_type(8, true), text.size());
             auto* string_global = module_->add_global(
-                ".str." + std::to_string(string_counter_++), string_type, true, 1);
+                ".str." + std::to_string(string_counter_++), string_type, true,
+                1);
             string_global->initializer = module_->constant_data_array(
-                string_type, std::vector<std::uint8_t>(text.begin(), text.end()));
+                string_type,
+                std::vector<std::uint8_t>(text.begin(), text.end()));
             info.global->initializer = module_->constant_address_array(
                 info.global->element_type, {string_global});
             continue;
@@ -1335,7 +1373,7 @@ void CIRGen::generate_global_constructors() {
     builder_.set_insert_point(previous_block);
 
     ir::Function* destroy_function = nullptr;
-    if (!destructors.empty()) {
+    if (!destructors.empty() || !static_local_cleanups_.empty()) {
         destroy_function = module_->add_function(
             "__krc_destroy_globals", void_function, ir::Linkage::Internal,
             false);
@@ -1351,6 +1389,61 @@ void CIRGen::generate_global_constructors() {
         builder_.reset_value_names();
         builder_.set_insert_point(destroy_entry);
         push_scope();
+        if (static_cleanup_head_) {
+            const auto byte_type = module_->types().int_type(8, false);
+            const auto byte_pointer =
+                module_->types().pointer_type(byte_type);
+            const auto node_type =
+                module_->types().array_type(byte_pointer, 2);
+            auto* cursor = builder_.create_alloca(
+                byte_pointer, 0, "static.cleanup.cursor");
+            auto* initial = builder_.create_load(
+                byte_pointer, static_cleanup_head_, false, 0,
+                "static.cleanup.start");
+            builder_.create_store(initial, cursor);
+            auto* condition = destroy_function->add_block(
+                "static.cleanup.cond");
+            auto* body = destroy_function->add_block("static.cleanup.body");
+            auto* done = destroy_function->add_block("static.cleanup.done");
+            emit_branch(condition);
+            builder_.set_insert_point(condition);
+            auto* current = builder_.create_load(
+                byte_pointer, cursor, false, 0, "static.cleanup.current");
+            auto* null = module_->constant_null(byte_pointer);
+            auto* compare = builder_.create_icmp(
+                ir::ICmpPredicate::Ne, current, null, "static.cleanup.cmp");
+            emit_conditional_branch(compare, body, done);
+            builder_.set_insert_point(body);
+            auto* node = builder_.create(
+                ir::Opcode::BitCast,
+                module_->types().pointer_type(node_type), {current},
+                "static.cleanup.node");
+            const auto zero = module_->constant_int(int_type(), 0);
+            const auto one = module_->constant_int(int_type(), 1);
+            auto* function_slot = builder_.create_gep(
+                node_type, node, {zero, zero}, false,
+                "static.cleanup.fn.slot");
+            function_slot->type =
+                module_->types().pointer_type(byte_pointer);
+            auto* function_bytes = builder_.create_load(
+                byte_pointer, function_slot, false, 0,
+                "static.cleanup.fn");
+            auto* function = builder_.create(
+                ir::Opcode::BitCast,
+                module_->types().pointer_type(void_function),
+                {function_bytes}, "static.cleanup.fn.ptr");
+            create_call_instruction(function, {}, nullptr,
+                                    "static.cleanup.call");
+            auto* next_slot = builder_.create_gep(
+                node_type, node, {zero, one}, false,
+                "static.cleanup.next.slot");
+            next_slot->type = module_->types().pointer_type(byte_pointer);
+            auto* next = builder_.create_load(
+                byte_pointer, next_slot, false, 0, "static.cleanup.next");
+            builder_.create_store(next, cursor);
+            emit_branch(condition);
+            builder_.set_insert_point(done);
+        }
         for (auto destructor = destructors.rbegin();
              destructor != destructors.rend(); ++destructor) {
             create_call_instruction(*destructor, {}, nullptr, "destroy.global");
@@ -1361,6 +1454,28 @@ void CIRGen::generate_global_constructors() {
         current_function_ = previous_destroy_function;
         current_class_ = previous_destroy_class;
         builder_.set_insert_point(previous_destroy_block);
+    }
+
+    if (!defines_main && has_constructor_globals) {
+        const auto entry_type = module_->types().array_type(int_type(), 1);
+        const auto entry_alignment =
+            static_cast<std::uint32_t>(profile_.pointer_bits / 8);
+        const auto add_entry = [&](const std::string& name,
+                                   ir::Function* target,
+                                   ir::GlobalSection section) {
+            auto* entry = module_->add_global(name, entry_type, true,
+                                              entry_alignment);
+            entry->internal = true;
+            entry->section = section;
+            entry->initializer = module_->constant_address_array(
+                entry_type, {target});
+        };
+        add_entry("__krc_init_array_entry", init_function,
+                  ir::GlobalSection::InitArray);
+        if (destroy_function) {
+            add_entry("__krc_fini_array_entry", destroy_function,
+                      ir::GlobalSection::FiniArray);
+        }
     }
 
     const auto main_entry = functions_.find("main");
@@ -2892,6 +3007,68 @@ void CIRGen::record_defaults(ir::Function* function,
     }
 }
 
+std::vector<const frontend::AstNode*> CIRGen::call_defaults(
+    ir::Function* function) const {
+    if (!function || !function->type) {
+        return {};
+    }
+    const auto ast_type = function_ast_types_.find(function);
+    const auto recorded = function_defaults_.find(function);
+    if (ast_type == function_ast_types_.end() || !ast_type->second ||
+        ast_type->second->kind != frontend::TypeKind::Function) {
+        return recorded == function_defaults_.end()
+                   ? std::vector<const frontend::AstNode*>{}
+                   : recorded->second;
+    }
+    const auto& explicit_parameters = ast_type->second->parameters;
+    std::vector<const frontend::AstNode*> defaults(explicit_parameters.size(),
+                                                   nullptr);
+    if (recorded != function_defaults_.end()) {
+        for (std::size_t index = 0;
+             index < defaults.size() && index < recorded->second.size();
+             ++index) {
+            defaults[index] = recorded->second[index];
+        }
+    }
+    // A default argument may be written only on the class declaration, while
+    // the body is an out-of-line definition that cannot repeat it. Sema keeps
+    // the declaration defaults on the RecordMethod; fill any gap from there.
+    const auto owner = function_classes_.find(function);
+    const auto source_name = function_source_names_.find(function);
+    if (owner != function_classes_.end() && owner->second &&
+        source_name != function_source_names_.end()) {
+        const frontend::RecordInfo& record = *owner->second;
+        const bool constructor = source_name->second == record.tag;
+        const std::string constructor_prefix = record.tag + "#";
+        const std::string signature = overload_signature_key(ast_type->second);
+        for (const auto& method : record.methods) {
+            if (!method.type ||
+                method.type->kind != frontend::TypeKind::Function ||
+                method.type->parameters.size() != explicit_parameters.size()) {
+                continue;
+            }
+            const bool name_matches =
+                constructor
+                    ? method.name == record.tag ||
+                          method.name.rfind(constructor_prefix, 0) == 0
+                    : method.name == source_name->second;
+            if (!name_matches ||
+                overload_signature_key(method.type) != signature) {
+                continue;
+            }
+            for (std::size_t index = 0;
+                 index < defaults.size() && index < method.default_arguments.size();
+                 ++index) {
+                if (defaults[index] == nullptr) {
+                    defaults[index] = method.default_arguments[index];
+                }
+            }
+            break;
+        }
+    }
+    return defaults;
+}
+
 ir::Function* CIRGen::select_constructor(
     const std::string& tag, std::size_t argument_count, int reference_mode,
     const std::vector<const frontend::AstNode*>* arguments) const {
@@ -2955,7 +3132,18 @@ ir::Function* CIRGen::select_constructor(
         const auto total = function->type->parameters.size() - 1;
         std::size_t defaults = 0;
         const auto ast_type = function_ast_types_.find(function);
-        if (ast_type != function_ast_types_.end() && ast_type->second) {
+        const auto declared_defaults = call_defaults(function);
+        if (declared_defaults.size() == total) {
+            // Count the trailing defaults available at the call site, not only
+            // the ones spelled on this declarator: an out-of-line definition
+            // cannot repeat the class declaration's defaults.
+            for (std::size_t index = total; index > 0; --index) {
+                if (declared_defaults[index - 1] == nullptr) {
+                    break;
+                }
+                ++defaults;
+            }
+        } else if (ast_type != function_ast_types_.end() && ast_type->second) {
             defaults = ast_type->second->default_argument_count;
         }
         const auto required = total >= defaults ? total - defaults : 0;
@@ -2988,10 +3176,16 @@ ir::Function* CIRGen::select_constructor(
         }
         // `ranged` is the default-argument match, and it too honours the mode: a
         // caller that says the argument is a reference has already ruled out every
-        // constructor whose parameter is not one.
-        if (reference_mode == 0 && argument_count >= required &&
-            argument_count <= total) {
-            ranged = function;
+        // constructor whose parameter is not one. This is what lets a copy
+        // constructor with an additional defaulted parameter be selected for
+        // `T copy(original)`.
+        if (argument_count >= required && argument_count <= total) {
+            if (reference_mode == 0 ||
+                (reference_mode == 1 && reference_parameter &&
+                 !rvalue_parameter) ||
+                (reference_mode == 2 && rvalue_parameter)) {
+                ranged = function;
+            }
         }
     }
     if (fallback) {
@@ -3337,6 +3531,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
     if (external) {
         return;
     }
+    const auto global_order = next_global_order_++;
     // C++ value/list-initialisation of a scalar or pointer arrives as an empty
     // or one-element brace list: `T x{}` and `T x = {}` are zero, `T x{v}` and
     // `T x = {v}` initialise from the single element. Records, unions and arrays
@@ -3369,7 +3564,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         // they did when the image was folded from `global_initializers_`. The
         // initializer itself is already static data and the marker emits no
         // store.
-        global_initializers_.push_back({global, nullptr});
+        global_initializers_.push_back({global, nullptr, global_order});
         return;
     }
     // A file-scope array of class records is constructed and destroyed at run
@@ -3380,24 +3575,29 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
     // `global_initializers_`; this registration supplies the default-element
     // construction of a bare declaration and the exit-time destruction in every
     // case.
-    if (type->kind == ir::TypeKind::Array && type->element &&
-        type->element->kind == ir::TypeKind::Struct && type->count > 0) {
-        const auto record = ir_records_.find(type->element);
-        if (record != ir_records_.end() && record->second) {
-            ir::Function* constructor = nullptr;
-            if (initializer == nullptr) {
-                constructor = ensure_default_constructor(record->second);
-            }
-            ir::Function* destructor =
-                ensure_member_destructor(record->second);
-            if (constructor != nullptr || destructor != nullptr) {
-                GlobalArrayInfo info;
-                info.global = global;
-                info.default_constructor = constructor;
-                info.destructor = destructor;
-                info.element = type->element;
-                info.count = type->count;
-                global_arrays_.push_back(std::move(info));
+    if (type->kind == ir::TypeKind::Array) {
+        ir::TypePtr element;
+        std::uint64_t count = 0;
+        if (flatten_record_array(type, element, count)) {
+            const auto record = ir_records_.find(element);
+            if (record != ir_records_.end() && record->second) {
+                ir::Function* constructor = nullptr;
+                if (initializer == nullptr) {
+                    constructor =
+                        ensure_default_constructor(record->second);
+                }
+                ir::Function* destructor =
+                    ensure_member_destructor(record->second);
+                if (constructor != nullptr || destructor != nullptr) {
+                    GlobalArrayInfo info;
+                    info.global = global;
+                    info.default_constructor = constructor;
+                    info.destructor = destructor;
+                    info.element = element;
+                    info.count = count;
+                    info.order = global_order;
+                    global_arrays_.push_back(std::move(info));
+                }
             }
         }
     }
@@ -3438,6 +3638,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             info.record = frontend_type->record.get();
             info.arguments.push_back(argument);
             info.copy_construct = true;
+            info.order = global_order;
             global_ctors_.push_back(std::move(info));
             return;
         }
@@ -3460,6 +3661,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             info.arguments.push_back(argument.get());
         }
         if (select_constructor(info.record->tag, info.arguments)) {
+            info.order = global_order;
             global_ctors_.push_back(std::move(info));
             return;
         }
@@ -3514,6 +3716,13 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             info.global = global;
             info.record = frontend_type->record.get();
             info.default_construct = !has_constructor;
+            if (!has_constructor &&
+                is_aggregate_record(*frontend_type->record) && initializer &&
+                (initializer->kind == frontend::AstKind::InitializerList ||
+                 initializer->kind == frontend::AstKind::ExpressionStatement)) {
+                info.aggregate_initializer = initializer;
+            }
+            info.order = global_order;
             global_ctors_.push_back(std::move(info));
             return;
         }
@@ -3528,6 +3737,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             info.arguments.push_back(argument.get());
         }
         if (select_constructor(info.record->tag, info.arguments)) {
+            info.order = global_order;
             global_ctors_.push_back(std::move(info));
             return;
         }
@@ -3551,12 +3761,12 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
     }
     if (type->kind == ir::TypeKind::Struct && initializer &&
         initializer->kind == frontend::AstKind::InitializerList) {
-        global_initializers_.push_back({global, initializer});
+        global_initializers_.push_back({global, initializer, global_order});
         return;
     }
     if (type->kind == ir::TypeKind::Array && initializer &&
         initializer->kind == frontend::AstKind::InitializerList) {
-        global_initializers_.push_back({global, initializer});
+        global_initializers_.push_back({global, initializer, global_order});
         return;
     }
     // A record or array brace initializer that did not fold (a non-constant
@@ -3568,7 +3778,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         (type->kind == ir::TypeKind::Struct ||
          type->kind == ir::TypeKind::Union ||
          type->kind == ir::TypeKind::Array)) {
-        global_initializers_.push_back({global, initializer});
+        global_initializers_.push_back({global, initializer, global_order});
         return;
     }
     // A floating-point scalar global is data, not a zero fill plus a run-time
@@ -3584,7 +3794,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
                 module_->constant_data_array(type, std::move(image));
             return;
         }
-        global_initializers_.push_back({global, initializer});
+        global_initializers_.push_back({global, initializer, global_order});
         return;
     }
     // A scalar constant of a different arithmetic type converts when the object
@@ -3600,7 +3810,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             global->initializer = module_->constant_int(type, integer_value);
             return;
         }
-        global_initializers_.push_back({global, initializer});
+        global_initializers_.push_back({global, initializer, global_order});
         return;
     }
     switch (initializer->kind) {
@@ -3626,7 +3836,7 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
                 global->constant = true;
                 break;
             }
-            global_initializers_.push_back({global, initializer});
+            global_initializers_.push_back({global, initializer, global_order});
             break;
         }
         error(initializer->location, "global initializer is not supported yet");

@@ -607,8 +607,8 @@ KRDBG_TEST(kr32_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0001'0000U);
-        CHECK_EQ(code->reserved, 0x026CU);
-        CHECK_EQ(code->used, 0x026CU);
+        CHECK_EQ(code->reserved, 0x02CCU);
+        CHECK_EQ(code->used, 0x02CCU);
         CHECK(code->used_known);
     }
 
@@ -616,7 +616,7 @@ KRDBG_TEST(kr32_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(data != nullptr);
     if (data != nullptr) {
         CHECK(data->role == krdbg::MemoryRole::Data);
-        CHECK_EQ(data->base, 0x0001'026CU);
+        CHECK_EQ(data->base, 0x0001'02CCU);
         CHECK_EQ(data->reserved, 0x2CU);  // .data 4 + .cpp_except 40
         CHECK_EQ(data->used, 0x2CU);
         CHECK(data->used_known);

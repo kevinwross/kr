@@ -16,6 +16,7 @@ Approved 2026-12-19. These are the static 1440×937 mockups for
 
 Notes: colours follow `debugger/src/ui/theme.h`; fonts are Segoe UI/Cascadia Mono
 approximations of the app's embedded faces; sample data (formtest, recents, map
-addresses) is illustrative. The "Minimal printf" row is an example-only catalog
-group — no real variant ships in this phase. The original working copies and
+addresses) is illustrative. The "Minimal printf" row corresponds to the real
+KR216 `printf` catalog group: `printf-standard` is the default full formatter
+and `printf-minimal` the compact subset. The original working copies and
 generator remain under the untracked `build/ui-mockups/` directory.

@@ -71,6 +71,18 @@ private:
     void collect_class_methods(const frontend::AstNode& specifiers);
     void collect_out_of_line_method(const frontend::AstNode& definition);
     void record_defaults(ir::Function* function, const frontend::AstNode& declarator);
+    // The trailing default-argument expressions a call to `function` must
+    // supply, aligned with its explicit parameters (a method's implicit `this`
+    // is excluded). A definition's declarator and the declaration defaults Sema
+    // recorded on the class are merged: an out-of-line definition cannot repeat
+    // the defaults its class declared.
+    [[nodiscard]] std::vector<const frontend::AstNode*> call_defaults(
+        ir::Function* function) const;
+    // Emits the omitted trailing arguments of a direct call, evaluating each
+    // default at this call site with the earlier parameters in scope, so the
+    // caller passes the full parameter list the IR verifier requires.
+    void append_default_arguments(ir::Function* function,
+                                  std::vector<ir::Value*>& arguments);
     [[nodiscard]] ir::Function* select_constructor(
         const std::string& tag, std::size_t argument_count,
         int reference_mode = 0,
@@ -315,6 +327,10 @@ private:
     [[nodiscard]] bool record_has_user_copy_constructor(
         const frontend::RecordInfo& record) const;
     [[nodiscard]] bool record_needs_destructor(const frontend::RecordInfo& record) const;
+    // Whether `record` can be aggregate-initialized: no declared constructor,
+    // no virtual dispatch, and every direct base is itself an aggregate.
+    // A destructor does not stop aggregate initialization.
+    [[nodiscard]] bool is_aggregate_record(const frontend::RecordInfo& record) const;
     // The front-end type of `callee`'s parameter `index`, or null when the callee
     // has no recorded declaration type (an external or synthesized entry).
     [[nodiscard]] frontend::TypePtr frontend_parameter_type(ir::Function* callee,
@@ -489,6 +505,19 @@ private:
     [[nodiscard]] ir::BasicBlock* owned_landing_pad(ir::BasicBlock* pad) const;
     // Runs a list of cleanups in the given (already reverse-declaration) order.
     void emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups);
+    // Flattens a possibly nested array of records to its leaf record type and
+    // total element count (zero when the array does not contain records).
+    [[nodiscard]] bool flatten_record_array(ir::TypePtr type,
+                                            ir::TypePtr& element,
+                                            std::uint64_t& count) const;
+    // Constructs every flattened element through a flat array view of `base`.
+    void emit_array_constructors(ir::Value* base, ir::TypePtr type,
+                                 ir::TypePtr element, std::uint64_t count,
+                                 ir::Function* constructor,
+                                 const std::string& name);
+    // Registers `wrapper` in the per-translation-unit reverse-order static-local
+    // cleanup list; emitted only where the declaration executes.
+    void emit_static_cleanup_registration(ir::Function* wrapper);
     // Destroys the function's parameter objects, last-declared first. They are
     // the outermost automatic objects, so they are destroyed after every local
     // and with the caller's landing pad, never a pad in this frame: a destructor
@@ -821,15 +850,23 @@ private:
         // selected by argument count (which cannot tell a copy initialiser from
         // a converting constructor).
         bool copy_construct = false;
+        // An aggregate record with default member initializers but no selected
+        // constructor still needs its explicit brace elements written at run
+        // time: the default-construct path would replace them with the member
+        // defaults. This names that brace initializer.
+        const frontend::AstNode* aggregate_initializer = nullptr;
+        // Declaration order among file-scope dynamic initialization and
+        // destruction actions.
+        std::uint64_t order = 0;
     };
     std::vector<GlobalCtorInfo> global_ctors_;
     struct GlobalInitInfo {
         ir::GlobalVariable* global = nullptr;
         const frontend::AstNode* expression = nullptr;
+        std::uint64_t order = 0;
     };
     std::vector<GlobalInitInfo> global_initializers_;
-    std::vector<std::pair<ir::GlobalVariable*, const frontend::RecordInfo*>>
-        local_static_dtors_;
+    std::uint64_t next_global_order_ = 0;
     // A file-scope array of class records whose elements need construction or
     // destruction at run time. `default_constructor` is null when the elements
     // need no construction (zero fill, or an initializer constructs them), and
@@ -840,19 +877,25 @@ private:
         ir::Function* destructor = nullptr;
         ir::TypePtr element;
         std::uint64_t count = 0;
+        std::uint64_t order = 0;
     };
     std::vector<GlobalArrayInfo> global_arrays_;
-    // Block-scope static arrays whose elements are destroyed at program exit.
-    // The array registers its destructor when its declaration is lowered; the
-    // synthesized `__krc_static_array_dtor_N` calls the element destructor for
-    // each element in `__krc_destroy_globals`.
-    struct StaticArrayDtorInfo {
+    // Block-scope static objects/arrays whose destructor is registered when
+    // control first passes their declaration. The synthesized wrapper runs the
+    // element destructor (or reverse array cleanup); the runtime linked list
+    // invokes wrappers in reverse construction order at exit.
+    struct StaticLocalCleanupInfo {
         ir::GlobalVariable* global = nullptr;
         ir::Function* destructor = nullptr;
         ir::TypePtr element;
-        std::uint64_t count = 0;
+        std::uint64_t count = 1;
+        ir::Function* wrapper = nullptr;
     };
-    std::vector<StaticArrayDtorInfo> static_array_dtors_;
+    std::vector<StaticLocalCleanupInfo> static_local_cleanups_;
+    std::uint64_t static_array_dtor_counter_ = 0;
+    std::uint64_t static_local_dtor_counter_ = 0;
+    ir::GlobalVariable* static_cleanup_head_ = nullptr;
+    std::uint64_t static_cleanup_node_counter_ = 0;
     void generate_global_constructors();
     // Read-only class metadata: _ZTS<tag> holds the name, _ZTI<tag> the
     // type_info, and _ZTV<tag> the vtable with the typeinfo address at word 0

@@ -84,7 +84,13 @@ A function or class template instance is named `<name>__<tag>` for each template
 - Varargs are stack-passed; `float` promotes to `double`; `va_list` points at the first variadic slot.
 - Static TLS in v1.0; dynamic TLS in v1.1. KR32 TP is R11; TCB layout is frozen here before codegen depends on it. KR16 has no TLS in v1.0.
 - Function-local statics use `__cxa_guard_acquire`/`release`/`abort` plus a completion flag.
-- Constructors use `.init_array`; destructors use `.fini_array` and/or `__cxa_atexit`; the linker provides the array bounds.
+- Constructors use `.init_array`, walked forward by startup before `main`;
+  destructors use `.fini_array` (walked backward after `main` returns) and/or
+  `__cxa_atexit`; the linker provides the array bounds. A non-main translation
+  unit with constructor-driven globals registers its per-TU initializer and
+  destructor there; the main unit keeps the `__krc_user_main` wrapper, whose
+  initializer runs after the init arrays and whose destructors run before the
+  fini walk ([ADR 0088](decisions/0088-cross-tu-global-init.md)).
 
 ## Attributes and versioning
 

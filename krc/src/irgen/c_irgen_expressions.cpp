@@ -4383,6 +4383,68 @@ CIRGen::Expression CIRGen::reference_result(ir::Value* call, ir::Function* calle
 CIRGen::Expression CIRGen::emit_by_value_argument(
     const frontend::AstNode& node, frontend::TypePtr frontend_parameter,
     ir::TypePtr ir_parameter) {
+    if (node.kind == frontend::AstKind::InitializerList) {
+        // A braced default argument has no value expression of its own: it is a
+        // list-initialisation of the parameter. Build the parameter object at
+        // the call site with the ordinary initializer lowering.
+        frontend::TypePtr target_frontend = frontend_parameter;
+        if (target_frontend && target_frontend->is_reference) {
+            target_frontend = target_frontend->element;
+        }
+        const auto target =
+            target_frontend ? map_type(target_frontend) : nullptr;
+        // The list-initialisation path below is the aggregate one. A class
+        // with a base or a declared constructor is not an aggregate; leave
+        // that shape to the ordinary expression path instead of writing its
+        // fields without running the constructor.
+        const bool aggregate_target = [&]() {
+            auto current = target_frontend;
+            while (current &&
+                   current->kind == frontend::TypeKind::Array) {
+                current = current->element;
+            }
+            if (!current) {
+                return false;
+            }
+            if (current->kind == frontend::TypeKind::Record) {
+                const auto& record = current->record;
+                return record && !record->base &&
+                       class_constructors_.find(record->tag) ==
+                           class_constructors_.end();
+            }
+            return current->kind != frontend::TypeKind::Function &&
+                   current->kind != frontend::TypeKind::Void;
+        }();
+        if (target && aggregate_target &&
+            target->kind != ir::TypeKind::Void) {
+            const bool reference_parameter =
+                frontend_parameter && frontend_parameter->is_reference;
+            auto* storage = builder_.create_alloca(target, 0, "argument.list");
+            emit_initializer(node, storage, target);
+            if (reference_parameter) {
+                ir::Value* pointer = storage;
+                if (ir_parameter && pointer->type != ir_parameter) {
+                    pointer = builder_.create(ir::Opcode::BitCast, ir_parameter,
+                                              {storage}, "argument.pointer");
+                }
+                return {pointer, pointer->type};
+            }
+            if (ir_parameter && ir_parameter->kind == ir::TypeKind::Pointer &&
+                ir_parameter->element &&
+                (ir_parameter->element->kind == ir::TypeKind::Struct ||
+                 ir_parameter->element->kind == ir::TypeKind::Union)) {
+                ir::Value* pointer = storage;
+                if (pointer->type != ir_parameter) {
+                    pointer = builder_.create(ir::Opcode::BitCast, ir_parameter,
+                                              {storage}, "argument.pointer");
+                }
+                return {pointer, pointer->type};
+            }
+            auto* loaded = builder_.create_load(
+                target, storage, false, 0, "argument.list.value");
+            return {loaded, target};
+        }
+    }
     // A reference parameter names the caller's object, so it is not a
     // parameter object: the reference-argument paths bind it, and a copy here
     // would duplicate a whole object for every call.
@@ -5193,7 +5255,7 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                         }
                         auto value = emit_by_value_argument(
                             *defaults->second[default_index],
-                            frontend_parameter_type(method, index),
+                            frontend_parameter_type(method, default_index),
                             index < method->type->parameters.size()
                                 ? method->type->parameters[index]
                                 : nullptr);
@@ -5409,7 +5471,7 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                 auto* constructor = select_constructor(
                     record->second->tag, conversion_arguments, 0);
                 if (constructor && constructor->type &&
-                    constructor->type->parameters.size() == 2) {
+                    constructor->type->parameters.size() >= 2) {
                     auto value = emit_expression(node);
                     if (value.value) {
                         value.value = promote(
@@ -5645,7 +5707,10 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                                                function_type->parameters[parameter],
                                                nullptr});
                 }
-                auto value = emit_expression(*defaults->second[index]);
+                auto value = emit_by_value_argument(
+                    *defaults->second[index],
+                    frontend_parameter_type(direct_function, index),
+                    function_type->parameters[index]);
                 pop_scope();
                 if (!value.value) {
                     break;
@@ -7170,11 +7235,80 @@ const ir::Function* CIRGen::known_callee(ir::Value* callee) const {
     return nullptr;
 }
 
+void CIRGen::append_default_arguments(ir::Function* function,
+                                      std::vector<ir::Value*>& arguments) {
+    if (!function || !function->type ||
+        function->type->kind != ir::TypeKind::Function) {
+        return;
+    }
+    const auto defaults = call_defaults(function);
+    if (defaults.empty()) {
+        return;
+    }
+    const auto& parameters = function->type->parameters;
+    const auto ast_type = function_ast_types_.find(function);
+    const std::size_t explicit_count =
+        ast_type != function_ast_types_.end() && ast_type->second
+            ? ast_type->second->parameters.size()
+            : defaults.size();
+    const std::size_t receiver =
+        parameters.size() > explicit_count ? parameters.size() - explicit_count
+                                           : 0;
+    if (arguments.size() < receiver || arguments.size() >= parameters.size()) {
+        return;
+    }
+    for (std::size_t index = arguments.size(); index < parameters.size();
+         ++index) {
+        const std::size_t default_index =
+            index >= receiver ? index - receiver : index;
+        if (default_index >= defaults.size() || !defaults[default_index]) {
+            break;
+        }
+        // A default argument may name the function's earlier parameters. Bind
+        // them to the already-emitted argument values in a temporary scope, as
+        // the direct-call default path does, so the expression resolves there
+        // rather than to a caller local of the same name.
+        push_scope();
+        for (std::size_t parameter = receiver; parameter < index; ++parameter) {
+            if (parameter >= arguments.size() ||
+                parameter >= function->parameters.size() ||
+                !function->parameters[parameter]) {
+                break;
+            }
+            const auto& parameter_name =
+                function->parameters[parameter]->name;
+            if (parameter_name.empty()) {
+                continue;
+            }
+            auto* slot = builder_.create_alloca(
+                parameters[parameter], 0,
+                parameter_name + ".default.arg");
+            builder_.create_store(arguments[parameter], slot);
+            declare_local(parameter_name,
+                          LocalBinding{slot, parameters[parameter], nullptr});
+        }
+        auto value = emit_by_value_argument(
+            *defaults[default_index],
+            frontend_parameter_type(function, default_index),
+            parameters[index]);
+        pop_scope();
+        if (!value.value) {
+            break;
+        }
+        arguments.push_back(
+            promote(value.value, value.type, parameters[index]));
+    }
+}
+
 ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
                                                  std::vector<ir::Value*> arguments,
                                                  ir::TypePtr result_type,
                                                  const std::string& name,
                                                  const ir::Function* noexcept_contract) {
+    if (callee != nullptr && callee->kind == ir::ValueKind::Function) {
+        append_default_arguments(static_cast<ir::Function*>(callee),
+                                 arguments);
+    }
     // Last-resort conversion for a by-value aggregate argument whose parameter
     // is a hidden pointer: the paths that know the argument's address build the
     // parameter object before they get here (ADR 0066). A record value that

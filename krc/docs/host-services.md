@@ -113,7 +113,8 @@ The KR216 runtime reaches the host through the `SYS` instruction (`targets/kr216
 R7 carries the call number, the arguments are in R2-R5, and the result comes back in R2. The
 staged header `<krc/display.h>` and `targets/kr216/runtime/display.c` wrap the display family;
 `targets/kr216/runtime/libc.c` wraps the file calls (`open`, `close`, `read`, `write`, `seek`)
-over the `__krc_file_*` trampolines in `syscalls.s`. There is no stdio file layer.
+over the `__krc_file_*` trampolines in `syscalls.s`; the same runtime builds the unbuffered
+`FILE` streams, `fprintf`/`vfprintf` and `dprintf`/`vdprintf` on those wrappers.
 
 | Call | Runtime wrapper | Arguments | Result |
 |---:|---|---|---|

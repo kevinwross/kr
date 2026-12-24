@@ -129,7 +129,7 @@ matching objects on the link line or `krld` reports the symbol as undefined. The
 |---|---|---|---|---|
 | KR32 | `targets/kr32/runtime/crt0.s` | `stage/sysroot/kr32/lib/libkrcrt.kro` | `targets/kr32/runtime/fileio.s`; `display.kro` and `display_call.s` (the SYS 60 common display) in `stage/sysroot/kr32/lib` | `targets/kr32/runtime/eh.s` |
 | KR232 | `targets/kr232/runtime/crt0.s` | built from `targets/kr232/runtime/libc.c` or `libc_full.c` | `targets/kr232/runtime/fileio_full.s` for the full library | `targets/kr232/runtime/eh.s` |
-| KR216 | `targets/kr216/runtime/crt0.s` | built from `targets/kr216/runtime/libc.c` | `targets/kr216/runtime/syscalls.s` and `targets/kr216/runtime/display.c` (the SYS 5 text display) | `targets/kr216/runtime/eh.s` |
+| KR216 | `targets/kr216/runtime/crt0.s` | built from `targets/kr216/runtime/libc.c` plus the catalog-selected `runtime/printf_standard.c` (default) or `runtime/printf_minimal.c` | `targets/kr216/runtime/syscalls.s` and `targets/kr216/runtime/display.c` (the SYS 5 text display) | `targets/kr216/runtime/eh.s` |
 
 On KR32, `display.kro` is compiled from `targets/kr32/runtime/display.c` and
 `display_call.s` is its trampoline; `cmake/LinkRuntime.cmake` adds both to every
@@ -672,9 +672,12 @@ width, not as a zero fill plus a later store, so a translation unit that never
 runs a global initialiser still reads the value. `float` is binary32 on KR32 and
 KR216 and binary64 on KR232. A block-scope
 static with a constant initialiser takes the same path. An initialiser that is
-not a constant expression keeps a run-time store in the `__krc_init_globals` of
-the translation unit that defines `main`, and a pointer initialised with a string
-literal or function address is stored as the relocated address.
+not a constant expression keeps a run-time store in its translation unit's
+`__krc_init_globals`; that translation unit's initializer runs before `main` and
+its destructors run after `main` returns. A non-main unit with a constructor
+global registers its initializer and destructor in `.init_array`/`.fini_array`;
+the `main` unit's wrapper keeps its own sequence. A pointer initialised with a
+string literal or function address is stored as the relocated address.
 
 Known limits:
 

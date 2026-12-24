@@ -422,6 +422,12 @@ public:
         error = "unknown target " + target;
         return false;
     }
+    // Bumped by a test to simulate the host invalidating its catalog inputs
+    // (project root/settings change or an overlay/base document edit).
+    mutable std::uint64_t catalog_generation_value = 0;
+    std::uint64_t catalog_generation() const override {
+        return catalog_generation_value;
+    }
     bool target_locked() const override { return target_locked_value; }
     bool load_project_build(const krdbg::ProjectBuildStatus& status,
                             std::string& error) override {
@@ -948,12 +954,15 @@ class TestScene {
 public:
     explicit TestScene(bool loaded, bool running = false,
                        bool kernel_supported = false, bool has_com = true,
-                       bool has_video = true, bool has_display = false)
+                       bool has_video = true, bool has_display = false,
+                       bool auto_continue = true)
         : host(kernel_supported) {
         // The scenes assert on interaction, so each tick advances the same small
         // slice they were written against; the application's default is larger.
         // The id is qualified like every aggregated setting.
         host.values.values["vm.time_slice"] = std::int64_t{10000};
+        host.values.values["ui.auto_continue"] = auto_continue;
+        host.values.origins["ui.auto_continue"] = krdbg::SettingOrigin::Default;
         auto target = std::make_unique<FakeTarget>(has_com, has_video, has_display);
         fake_target = target.get();
         session = std::make_unique<DebugSession>(

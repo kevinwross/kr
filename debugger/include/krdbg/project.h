@@ -42,17 +42,48 @@
 // add/exclude lists) are read-only: the `v1` namespace parses them for the
 // migration prompt and `convert_legacy_project` produces a v2 model for one
 // chosen target. v1 files are never overwritten or saved as v1.
+//
+// Version 3 is the multi-target document. It uses the `.krproj` extension and
+// is distinguished from the read-only version-1 legacy document by its
+// `version`. Shared fields live at the top level and `targets` holds one
+// profile per enabled target:
+//
+//   {
+//     "format": "krproj", "version": 3,
+//     "name": "formtest", "description": "", "build_root": ".krdbg/build",
+//     "sources": ["sources/main.cpp", "sources/formtest.cpp"],
+//     "targets": {
+//       "kr32":  { "optimization": "-O2", "listings": false,
+//                  "selections": {...}, "output": "", "entry": "", "base": "",
+//                  "far_calls": false, "include_paths": [], "defines": [],
+//                  "custom_objects": [] },
+//       "kr232": { ... }
+//     },
+//     "external": [], "build": null
+//   }
+//
+// A profile is resolved to the single-target Project view with
+// resolve_target_project() before it is built or edited; a v2 model is never
+// written as a v3 document and vice versa. Version-2 documents keep their
+// target extension (`.kr32proj`, `.kr216proj`, `.kr232proj`) and stay
+// single-target.
 namespace krdbg::project {
 
 // The v2 document format and version.
 inline constexpr std::string_view kProjectFormat = "krproj";
 inline constexpr std::uint32_t kProjectFormatVersion = 2;
 inline constexpr std::uint32_t kLegacyProjectFormatVersion = 1;
+// The multi-target document version. It lives in a `.krproj` file, the same
+// extension as the legacy version-1 document; the document's `version` is the
+// discriminator.
+inline constexpr std::uint32_t kMultiTargetProjectFormatVersion = 3;
 inline constexpr std::string_view kDefaultBuildRoot = ".krdbg/build";
 
 // A v1 document is `project.krproj` or `<name>.krproj`; `.krproj` is the legacy
-// extension and is only read for migration. New files use the target extension.
+// extension: version 1 is read-only migration input, version 3 is an active
+// multi-target project. New v2 files use the target extension.
 inline constexpr std::string_view kLegacyProjectExtension = ".krproj";
+inline constexpr std::string_view kMultiTargetProjectExtension = ".krproj";
 inline constexpr std::string_view kLegacyProjectFileName = "project.krproj";
 // The canonical document of a v2 project when the project has no name yet.
 inline constexpr std::string_view kDefaultProjectName = "project";
@@ -73,14 +104,29 @@ std::string_view project_extension_for(std::string_view target_id);
 // file name's extension; empty when the name is not a v2 project file.
 std::string_view target_for_project_extension(std::string_view extension_or_name);
 bool is_v2_project_file_name(std::string_view file_name);
+// `.krproj` with a name before the extension. The name alone does not say
+// whether the document is legacy v1 or multi-target v3; read the document's
+// version. Kept for the legacy-extension filters and migration prompt.
 bool is_legacy_project_file_name(std::string_view file_name);
-// True for either a target-extension file or a legacy `.krproj` file.
+// `.krproj` with a name before the extension. The extension is shared by
+// legacy v1 and multi-target v3; read the document's `version` to tell them
+// apart (project_document_version).
+bool is_multi_target_project_file_name(std::string_view file_name);
+// True for a target-extension file, a legacy `.krproj` or a multi-target
+// `.krproj`.
 bool is_project_file_name(std::string_view file_name);
 // `<name>` + the target's extension; empty when the target id is unknown.
 std::string project_file_name(std::string_view name, std::string_view target_id);
+// `<name>.krproj` (the default name when empty; an existing `.krproj` suffix
+// is not doubled).
+std::string multi_target_project_file_name(std::string_view name);
 // `<root>/<name><extension>` (portable form).
 std::string resolve_project_file(std::string_view root, std::string_view name,
                                  std::string_view target_id);
+// The integer `version` a project document declares, or nullopt when the text
+// is not a JSON object with a non-negative integer `version`. Reads only the
+// envelope: use v1/project/multi-target validation for the rest.
+std::optional<std::uint32_t> project_document_version(std::string_view json);
 
 // The optimization levels the compiler accepts. A project's `optimization` is
 // validated against its target catalog; these are the values a catalog may
@@ -165,6 +211,49 @@ struct Project {
 
     bool operator==(const Project&) const = default;
 };
+
+// --- Multi-target project model (v3) --------------------------------------
+
+// Everything that can differ between the targets of one version-3 project.
+// Paths are project-relative (or covered by a shared `external` entry),
+// selections are catalog item ids, and the defaults match the single-target
+// model so a profile with no fields is a valid default profile.
+struct TargetProfile {
+    std::string optimization = "-O2";
+    bool listings = false;
+    ProjectSelections selections;
+    std::string output;
+    std::string entry;
+    std::string base;
+    bool far_calls = false;
+    std::vector<std::string> include_paths;
+    std::vector<std::string> defines;
+    std::vector<std::string> custom_objects;
+
+    bool operator==(const TargetProfile&) const = default;
+};
+
+// A loaded version-3 multi-target document. `sources`, `external`, `build`,
+// `name`, `description` and `build_root` are shared by every target; `targets`
+// maps each enabled target id to its profile. Use resolve_target_project() to
+// get the single-target Project view the builder and editor consume.
+struct MultiTargetProject {
+    std::uint32_t version = kMultiTargetProjectFormatVersion;
+    std::string name;
+    std::string description;
+    std::string build_root = std::string(kDefaultBuildRoot);
+    std::vector<std::string> sources;
+    std::map<std::string, TargetProfile> targets;
+    std::vector<ExternalEntry> external;
+    std::optional<ExternalBuild> build;
+
+    bool operator==(const MultiTargetProject&) const = default;
+};
+
+// The target catalogs available to a multi-target document, keyed by target
+// id. A target with no entry is validated structurally only, exactly as a v2
+// project loaded without a catalog.
+using TargetCatalogMap = std::map<std::string, const TargetCatalog*>;
 
 // Diagnostics are stable: the code, field path and message are contract, not
 // decoration, so a test, the editor and the build view agree about a failure.
@@ -378,6 +467,14 @@ std::string resolve_output(const Project& project, std::string_view root = {});
 // The canonical v2 file for a project: `<root>/<resolve_name><extension>`.
 std::string resolve_project_file(const Project& project,
                                  std::string_view root);
+// The same shared-field resolution for a multi-target document: `name`, else
+// the root leaf, else "project"; `.krdbg/build` when unset; its canonical file
+// is `<root>/<resolve_name>.krproj`.
+std::string resolve_name(const MultiTargetProject& project,
+                         std::string_view root);
+std::string resolve_build_root(const MultiTargetProject& project);
+std::string resolve_project_file(const MultiTargetProject& project,
+                                 std::string_view root);
 
 // --- Catalog application, validation and retargeting ----------------------
 
@@ -412,6 +509,59 @@ Diagnostics validate_project(const Project& project, const TargetCatalog& catalo
 // catalog target is unknown or the target is unchanged.
 Diagnostics retarget_project(Project& project, const TargetCatalog& catalog);
 
+// --- Multi-target documents (v3): resolution, defaults and validation ------
+
+// True when the project has a profile for `target_id`.
+bool has_target_profile(const MultiTargetProject& project,
+                        std::string_view target_id);
+// The profiled target ids in canonical order (target_ids()); unknown ids
+// follow in map order so a malformed model can still be inspected.
+std::vector<std::string> target_profile_ids(const MultiTargetProject& project);
+
+struct TargetResolutionResult {
+    bool ok = false;
+    Project project;
+    Diagnostics diagnostics;
+};
+
+// The single-target view of `target`: shared fields copied, the target's
+// profile applied and `version` set to kProjectFormatVersion (2), so the result
+// is a valid single-target model for validate_project() and the builder. Fails
+// with InvalidTarget when `target` is unknown or has no profile. The view
+// carries no document identity: a multi-target project keeps its own `.krproj`
+// path.
+TargetResolutionResult resolve_target_project(const MultiTargetProject& project,
+                                              std::string_view target);
+
+// Extracts the per-target fields of a single-target Project (the inverse of
+// resolve_target_project for one target).
+TargetProfile target_profile_from_project(const Project& project);
+// Promotes a single-target Project to a one-profile version-3 document: shared
+// fields copied and `project.target`'s profile filled. An empty target yields a
+// document with no profiles (which validation rejects).
+MultiTargetProject multi_target_from_project(const Project& project);
+
+// Fills omitted selections for every profiled target whose catalog is in
+// `catalogs` (one-of defaults and default-marked many items), leaving other
+// targets and groups alone. A catalog for the wrong target is an error.
+Diagnostics apply_catalog_defaults(MultiTargetProject& project,
+                                   const TargetCatalogMap& catalogs);
+
+// Structural validation without catalogs: version, at least one profile, known
+// and non-duplicate target ids, shared sources/build root/external/build, and
+// every profile's paths, optimization, entry, base, defines and custom
+// objects. Profile field paths are rooted at `targets.<id>.`.
+Diagnostics validate_multi_target_project(const MultiTargetProject& project,
+                                           std::string_view root = {});
+
+// Structural plus catalog validation for every profiled target that has a
+// catalog in `catalogs`: optimization offered, listings support, source
+// extensions, selection rules. Defaults are not applied here; call
+// apply_catalog_defaults first (the JSON/load/save helpers do).
+Diagnostics validate_multi_target_project(const MultiTargetProject& project,
+                                           const TargetCatalogMap& catalogs,
+                                           std::string_view root = {});
+
 // --- JSON document ---------------------------------------------------------
 
 // Canonical pretty-printed JSON with fixed field order (format, version,
@@ -437,6 +587,28 @@ bool project_from_json(std::string_view json, Project& project,
 bool project_from_json(std::string_view json, const TargetCatalog& catalog,
                        Project& project, Diagnostics& diagnostics);
 
+// Canonical pretty-printed v3 JSON with fixed field order (format, version,
+// name, description, build_root, sources, targets, external, build). Profiles
+// are written in canonical target order with every field present
+// (optimization, listings, selections, output, entry, base, far_calls,
+// include_paths, defines, custom_objects) and `build: null` when absent, so a
+// loaded document round-trips byte-for-byte. Selection shapes come from the
+// catalog metadata recorded by apply_catalog_defaults (or the multi-element
+// heuristic without it), as in v2.
+std::string multi_target_project_to_json(const MultiTargetProject& project);
+
+// Parses and validates a v3 document. Without catalogs the structural rules
+// run and selections are kept as written. With catalogs, profiles whose target
+// has a catalog get defaults applied and full catalog validation. `project` is
+// only written on success.
+bool multi_target_project_from_json(std::string_view json,
+                                    MultiTargetProject& project,
+                                    Diagnostics& diagnostics);
+bool multi_target_project_from_json(std::string_view json,
+                                    const TargetCatalogMap& catalogs,
+                                    MultiTargetProject& project,
+                                    Diagnostics& diagnostics);
+
 // --- Discovery and file I/O ------------------------------------------------
 
 struct ProjectLocation {
@@ -448,17 +620,25 @@ struct ProjectLocation {
 
 struct DiscoveryResult {
     bool ok = false;
-    // True when the discovered file is a legacy `.krproj` document.
+    // True when the discovered file is a version-1 legacy `.krproj` document
+    // (read-only migration input).
     bool legacy = false;
+    // True when the discovered file is a version-3 multi-target `.krproj`
+    // document. Both flags are false for a v2 target-extension file.
+    bool multi_target = false;
     ProjectLocation location;
     Diagnostics diagnostics;
 };
 
 // Resolves the root and the document for a folder (or a project-file path).
-// Discovery prefers the single target-extension file; a legacy `.krproj` is
-// returned only when no v2 file exists. Two v2 files, or two legacy files, are
-// an error: a root may hold exactly one active project. A `.krproj` sitting
-// beside a v2 file is left in place (the v2 file wins).
+// A root may hold exactly one active project: a v2 target-extension file or a
+// version-3 `.krproj`. When no active project exists, a single legacy v1
+// `.krproj` is returned for migration. Two active files, or two legacy files,
+// are an error. A legacy `.krproj` sitting beside an active project is left in
+// place (the active project wins). The `.krproj` extension is shared by v1 and
+// v3, so a `.krproj` is classified by its document's `version`; an unreadable,
+// malformed or version-2 `.krproj` stays in the legacy slot so the loader can
+// report the precise problem.
 DiscoveryResult discover_project(std::string_view root_or_file);
 
 struct LoadResult {
@@ -467,8 +647,13 @@ struct LoadResult {
     // holds the read-only model the migration prompt converts. A v1 load never
     // counts as a v2 project and never modifies the file.
     bool legacy = false;
+    // True when the discovered file is a version-3 multi-target document.
+    // `multi_project` holds the document; `project` is the resolved target view
+    // when a target was supplied and empty otherwise.
+    bool multi_target = false;
     ProjectLocation location;
     Project project;
+    MultiTargetProject multi_project;
     v1::Project legacy_project;
     Diagnostics diagnostics;
 };
@@ -479,18 +664,56 @@ struct LoadResult {
 // structural rules run. A v1 document is parsed read-only and returned with
 // `legacy = true` regardless of the catalog (the caller converts it with the
 // chosen catalog).
+//
+// A version-3 multi-target document is returned with `multi_target = true` and
+// `multi_project` populated. `target` selects the profile: `project` is then
+// the resolved single-target view (validated against `catalog`, which must be
+// for that target) and `ok` is true. Without a target the load fails with
+// InvalidTarget but still fills `multi_project` so the caller can offer the
+// profiled targets. For a v2 document a non-empty `target` must equal the
+// document's target.
 LoadResult load_project(std::string_view root_or_file,
-                        const TargetCatalog* catalog = nullptr);
+                        const TargetCatalog* catalog = nullptr,
+                        std::string_view target = {});
+
+struct MultiTargetLoadResult {
+    bool ok = false;
+    ProjectLocation location;
+    MultiTargetProject project;
+    Diagnostics diagnostics;
+};
+
+// Loads and validates a version-3 `.krproj` document: version 3, the
+// multi-target extension, structural rules and, for every profiled target that
+// has a catalog in `catalogs`, catalog defaults plus catalog rules. A v1 legacy
+// document or a v2 target-extension file is refused (the caller chooses the
+// migration or single-target path instead).
+MultiTargetLoadResult load_multi_target_project(
+    std::string_view root_or_file, const TargetCatalogMap& catalogs = {});
 
 // Validates against the document's directory and writes it (creating the
 // directory). Refuses a path whose extension is not a v2 target extension, a
 // target/extension mismatch, a root that already holds another project file
-// (v2 or legacy), and an invalid model. With a catalog the full catalog
+// (v2, v3 or legacy), and an invalid model. With a catalog the full catalog
 // validation runs. On failure nothing is written.
 bool save_project_file(const std::string& path, const Project& project,
                        Diagnostics& diagnostics);
 bool save_project_file(const std::string& path, const Project& project,
                        const TargetCatalog& catalog, Diagnostics& diagnostics);
+
+// Validates against the document's directory and writes a version-3 `.krproj`.
+// Refuses any other extension, a root that already holds another project file,
+// an existing version-1 legacy document at the destination (it is read-only),
+// and an invalid model. With catalogs, defaults are applied to the profiled
+// targets that have one and full catalog validation runs. On failure nothing is
+// written.
+bool save_multi_target_project_file(const std::string& path,
+                                    const MultiTargetProject& project,
+                                    Diagnostics& diagnostics);
+bool save_multi_target_project_file(const std::string& path,
+                                    const MultiTargetProject& project,
+                                    const TargetCatalogMap& catalogs,
+                                    Diagnostics& diagnostics);
 
 // The `.bak` sibling a legacy conversion renames the v1 file to.
 std::string legacy_backup_path(std::string_view legacy_file);

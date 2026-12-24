@@ -45,7 +45,7 @@ function(kr216_compile source output)
 endfunction()
 
 set(runtime_objects)
-foreach(name crt0.s syscalls.s eh.s libc.c display.c)
+foreach(name crt0.s syscalls.s eh.s libc.c display.c printf_standard.c)
     kr216_compile("${RUNTIME}/${name}" "${WORK}/${name}.kro")
     list(APPEND runtime_objects "${WORK}/${name}.kro")
 endforeach()

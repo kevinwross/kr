@@ -425,6 +425,7 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
     # gaps.md G-021: the guest C file API. The fixture includes <unistd.h> and calls the
     # runtime's open/close/read/write/seek wrappers, so it cannot link without them; the
     # row runs it under a temporary --fs-root and checks the host file it wrote as well.
+    # The FILE streams are heap allocated, so even the GC image must retain malloc.
     add_test(NAME kr216_guest_file_io
         COMMAND ${CMAKE_COMMAND}
                 "-DKRC=${KRG_KRC}"
@@ -435,7 +436,7 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_file_io"
                 "-DEXPECT_EXIT=42"
                 "-DEXPECT_DISPLAY=file ok"
-                "-DREJECT_SYMBOLS=function malloc"
+                "-DEXPECT_SYMBOLS=function malloc"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/RunGuestFileIo.cmake)
         add_test(NAME kr216_guest_file_io_nogc
         COMMAND ${CMAKE_COMMAND}

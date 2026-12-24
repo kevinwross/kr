@@ -114,13 +114,15 @@ struct GlobalReporter {
 };
 
 /* Namespace-scope arrays: constructed by their constructors or an aggregate
- * initializer, destroyed at program exit after the static locals. */
+ * initializer, destroyed at program exit after the static locals. The reporter
+ * is declared first so reverse construction order destroys it after the arrays
+ * and its destructor observes the final counts. */
+GlobalReporter g_reporter;
 GlobalDefault g_default[17];
 GlobalArg g_args[3] = {GlobalArg(11), GlobalArg(12), GlobalArg(13)};
 GlobalAggregate g_aggregate[17] = {{1}, {2}};
 GlobalDmi g_dmi_dtor[17];
 GlobalDmiOnly g_dmi_only[17];
-GlobalReporter g_reporter;
 
 static int static_arrays() {
     int failures = 0;

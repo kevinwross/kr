@@ -38,7 +38,7 @@ function(compile_object source output)
 endfunction()
 
 set(objects)
-foreach(name crt0.s syscalls.s eh.s libc.c display.c)
+foreach(name crt0.s syscalls.s eh.s libc.c display.c printf_standard.c)
     compile_object("${runtime}/${name}" "${WORK}/${name}.kro")
     list(APPEND objects "${WORK}/${name}.kro")
 endforeach()

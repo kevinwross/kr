@@ -40,7 +40,8 @@ defaults `--source-root` to the current directory when it is not given.
 catalog examples and the target selector). `--kr216 FILE` loads an image on the
 command line without showing Home; the picker's default filter accepts `.kr216`
 images, C/C++/assembly sources and project documents, with the other VM images
-one filter away. kr216 has no boot/kernel group.
+one filter away. kr216 has no kernel/privilege split and deliberately has no
+boot/kernel group (owner-decided documented limitation, G-263(c)).
 
 ## Fixtures
 
@@ -169,7 +170,8 @@ kr232 and is what the fixtures' tests do.
 
 - **Source builds are wired.** `--load prog.c --target kr216` builds the source
   with `krc --target=kr216`, compiles the staged kr216 runtime
-  (`crt0.s`, `syscalls.s`, `eh.s`, `libc.c`, `display.c`) and links the objects
+  (`crt0.s`, `syscalls.s`, `eh.s`, `libc.c`, `display.c`, plus the catalog-selected
+  `printf_standard.c` or `printf_minimal.c`) and links the objects
   with `krld`, the same target table the compiler publishes. A target that is
   not `kr32`, `kr216` or `kr232` (kr16, kr64, a typo) is refused and the message
   names the supported targets. A prebuilt `.kr216` image still loads directly

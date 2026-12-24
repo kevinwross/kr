@@ -27,15 +27,19 @@ changes; each directory's README names the inputs.
 
 ## Pin
 
-KRCompiler `402cfaf` (item 4.14) installs:
+The installed KRCompiler prefix carries:
 
 ```text
 <prefix>/bin/krc
 <prefix>/bin/krld
-<prefix>/share/krc/sysroot/kr32/lib/{crt0.s,fileio.s,eh.s,display.kro,display_call.s,libkrcrt.kro}
-<prefix>/share/krc/sysroot/kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}
-<prefix>/share/krc/sysroot/kr232/lib/{crt0.s,...}
+<prefix>/share/krc/sysroot/<id>/...            headers and the runtime layout
+<prefix>/share/krc/targets/<id>/catalog.json   target option catalog
+<prefix>/share/krc/targets/<id>/runtime/...    catalog-relative runtime assets
 ```
+
+The target catalog and the assets it names are the build input for source
+builds as well as project builds; the debugger does not read a hard-coded
+runtime directory under the sysroot.
 
 Pass the installed prefix with `--toolchain <prefix>` or set
 `KRDBG_KRC_PREFIX`. `krdbg_host` validates `bin/krc`, `bin/krld` and the sysroot
@@ -53,8 +57,9 @@ remove the `krc-debug`/`krc-toolchain` package requirement.
 The repository-root collections are toolchain roots beside the installed prefix:
 `<repo>/bin` holds the Release `krc`, `krld`, `kr32`, `kr216` and `kr232`, and
 `<repo>/bin/debug` holds the Debug build. Each collection also stages
-`share/krc/sysroot`, so `<vm> dbg --load <source>` resolves the compiler, linker
-and sysroot beside it without `--toolchain`.
+`share/krc/sysroot` and `share/krc/targets`, so `<vm> dbg --load <source>`
+resolves the compiler, linker, sysroot and catalogs beside it without
+`--toolchain`.
 
 A default preset's `kr_bin` target fills its collection during `cmake --build`.
 The supported way to refresh the final set is `scripts/refresh-canonical-bins.ps1`
@@ -143,34 +148,41 @@ refusal is the same one `docs/projects.md` describes for the editor.
 
 ## Build recipes
 
-- KR32 C/C++: `krc --target=kr32 --sysroot=<prefix>/share/krc/sysroot -O0 -c
-  <source> -o <object>`, then `krld <object> <sysroot>/kr32/lib/crt0.s
-  <sysroot>/kr32/lib/fileio.s <sysroot>/kr32/lib/eh.s
-  <sysroot>/kr32/lib/libkrcrt.kro <sysroot>/kr32/lib/display.kro \
-  <sysroot>/kr32/lib/display_call.s -o <image> --base=0x10000 --entry=_start
-  --source-root=<root>`.
-- KR32 assembly: the same `krld` link with the `.s` input instead of an object;
-  the chain names `--target=kr32` when the program source is assembly.
-- KR232 C/C++: compile the source and the installed `kr232/lib/crt0.s` to KRO
-  objects, then link the packages in `kr232/lib` with `krld -o <image>.kr232
-  --entry=_start` and `--gc-sections` by default. A `.s` program is passed to
-  `krld` with `--target=kr232` so its own assembler parses it. A program that
-  needs file or console I/O first retries with `fileio_full`; one that needs
-  malloc, stdio or
-  the full file API recompiles wide and links `libc_full`, `fileio_full`, `eh`
-  and the far-call packages in `kr232/lib/debug-runtime/far`, the same package
-  set `BuildAndRunKr232` links with `FAR_PACKAGES=ON`. Both retry links inherit
-  the `ld.gc_sections` choice; an old prefix without the far packages fails the
-  full retry with an error naming that directory and asking to refresh the
-  toolchain prefix. A kr232 container records its own base, so the link takes no
-  `--base`.
-- KR216 C/C++: compile the source, compile the staged runtime
-  (`kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}`), then link the objects
-  with `krld -o <image>.kr216 --entry=_start` and no explicit `--target`. A `.s`
-  program has no compiled object to carry the target, so the chain passes
-  `--target=kr216` to `krld` for that link; a raw `.s` link would otherwise
-  default to the kr32 assembler. The host build chain drives this; a prebuilt
-  image still loads directly.
+Both build engines resolve runtime, package and library units from the installed
+target catalog (`share/krc/targets/<id>/catalog.json`) with the same rules
+([projects.md](projects.md), `docs/project-workflow-implementation.md` §4 and
+§8). A project build uses the project's `selections`; a single-source build has
+no project document, so it uses the catalog defaults: the default `runtime` item
+and every default item of the other non-boot groups, in catalog order. A source
+build never builds a boot kernel; that selection belongs to project builds.
+
+- Every catalog source unit compiles with `krc --target=<id> --sysroot=<sysroot>`.
+  A `.s` source unit with no far-call setting or compile flag is a direct
+  `krld` input (the shape a user `.s` source has); an object unit links as-is.
+  Source units honor the item/unit `far_calls` and compile flags.
+- Link order is runtime item units, the user source, then the selected library
+  item units, with `-o <image> --entry=<entry>` and the link options below.
+- `-O2` is left off the `krc` command line; a lower level is passed through.
+  `--gc-sections` is on by default for kr216 and kr232 and off for kr32; the
+  explicit `ld.gc_sections=false` opt-out is inherited by the retry link too.
+- `base` is passed to `krld` for kr32 only: a kr232 container records its own
+  base and a kr216 image is self-addressed, so their links take no `--base`
+  (a catalog runtime item's own `base` or `entry` still overrides).
+- A failed kr232 `standard` runtime link retries through the runtime item's
+  catalog `fallback` (`full`): the fallback item's units, the user source and
+  the selected library source units are recompiled with `--far-calls` and
+  relinked, exactly as `ProjectBuilder` does. The failed probe is dropped from
+  the visible build log when the retry succeeds. There is no staged
+  `debug-runtime/far` package directory in the recipe.
+- A single-source build writes `<cwd>/build/krdbg-host/<stem>.<target>` (and
+  `<image>.map` when `ld.map` is on); a project build keeps the project's
+  `<build_root>/<target>/<config>/` artifacts. Listings for a source build use
+  krc's `-l` beside each object; a project build uses `--listing=<path>` from
+  its `listings` setting.
+- Missing or invalid catalogs/assets fail with a diagnostic naming the catalog
+  path and the field/asset; a single-source build and a project build share the
+  same catalog-driven unit selection and ordering, so their images agree for the
+  same source and settings.
 
 The external settings contract is `krdbg_settings --describe-settings` and
 `krdbg_settings --settings <file.json>`.

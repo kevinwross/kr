@@ -669,6 +669,7 @@ void parse_unit(const Json& value, TargetCatalogUnit& unit,
                 json_type_name(value.type));
         return;
     }
+    unit.asset_root = directory.generic_string();
     report_unknown_fields(
         value,
         {"path", "kind", "far_calls", "entry", "base", "compile_flags"}, field,
@@ -1104,6 +1105,7 @@ void parse_examples(const Json& examples, TargetCatalog& catalog,
             continue;
         }
         example.path = normalized;
+        example.asset_root = directory.generic_string();
         catalog.examples.push_back(std::move(example));
     }
 }
@@ -1248,6 +1250,693 @@ void validate_references(const TargetCatalog& catalog,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Merged-catalog validation and overlay patching
+// ---------------------------------------------------------------------------
+
+std::vector<ParsedItem> parsed_items(const TargetCatalog& catalog) {
+    std::vector<ParsedItem> items;
+    for (std::size_t group_index = 0; group_index < catalog.groups.size();
+         ++group_index) {
+        const TargetCatalogGroup& group = catalog.groups[group_index];
+        for (std::size_t item_index = 0; item_index < group.items.size();
+             ++item_index) {
+            ParsedItem entry;
+            entry.group_index = group_index;
+            entry.item_index = item_index;
+            entry.item = group.items[item_index];
+            items.push_back(std::move(entry));
+        }
+    }
+    return items;
+}
+
+// Re-checks every invariant an overlay can break: ids, group shape, one-of
+// defaults, unit lists, memory ranges/overlaps, examples and cross references.
+// The base catalog was already validated when it was parsed; a merged catalog
+// is validated once after all layers have been applied so a higher-precedence
+// overlay can satisfy a lower-precedence overlay's reference.
+void validate_merged_catalog(const TargetCatalog& catalog,
+                             TargetCatalogDiagnostics& diagnostics) {
+    std::set<std::string> group_ids;
+    std::map<std::string, std::string> item_owner;
+    for (std::size_t group_index = 0; group_index < catalog.groups.size();
+         ++group_index) {
+        const TargetCatalogGroup& group = catalog.groups[group_index];
+        const std::string group_field = index_field("groups", group_index);
+        if (group.id.empty() || !is_identifier_text(group.id)) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, group_field + ".id",
+                "group id \"" + group.id + "\" is not a valid id");
+        } else if (!group_ids.insert(group.id).second) {
+            diagnostics.add_error(TargetCatalogCode::DuplicateGroup,
+                                  group_field + ".id",
+                                  "duplicate group id \"" + group.id + "\"");
+        }
+        if (group.label.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  group_field + ".label", "must not be empty");
+        }
+        if (group.section != "libraries" && group.section != "boot") {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, group_field + ".section",
+                "section \"" + group.section +
+                    "\" is not supported; use \"libraries\" or \"boot\"");
+        }
+        if (group.selection == TargetCatalogSelection::One && group.required &&
+            group.allow_none) {
+            diagnostics.add_error(
+                TargetCatalogCode::Conflict, group_field,
+                "a one-of group cannot be both required and allow_none");
+        }
+        if (group.selection == TargetCatalogSelection::Many &&
+            group.allow_none) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue,
+                group_field + ".allow_none",
+                "allow_none applies to one-of groups; a many group may already "
+                "be empty");
+        }
+        if (group.items.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  group_field + ".items",
+                                  "a group must offer at least one item");
+        }
+        std::size_t default_count = 0;
+        for (std::size_t item_index = 0; item_index < group.items.size();
+             ++item_index) {
+            const TargetCatalogItem& item = group.items[item_index];
+            const std::string item_field =
+                index_field(group_field + ".items", item_index);
+            if (item.is_default) {
+                ++default_count;
+            }
+            if (item.id.empty() || !is_identifier_text(item.id)) {
+                diagnostics.add_error(
+                    TargetCatalogCode::InvalidValue, item_field + ".id",
+                    "item id \"" + item.id +
+                        "\" may contain only letters, digits, '_', '-' and '.'");
+            } else {
+                const auto inserted = item_owner.emplace(item.id, group.id);
+                if (!inserted.second) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::DuplicateItem, item_field + ".id",
+                        "item id \"" + item.id +
+                            "\" is already used by group \"" +
+                            inserted.first->second +
+                            "\"; item ids must be unique across the catalog");
+                }
+            }
+            if (item.label.empty()) {
+                diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                      item_field + ".label",
+                                      "must not be empty");
+            }
+            if (item.units.empty()) {
+                diagnostics.add_error(
+                    TargetCatalogCode::InvalidValue, item_field + ".units",
+                    "an item must name at least one unit");
+            }
+            std::set<std::string> unit_paths;
+            for (std::size_t unit_index = 0; unit_index < item.units.size();
+                 ++unit_index) {
+                const TargetCatalogUnit& unit = item.units[unit_index];
+                if (!unit.path.empty() &&
+                    !unit_paths.insert(unit.path).second) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::DuplicateUnit,
+                        index_field(item_field + ".units", unit_index) + ".path",
+                        "duplicate unit \"" + unit.path + "\" in this item");
+                }
+            }
+            if (!item.entry.empty() && !valid_entry_symbol(item.entry)) {
+                diagnostics.add_error(
+                    TargetCatalogCode::InvalidValue, item_field + ".entry",
+                    "entry must be a symbol name without whitespace or control "
+                    "characters");
+            }
+            if (!item.base.empty()) {
+                std::uint64_t address = 0;
+                if (!parse_address(item.base, address)) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::InvalidValue, item_field + ".base",
+                        "base \"" + item.base +
+                            "\" is not a decimal or 0x hexadecimal address");
+                }
+            }
+        }
+        if (group.selection == TargetCatalogSelection::One &&
+            default_count > 1) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, group_field + ".items",
+                "a one-of group may mark at most one item as default (found " +
+                    std::to_string(default_count) + ")");
+        }
+    }
+
+    const unsigned bits = target_address_bits(catalog.target);
+    const std::uint64_t limit = bits == 0 ? 0 : (std::uint64_t{1} << bits);
+    std::set<std::string> region_ids;
+    for (std::size_t index = 0; index < catalog.memory_regions.size(); ++index) {
+        const TargetMemoryRegion& region = catalog.memory_regions[index];
+        const std::string field = index_field("memory.regions", index);
+        if (region.id.empty() || !is_identifier_text(region.id)) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, field + ".id",
+                "region id \"" + region.id +
+                    "\" may contain only letters, digits, '_', '-' and '.'");
+        } else if (!region_ids.insert(region.id).second) {
+            diagnostics.add_error(TargetCatalogCode::DuplicateRegion,
+                                  field + ".id",
+                                  "duplicate memory region id \"" + region.id +
+                                      "\"");
+        }
+        if (region.label.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".label", "must not be empty");
+        }
+        bool range_ok = region.size != 0;
+        if (!range_ok) {
+            diagnostics.add_error(TargetCatalogCode::InvalidRange,
+                                  field + ".size",
+                                  "a memory region must have a non-zero size");
+        } else if (limit != 0 &&
+                   (region.start >= limit || region.size > limit - region.start)) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidRange, field,
+                "region \"" + region.id + "\" exceeds the " +
+                    std::to_string(bits) + "-bit " + catalog.target +
+                    " address space");
+            range_ok = false;
+        }
+        if (range_ok) {
+            for (std::size_t previous = 0; previous < index; ++previous) {
+                const TargetMemoryRegion& other =
+                    catalog.memory_regions[previous];
+                if (other.kind != region.kind) {
+                    continue;
+                }
+                if (region.start < other.end() && other.start < region.end()) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::Overlap, field,
+                        "region \"" + region.id + "\" overlaps \"" + other.id +
+                            "\" in the same address space");
+                    break;
+                }
+            }
+        }
+    }
+
+    std::set<std::string> example_paths;
+    for (std::size_t index = 0; index < catalog.examples.size(); ++index) {
+        const TargetCatalogExample& example = catalog.examples[index];
+        const std::string field = index_field("examples", index);
+        if (example.label.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".label", "must not be empty");
+        }
+        if (example.path.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".path", "must not be empty");
+        } else if (!example_paths.insert(example.path).second) {
+            diagnostics.add_error(TargetCatalogCode::DuplicateExample,
+                                  field + ".path",
+                                  "duplicate example path \"" + example.path +
+                                      "\"");
+        }
+    }
+
+    validate_references(catalog, parsed_items(catalog), diagnostics);
+}
+
+void merge_overlay_item(TargetCatalogGroup& group, const Json& value,
+                        const std::string& field, const fs::path& asset_root,
+                        std::set<std::string>& seen_item_ids,
+                        TargetCatalogDiagnostics& diagnostics) {
+    if (value.type != Json::Type::Object) {
+        diagnostics.add_error(
+            TargetCatalogCode::WrongType, field,
+            std::string("item must be an object, not ") +
+                json_type_name(value.type));
+        return;
+    }
+    report_unknown_fields(
+        value,
+        {"id", "label", "description", "default", "fallback", "units",
+         "far_calls", "entry", "base", "requires", "conflicts"},
+        field, diagnostics);
+    std::string id;
+    if (!read_required_string(value, "id", id, field, diagnostics)) {
+        return;
+    }
+    if (!is_identifier_text(id)) {
+        diagnostics.add_error(
+            TargetCatalogCode::InvalidValue, field + ".id",
+            "item id \"" + id +
+                "\" may contain only letters, digits, '_', '-' and '.'");
+        return;
+    }
+    if (!seen_item_ids.insert(id).second) {
+        diagnostics.add_error(
+            TargetCatalogCode::DuplicateItem, field + ".id",
+            "duplicate item id \"" + id +
+                "\" in this overlay group");
+    }
+    TargetCatalogItem* existing = nullptr;
+    for (TargetCatalogItem& candidate : group.items) {
+        if (candidate.id == id) {
+            existing = &candidate;
+            break;
+        }
+    }
+    const bool is_new = existing == nullptr;
+    TargetCatalogItem item = is_new ? TargetCatalogItem{} : *existing;
+    item.id = id;
+
+    if (json_field(value, "label") != nullptr) {
+        optional_string(value, "label", item.label, field, diagnostics);
+        if (item.label.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".label", "must not be empty");
+        }
+    } else if (is_new) {
+        diagnostics.add_error(TargetCatalogCode::MissingField,
+                              field + ".label",
+                              "missing required field \"label\"");
+    }
+    optional_string(value, "description", item.description, field, diagnostics);
+    optional_bool(value, "default", item.is_default, field, diagnostics);
+    optional_string(value, "fallback", item.fallback, field, diagnostics);
+    optional_bool(value, "far_calls", item.far_calls, field, diagnostics);
+    optional_string(value, "entry", item.entry, field, diagnostics);
+    optional_string(value, "base", item.base, field, diagnostics);
+    optional_string_list(value, "requires", item.requires_items, field,
+                         diagnostics);
+    optional_string_list(value, "conflicts", item.conflicts, field,
+                         diagnostics);
+    if (!item.entry.empty() && !valid_entry_symbol(item.entry)) {
+        diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                              field + ".entry",
+                              "entry must be a symbol name without whitespace or "
+                              "control characters");
+    }
+    if (!item.base.empty()) {
+        std::uint64_t address = 0;
+        if (!parse_address(item.base, address)) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, field + ".base",
+                "base \"" + item.base +
+                    "\" is not a decimal or 0x hexadecimal address");
+        }
+    }
+
+    const Json* units = json_field(value, "units");
+    if (units == nullptr) {
+        if (is_new) {
+            diagnostics.add_error(TargetCatalogCode::MissingField,
+                                  field + ".units",
+                                  "missing required field \"units\"");
+        }
+    } else if (units->type != Json::Type::Array) {
+        diagnostics.add_error(TargetCatalogCode::WrongType, field + ".units",
+                              "\"units\" must be an array");
+    } else if (units->array.empty()) {
+        diagnostics.add_error(TargetCatalogCode::InvalidValue, field + ".units",
+                              "an item must name at least one unit");
+    } else {
+        std::vector<TargetCatalogUnit> parsed_units;
+        std::set<std::string> seen_paths;
+        for (std::size_t index = 0; index < units->array.size(); ++index) {
+            TargetCatalogUnit unit;
+            const std::string unit_field = index_field(field + ".units", index);
+            parse_unit(units->array[index], unit, unit_field, asset_root,
+                       diagnostics);
+            if (!unit.path.empty() && !seen_paths.insert(unit.path).second) {
+                diagnostics.add_error(
+                    TargetCatalogCode::DuplicateUnit, unit_field + ".path",
+                    "duplicate unit \"" + unit.path + "\" in this item");
+            }
+            parsed_units.push_back(std::move(unit));
+        }
+        item.units = std::move(parsed_units);
+    }
+
+    if (existing != nullptr) {
+        *existing = std::move(item);
+    } else {
+        group.items.push_back(std::move(item));
+    }
+}
+
+void merge_overlay_group(TargetCatalog& catalog, const Json& value,
+                         const std::string& field, const fs::path& asset_root,
+                         std::set<std::string>& seen_group_ids,
+                         TargetCatalogDiagnostics& diagnostics) {
+    if (value.type != Json::Type::Object) {
+        diagnostics.add_error(
+            TargetCatalogCode::WrongType, field,
+            std::string("group must be an object, not ") +
+                json_type_name(value.type));
+        return;
+    }
+    report_unknown_fields(
+        value,
+        {"id", "label", "section", "selection", "required", "allow_none",
+         "items"},
+        field, diagnostics);
+    std::string id;
+    if (!read_required_string(value, "id", id, field, diagnostics)) {
+        return;
+    }
+    if (!is_identifier_text(id)) {
+        diagnostics.add_error(
+            TargetCatalogCode::InvalidValue, field + ".id",
+            "group id \"" + id +
+                "\" may contain only letters, digits, '_', '-' and '.'");
+        return;
+    }
+    if (!seen_group_ids.insert(id).second) {
+        diagnostics.add_error(TargetCatalogCode::DuplicateGroup, field + ".id",
+                              "duplicate group id \"" + id +
+                                  "\" in this overlay document");
+    }
+    TargetCatalogGroup* existing = nullptr;
+    for (TargetCatalogGroup& candidate : catalog.groups) {
+        if (candidate.id == id) {
+            existing = &candidate;
+            break;
+        }
+    }
+    const bool is_new = existing == nullptr;
+    TargetCatalogGroup group = is_new ? TargetCatalogGroup{} : *existing;
+    group.id = id;
+
+    if (json_field(value, "label") != nullptr) {
+        optional_string(value, "label", group.label, field, diagnostics);
+        if (group.label.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".label", "must not be empty");
+        }
+    } else if (is_new) {
+        diagnostics.add_error(TargetCatalogCode::MissingField,
+                              field + ".label",
+                              "missing required field \"label\"");
+    }
+
+    const Json* section = json_field(value, "section");
+    if (section != nullptr) {
+        if (section->type != Json::Type::String) {
+            diagnostics.add_error(
+                TargetCatalogCode::WrongType, field + ".section",
+                std::string("must be a string, not ") +
+                    json_type_name(section->type));
+        } else if (section->text != "libraries" && section->text != "boot") {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, field + ".section",
+                "section \"" + section->text +
+                    "\" is not supported; use \"libraries\" or \"boot\"");
+        } else if (is_new) {
+            group.section = section->text;
+        } else if (section->text != group.section) {
+            diagnostics.add_error(
+                TargetCatalogCode::Conflict, field + ".section",
+                "an overlay cannot change group \"" + id + "\" section from \"" +
+                    group.section + "\" to \"" + section->text + "\"");
+        }
+    } else if (is_new) {
+        diagnostics.add_error(TargetCatalogCode::MissingField,
+                              field + ".section",
+                              "missing required field \"section\"");
+    }
+
+    const Json* selection = json_field(value, "selection");
+    if (selection != nullptr) {
+        if (selection->type != Json::Type::String) {
+            diagnostics.add_error(
+                TargetCatalogCode::WrongType, field + ".selection",
+                "\"selection\" must be \"one\" or \"many\"");
+        } else if (selection->text != "one" && selection->text != "many") {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidValue, field + ".selection",
+                "selection \"" + selection->text +
+                    "\" is not supported; use \"one\" or \"many\"");
+        } else {
+            const TargetCatalogSelection chosen =
+                selection->text == "one" ? TargetCatalogSelection::One
+                                         : TargetCatalogSelection::Many;
+            if (is_new) {
+                group.selection = chosen;
+            } else if (chosen != group.selection) {
+                diagnostics.add_error(
+                    TargetCatalogCode::Conflict, field + ".selection",
+                    "an overlay cannot change group \"" + id +
+                        "\" selection");
+            }
+        }
+    } else if (is_new) {
+        diagnostics.add_error(TargetCatalogCode::MissingField,
+                              field + ".selection",
+                              "missing required field \"selection\" (\"one\" or "
+                              "\"many\")");
+    }
+
+    optional_bool(value, "required", group.required, field, diagnostics);
+    optional_bool(value, "allow_none", group.allow_none, field, diagnostics);
+
+    const Json* items = json_field(value, "items");
+    if (items != nullptr) {
+        if (items->type != Json::Type::Array) {
+            diagnostics.add_error(TargetCatalogCode::WrongType,
+                                  field + ".items",
+                                  "\"items\" must be an array");
+        } else if (items->array.empty()) {
+            if (is_new) {
+                diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                      field + ".items",
+                                      "a group must offer at least one item");
+            }
+        } else {
+            std::set<std::string> seen_item_ids;
+            for (std::size_t index = 0; index < items->array.size(); ++index) {
+                merge_overlay_item(group, items->array[index],
+                                   index_field(field + ".items", index),
+                                   asset_root, seen_item_ids, diagnostics);
+            }
+        }
+    } else if (is_new) {
+        diagnostics.add_error(TargetCatalogCode::MissingField,
+                              field + ".items",
+                              "missing required field \"items\"");
+    }
+
+    if (existing != nullptr) {
+        *existing = std::move(group);
+    } else {
+        catalog.groups.push_back(std::move(group));
+    }
+}
+
+// Regions and examples are parsed with the base parsers into a scratch catalog,
+// so their field diagnostics are identical to the base catalog's. Merged entries
+// then patch by id (regions) or normalized path (examples), or append.
+void merge_overlay_memory(TargetCatalog& catalog, const Json& memory,
+                          TargetCatalogDiagnostics& diagnostics) {
+    const std::size_t before = diagnostics.items.size();
+    TargetCatalog parsed;
+    parsed.target = catalog.target;
+    parse_regions(memory, parsed, fs::path(), diagnostics);
+    if (diagnostics.items.size() != before) {
+        return;
+    }
+    for (TargetMemoryRegion& region : parsed.memory_regions) {
+        TargetMemoryRegion* existing = nullptr;
+        for (TargetMemoryRegion& candidate : catalog.memory_regions) {
+            if (candidate.id == region.id) {
+                existing = &candidate;
+                break;
+            }
+        }
+        if (existing != nullptr) {
+            *existing = std::move(region);
+        } else {
+            catalog.memory_regions.push_back(std::move(region));
+        }
+    }
+}
+
+void merge_overlay_examples(TargetCatalog& catalog, const Json& examples,
+                            const fs::path& asset_root,
+                            TargetCatalogDiagnostics& diagnostics) {
+    TargetCatalog parsed;
+    parse_examples(examples, parsed, asset_root, diagnostics);
+    for (TargetCatalogExample& example : parsed.examples) {
+        TargetCatalogExample* existing = nullptr;
+        for (TargetCatalogExample& candidate : catalog.examples) {
+            if (candidate.path == example.path) {
+                existing = &candidate;
+                break;
+            }
+        }
+        if (existing != nullptr) {
+            *existing = std::move(example);
+        } else {
+            catalog.examples.push_back(std::move(example));
+        }
+    }
+}
+
+void merge_overlay_document(const TargetCatalog& base, const Json& root,
+                            const fs::path& asset_root, TargetCatalog& catalog,
+                            TargetCatalogDiagnostics& diagnostics) {
+    catalog = base;
+    if (root.type != Json::Type::Object) {
+        diagnostics.add_error(
+            TargetCatalogCode::RootNotObject, "",
+            std::string("the catalog overlay document must be a JSON object, "
+                        "not ") +
+                json_type_name(root.type));
+        return;
+    }
+    report_unknown_fields(
+        root, {"format", "version", "target", "groups", "memory", "examples"},
+        "", diagnostics);
+
+    const Json* format = json_field(root, "format");
+    if (format == nullptr) {
+        diagnostics.add_error(TargetCatalogCode::MissingField, "format",
+                              "missing required field \"format\"");
+    } else if (format->type != Json::Type::String) {
+        diagnostics.add_error(
+            TargetCatalogCode::WrongType, "format",
+            "\"format\" must be the string \"krdbg-target-catalog-overlay\"");
+    } else if (format->text != "krdbg-target-catalog-overlay") {
+        diagnostics.add_error(
+            TargetCatalogCode::UnsupportedFormat, "format",
+            "overlay format \"" + format->text +
+                "\" is not supported; expected "
+                "\"krdbg-target-catalog-overlay\"");
+    }
+
+    const Json* version = json_field(root, "version");
+    if (version == nullptr) {
+        diagnostics.add_error(TargetCatalogCode::MissingField, "version",
+                              "missing required field \"version\"");
+    } else if (version->type != Json::Type::Integer) {
+        diagnostics.add_error(TargetCatalogCode::WrongType, "version",
+                              "\"version\" must be an integer");
+    } else if (version->integer != 1) {
+        diagnostics.add_error(
+            TargetCatalogCode::UnsupportedVersion, "version",
+            "overlay version " + std::to_string(version->integer) +
+                " is not supported; this host reads version 1");
+    }
+
+    std::string target;
+    if (read_required_string(root, "target", target, "", diagnostics) &&
+        target != base.target) {
+        diagnostics.add_error(
+            TargetCatalogCode::TargetMismatch, "target",
+            "overlay target \"" + target +
+                "\" does not match the base catalog target \"" + base.target +
+                "\"");
+    }
+
+    const Json* groups = json_field(root, "groups");
+    if (groups != nullptr) {
+        if (groups->type != Json::Type::Array) {
+            diagnostics.add_error(TargetCatalogCode::WrongType, "groups",
+                                  "\"groups\" must be an array");
+        } else {
+            std::set<std::string> seen_group_ids;
+            for (std::size_t index = 0; index < groups->array.size(); ++index) {
+                merge_overlay_group(catalog, groups->array[index],
+                                    index_field("groups", index), asset_root,
+                                    seen_group_ids,
+                                    diagnostics);
+            }
+        }
+    }
+    const Json* memory = json_field(root, "memory");
+    if (memory != nullptr) {
+        merge_overlay_memory(catalog, *memory, diagnostics);
+    }
+    const Json* examples = json_field(root, "examples");
+    if (examples != nullptr) {
+        merge_overlay_examples(catalog, *examples, asset_root, diagnostics);
+    }
+}
+
+// Parses and merges one overlay document. `validate` is false only for the
+// layered loader, which validates the final catalog once after every layer.
+bool merge_overlay_text(const TargetCatalog& base, std::string_view overlay_json,
+                        const std::string& overlay_file,
+                        const std::string& asset_root, bool validate,
+                        TargetCatalog& merged,
+                        TargetCatalogDiagnostics& diagnostics) {
+    const std::size_t first = diagnostics.items.size();
+    const auto new_errors = [&]() {
+        for (std::size_t index = first; index < diagnostics.items.size();
+             ++index) {
+            if (diagnostics.items[index].severity ==
+                TargetCatalogSeverity::Error) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto stamp_new = [&]() {
+        for (std::size_t index = first; index < diagnostics.items.size();
+             ++index) {
+            if (diagnostics.items[index].file.empty()) {
+                diagnostics.items[index].file = overlay_file;
+            }
+        }
+    };
+    Json root;
+    std::string error;
+    if (!JsonParser(overlay_json).parse(root, error)) {
+        diagnostics.add_error(TargetCatalogCode::JsonInvalid, "",
+                              "invalid overlay JSON: " + error);
+        stamp_new();
+        return false;
+    }
+    TargetCatalog working;
+    merge_overlay_document(base, root, fs::path(asset_root), working,
+                           diagnostics);
+    if (new_errors()) {
+        stamp_new();
+        return false;
+    }
+    if (validate) {
+        TargetCatalogDiagnostics check;
+        validate_merged_catalog(working, check);
+        for (TargetCatalogDiagnostic& diagnostic : check.items) {
+            if (diagnostic.file.empty()) {
+                diagnostic.file = overlay_file;
+            }
+            diagnostics.items.push_back(std::move(diagnostic));
+        }
+    }
+    stamp_new();
+    if (new_errors()) {
+        return false;
+    }
+    merged = std::move(working);
+    return true;
+}
+
+std::string normalize_overlay_document(std::string_view overlay_path, fs::path& absolute) {
+    std::error_code code;
+    fs::path given{overlay_path.empty() ? std::string("overlay.json")
+                                        : std::string(overlay_path)};
+    absolute = fs::absolute(given, code);
+    if (code) {
+        absolute = given;
+    }
+    absolute = absolute.lexically_normal();
+    return absolute.generic_string();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1291,8 +1980,10 @@ std::string_view target_catalog_code_name(TargetCatalogCode code) {
 std::string format_catalog_diagnostic(const TargetCatalogDiagnostic& diagnostic,
                                       std::string_view catalog_path) {
     std::string out;
-    if (!catalog_path.empty()) {
-        out += std::string(catalog_path) + ": ";
+    const std::string_view path =
+        !catalog_path.empty() ? catalog_path : std::string_view(diagnostic.file);
+    if (!path.empty()) {
+        out += std::string(path) + ": ";
     }
     if (!diagnostic.field.empty()) {
         out += diagnostic.field + ": ";
@@ -1303,15 +1994,23 @@ std::string format_catalog_diagnostic(const TargetCatalogDiagnostic& diagnostic,
 
 void TargetCatalogDiagnostics::add_error(TargetCatalogCode code, std::string field,
                                          std::string message) {
-    items.push_back(TargetCatalogDiagnostic{TargetCatalogSeverity::Error, code,
-                                            std::move(field), std::move(message)});
+    TargetCatalogDiagnostic diagnostic;
+    diagnostic.severity = TargetCatalogSeverity::Error;
+    diagnostic.code = code;
+    diagnostic.field = std::move(field);
+    diagnostic.message = std::move(message);
+    items.push_back(std::move(diagnostic));
 }
 
 void TargetCatalogDiagnostics::add_warning(TargetCatalogCode code,
                                            std::string field,
                                            std::string message) {
-    items.push_back(TargetCatalogDiagnostic{TargetCatalogSeverity::Warning, code,
-                                            std::move(field), std::move(message)});
+    TargetCatalogDiagnostic diagnostic;
+    diagnostic.severity = TargetCatalogSeverity::Warning;
+    diagnostic.code = code;
+    diagnostic.field = std::move(field);
+    diagnostic.message = std::move(message);
+    items.push_back(std::move(diagnostic));
 }
 
 bool TargetCatalogDiagnostics::has_errors() const {
@@ -1471,6 +2170,70 @@ std::string TargetCatalog::asset_path(std::string_view relative) const {
     return base.lexically_normal().generic_string();
 }
 
+std::string TargetCatalog::asset_path(const TargetCatalogUnit& unit) const {
+    if (unit.asset_root.empty()) {
+        return asset_path(unit.path);
+    }
+    if (unit.path.empty()) {
+        return unit.asset_root;
+    }
+    return (fs::path(unit.asset_root) / fs::path(unit.path))
+        .lexically_normal()
+        .generic_string();
+}
+
+std::string TargetCatalog::asset_path(const TargetCatalogExample& example) const {
+    if (example.asset_root.empty()) {
+        return asset_path(example.path);
+    }
+    if (example.path.empty()) {
+        return example.asset_root;
+    }
+    return (fs::path(example.asset_root) / fs::path(example.path))
+        .lexically_normal()
+        .generic_string();
+}
+
+std::string target_catalog_project_overlay_path(std::string_view project_root,
+                                                std::string_view target_id) {
+    if (project_root.empty() || !project::is_target_id(target_id)) {
+        return {};
+    }
+    return (fs::path(std::string(project_root)) / ".krdbg" / "targets" /
+            fs::path(std::string(target_id)) / "overlay.json")
+        .lexically_normal()
+        .generic_string();
+}
+
+std::string target_catalog_user_overlay_path(
+    std::string_view user_config_directory, std::string_view target_id) {
+    if (user_config_directory.empty() || !project::is_target_id(target_id)) {
+        return {};
+    }
+    return (fs::path(std::string(user_config_directory)) / "targets" /
+            fs::path(std::string(target_id)) / "overlay.json")
+        .lexically_normal()
+        .generic_string();
+}
+
+TargetCatalogOverlayLayer target_catalog_user_overlay_layer(
+    std::string_view user_config_directory, std::string_view target_id) {
+    TargetCatalogOverlayLayer layer;
+    layer.file =
+        target_catalog_user_overlay_path(user_config_directory, target_id);
+    return layer;
+}
+
+TargetCatalogOverlayLayer target_catalog_project_overlay_layer(
+    std::string_view project_root, std::string_view target_id) {
+    TargetCatalogOverlayLayer layer;
+    layer.file = target_catalog_project_overlay_path(project_root, target_id);
+    if (!layer.file.empty()) {
+        layer.asset_root = std::string(project_root);
+    }
+    return layer;
+}
+
 std::string target_catalog_directory_from_prefix(std::string_view prefix,
                                                  std::string_view target_id) {
     if (prefix.empty() || !project::is_target_id(target_id)) {
@@ -1529,12 +2292,22 @@ bool target_catalog_from_json(std::string_view json,
     const std::string file = absolute.generic_string();
     const fs::path directory =
         absolute.has_parent_path() ? absolute.parent_path() : fs::path(".");
+    const std::size_t first_diagnostic = diagnostics.items.size();
+    const auto stamp_file = [&]() {
+        for (std::size_t index = first_diagnostic;
+             index < diagnostics.items.size(); ++index) {
+            if (diagnostics.items[index].file.empty()) {
+                diagnostics.items[index].file = file;
+            }
+        }
+    };
 
     Json root;
     std::string error;
     if (!JsonParser(json).parse(root, error)) {
         diagnostics.add_error(TargetCatalogCode::JsonInvalid, "",
                               "invalid JSON: " + error);
+        stamp_file();
         return false;
     }
     if (root.type != Json::Type::Object) {
@@ -1542,6 +2315,7 @@ bool target_catalog_from_json(std::string_view json,
             TargetCatalogCode::RootNotObject, "",
             std::string("the catalog document must be a JSON object, not ") +
                 json_type_name(root.type));
+        stamp_file();
         return false;
     }
     report_unknown_fields(
@@ -1782,6 +2556,7 @@ bool target_catalog_from_json(std::string_view json,
     }
 
     if (diagnostics.has_errors()) {
+        stamp_file();
         return false;
     }
     catalog = std::move(parsed);
@@ -1813,6 +2588,7 @@ TargetCatalogLoadResult load_target_catalog(std::string_view path_or_directory) 
         result.diagnostics.add_error(
             TargetCatalogCode::UnreadableFile, "",
             "cannot read target catalog " + result.file);
+        result.diagnostics.items.back().file = result.file;
         return result;
     }
     std::string text((std::istreambuf_iterator<char>(input)),
@@ -1821,6 +2597,7 @@ TargetCatalogLoadResult load_target_catalog(std::string_view path_or_directory) 
         result.diagnostics.add_error(
             TargetCatalogCode::UnreadableFile, "",
             "cannot read target catalog " + result.file);
+        result.diagnostics.items.back().file = result.file;
         return result;
     }
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEFU &&
@@ -1830,6 +2607,171 @@ TargetCatalogLoadResult load_target_catalog(std::string_view path_or_directory) 
     }
     result.ok = target_catalog_from_json(text, result.file, result.catalog,
                                          result.diagnostics);
+    return result;
+}
+
+bool apply_target_catalog_overlay(const TargetCatalog& base,
+                                  std::string_view overlay_json,
+                                  std::string_view overlay_file,
+                                  std::string_view asset_root,
+                                  TargetCatalog& catalog,
+                                  TargetCatalogDiagnostics& diagnostics) {
+    fs::path file_path;
+    const std::string file =
+        normalize_overlay_document(overlay_file, file_path);
+    fs::path root;
+    if (asset_root.empty()) {
+        root = file_path.has_parent_path() ? file_path.parent_path()
+                                           : fs::path(".");
+    } else {
+        std::error_code code;
+        root = fs::absolute(fs::path(std::string(asset_root)), code);
+        if (code) {
+            root = fs::path(std::string(asset_root));
+        }
+        root = root.lexically_normal();
+        if (!fs::is_directory(root, code) || code) {
+            diagnostics.add_error(
+                TargetCatalogCode::InvalidPath, "asset_root",
+                "overlay asset root \"" + std::string(asset_root) +
+                    "\" is not a directory");
+            diagnostics.items.back().file = file;
+            return false;
+        }
+    }
+    TargetCatalog merged;
+    if (!merge_overlay_text(base, overlay_json, file, root.generic_string(),
+                            true, merged, diagnostics)) {
+        return false;
+    }
+    catalog = std::move(merged);
+    return true;
+}
+
+TargetCatalogLayeredLoadResult load_target_catalog_layers(
+    const TargetCatalogLayerPaths& layers) {
+    TargetCatalogLayeredLoadResult result;
+    if (layers.toolchain.empty()) {
+        result.diagnostics.add_error(TargetCatalogCode::UnreadableFile, "",
+                                     "the toolchain catalog path must not be "
+                                     "empty");
+        return result;
+    }
+    TargetCatalogLoadResult base = load_target_catalog(layers.toolchain);
+    result.diagnostics.items = std::move(base.diagnostics.items);
+    if (!base.ok) {
+        return result;
+    }
+    result.catalog = std::move(base.catalog);
+    result.layers.push_back(TargetCatalogLayerInfo{
+        TargetCatalogLayerKind::Toolchain, result.catalog.file,
+        result.catalog.directory});
+
+    const std::pair<TargetCatalogLayerKind, const TargetCatalogOverlayLayer*>
+        overlays[] = {
+            {TargetCatalogLayerKind::User, &layers.user},
+            {TargetCatalogLayerKind::Project, &layers.project},
+        };
+    for (const auto& entry : overlays) {
+        const TargetCatalogLayerKind kind = entry.first;
+        const TargetCatalogOverlayLayer& layer = *entry.second;
+        if (layer.file.empty()) {
+            continue;
+        }
+        std::error_code code;
+        fs::path absolute{std::string(layer.file)};
+        absolute = fs::absolute(absolute, code);
+        if (code) {
+            absolute = fs::path(std::string(layer.file));
+        }
+        absolute = absolute.lexically_normal();
+        if (fs::is_directory(absolute, code) && !code) {
+            absolute /= "overlay.json";
+            absolute = absolute.lexically_normal();
+        }
+        if (!fs::is_regular_file(absolute, code) || code) {
+            // Overlays are optional: no file at the conventional path means no
+            // layer. A typo is diagnosed only once a layer file exists.
+            continue;
+        }
+        fs::path root;
+        if (layer.asset_root.empty()) {
+            root = absolute.parent_path();
+        } else {
+            root = fs::absolute(fs::path(std::string(layer.asset_root)), code);
+            if (code) {
+                root = fs::path(std::string(layer.asset_root));
+            }
+            root = root.lexically_normal();
+            if (!fs::is_directory(root, code) || code) {
+                result.diagnostics.add_error(
+                    TargetCatalogCode::InvalidPath, "asset_root",
+                    "overlay asset root \"" + layer.asset_root +
+                        "\" is not a directory");
+                result.diagnostics.items.back().file =
+                    absolute.generic_string();
+                result.catalog = TargetCatalog{};
+                result.layers.clear();
+                return result;
+            }
+        }
+        std::ifstream input(absolute, std::ios::binary);
+        if (!input) {
+            result.diagnostics.add_error(
+                TargetCatalogCode::UnreadableFile, "",
+                "cannot read target catalog overlay " +
+                    absolute.generic_string());
+            result.diagnostics.items.back().file = absolute.generic_string();
+            result.catalog = TargetCatalog{};
+            result.layers.clear();
+            return result;
+        }
+        std::string text((std::istreambuf_iterator<char>(input)),
+                         std::istreambuf_iterator<char>());
+        if (input.bad()) {
+            result.diagnostics.add_error(
+                TargetCatalogCode::UnreadableFile, "",
+                "cannot read target catalog overlay " +
+                    absolute.generic_string());
+            result.diagnostics.items.back().file = absolute.generic_string();
+            result.catalog = TargetCatalog{};
+            result.layers.clear();
+            return result;
+        }
+        if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEFU &&
+            static_cast<unsigned char>(text[1]) == 0xBBU &&
+            static_cast<unsigned char>(text[2]) == 0xBFU) {
+            text.erase(0, 3);
+        }
+        TargetCatalog merged;
+        if (!merge_overlay_text(result.catalog, text, absolute.generic_string(),
+                                root.generic_string(), false, merged,
+                                result.diagnostics)) {
+            result.catalog = TargetCatalog{};
+            result.layers.clear();
+            return result;
+        }
+        result.catalog = std::move(merged);
+        result.layers.push_back(TargetCatalogLayerInfo{
+            kind, absolute.generic_string(), root.generic_string()});
+    }
+
+    TargetCatalogDiagnostics check;
+    validate_merged_catalog(result.catalog, check);
+    const std::string attributed_file =
+        result.layers.empty() ? result.catalog.file : result.layers.back().file;
+    for (TargetCatalogDiagnostic& diagnostic : check.items) {
+        if (diagnostic.file.empty()) {
+            diagnostic.file = attributed_file;
+        }
+        result.diagnostics.items.push_back(std::move(diagnostic));
+    }
+    if (result.diagnostics.has_errors()) {
+        result.catalog = TargetCatalog{};
+        result.layers.clear();
+        return result;
+    }
+    result.ok = true;
     return result;
 }
 

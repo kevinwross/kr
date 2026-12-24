@@ -2,13 +2,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <krc/display.h>
 
 /* Focused coverage for the KR216 runtime additions: strdup/strcat, the wider
  * string surface, printf flags/width/precision/`*`, the %o/%X/%p conversions,
  * fixed-point %f (including rounding, signs, the precision cap), %F and %n,
- * and snprintf/sprintf/vsnprintf/vsprintf. Forms still outside the subset are
- * echoed literally. The first two output lines are the Batch 2 transcript the
- * existing row already asserts. */
+ * %e/%E/%g/%G/%a/%A and snprintf/sprintf/vsnprintf/vsprintf. An unknown
+ * conversion is echoed literally. The first two output lines are the Batch 2
+ * transcript the existing row already asserts. */
 static double make_double(unsigned int w0, unsigned int w1, unsigned int w2,
                           unsigned int w3) {
     double value;
@@ -38,6 +39,9 @@ static int call_vsprintf(char *buffer, const char *format, ...) {
 }
 
 int main(void) {
+    if (display_set_grid(48, 80, 0) != DISPLAY_OK) {
+        return 39;
+    }
     char* copy = strdup("hello");
     char joined[64];
     joined[0] = '\0';
@@ -198,14 +202,50 @@ int main(void) {
     printf("sp=[%s] ret=%d\n", pbuf, sp);
     printf("vsn=[%s] ret=%d vsp=[%s] ret=%d\n", vbuf, vn, vpbuf, vp);
 
-    /* Forms still outside the runtime subset keep the Batch 2 fallback: the
-     * whole specifier is echoed, and a trailing bare % is emitted safely.
-     * %e/%g/%a remain unsupported; length modifiers are covered by
-     * kr216_length_modifiers.c. */
-    if (printf("unsupported=[%e][%g][%a]\n") !=
-            (int)strlen("unsupported=[%e][%g][%a]\n") ||
-        printf("tail%") != (int)strlen("tail%")) {
-        return 24;
+    /* %e/%E and %g/%G: normalization, rounding carry, flags/width/zero,
+     * trailing-zero trimming, alternate form, and special values. */
+    if (printf("e1=[%e][%.2e][%E][%012.3e]\n", 1.5, 12345.678, 1.5, 1.23456) !=
+        (int)strlen("e1=[1.500000e+00][1.23e+04][1.500000E+00][0001.235e+00]\n")) return 24;
+    if (printf("e2=[%12.3e][%-12.3e][%+10.2e][%.0e]\n", 1.23456, 1.23456,
+               -1.23456, 9.5) !=
+        (int)strlen("e2=[   1.235e+00][1.235e+00   ][ -1.23e+00][1e+01]\n")) return 25;
+    if (printf("e3=[%e][%e][%E][%e]\n", 0.0, -0.0, 1.0, 9.9999) !=
+        (int)strlen("e3=[0.000000e+00][-0.000000e+00][1.000000E+00][9.999900e+00]\n")) return 26;
+    if (printf("e4=[%e][%e][%e][%e]\n", 1e20, 1e-20, 1e308,
+               make_double(0, 0, 0, 0x7FF0u)) !=
+        (int)strlen("e4=[1.000000e+20][1.000000e-20][1.000000e+308][inf]\n")) return 27;
+    if (printf("e5=[%E][%e][%e]\n", make_double(0, 0, 0, 0x7FF0u),
+               make_double(0, 0, 0, 0xFFF0u), make_double(0, 0, 0, 0x7FF8u)) !=
+        (int)strlen("e5=[INF][-inf][nan]\n")) return 28;
+    if (printf("g1=[%g][%g][%g][%g][%g]\n", 1.5, 0.0, -0.0, 100.0, 0.0001) !=
+        (int)strlen("g1=[1.5][0][-0][100][0.0001]\n")) return 29;
+    if (printf("g2=[%g][%g][%g][%g]\n", 0.00001, 1000000.0, 999999.9, 9.999999) !=
+        (int)strlen("g2=[1e-05][1e+06][1e+06][10]\n")) return 30;
+    if (printf("g3=[%G][%.0g][%.1g][%.3g][%10.4g]\n", 1.5, 0.0, 123.0,
+               12345.678, 1.2345) !=
+        (int)strlen("g3=[1.5][0][1e+02][1.23e+04][     1.234]\n")) return 31;
+    if (printf("g4=[%-10.4g][%#g][%#.1g][%012.4g]\n", 1.2345, 1.5, 1.0,
+               1.2345) !=
+        (int)strlen("g4=[1.234     ][1.50000][1.][00000001.234]\n")) return 32;
+    if (printf("g5=[%g][%g][%g]\n", 1e308, 5e-324, 1e-300) !=
+        (int)strlen("g5=[1e+308][4.94066e-324][1e-300]\n")) return 33;
+    if (printf("g6=[%.15g][%.15g]\n", 0.000123456789012345,
+               12345.6789012345) !=
+        (int)strlen("g6=[0.000123456789012345][12345.6789012345]\n")) return 38;
+    /* %a/%A: exact hex fraction, alternate form, explicit precision with
+     * half-even rounding and carry, zero padding, subnormal and specials. */
+    if (printf("a1=[%a][%a][%#a][%.0a][%.2a]\n", 1.5, 1.0, 1.0, 1.5, 1.9999) !=
+        (int)strlen("a1=[0x1.8p+0][0x1p+0][0x1.0000000000000p+0][0x2p+0][0x2.00p+0]\n")) return 34;
+    if (printf("a2=[%A][%.3a][%012.2a][%.2A]\n", 1.5, 1.9999, -1.5, 1.9999) !=
+        (int)strlen("a2=[0X1.8P+0][0x2.000p+0][-0x001.80p+0][0X2.00P+0]\n")) return 35;
+    if (printf("a3=[%a][%a][%a][%a]\n", 0.0, -0.0, 5e-324, 1e308) !=
+        (int)strlen("a3=[0x0p+0][-0x0p+0][0x0.0000000000001p-1022][0x1.1ccf385ebc8ap+1023]\n")) return 36;
+    if (printf("a4=[%a][%a]\n", make_double(0, 0, 0, 0x7FF0u),
+               make_double(0, 0, 0, 0x7FF8u)) !=
+        (int)strlen("a4=[inf][nan]\n")) return 37;
+    /* A trailing bare % is still emitted literally and consumes no argument. */
+    if (printf("tail%") != (int)strlen("tail%")) {
+        return 40;
     }
     return 0;
 }

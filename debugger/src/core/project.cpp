@@ -1032,16 +1032,20 @@ void validate_external_and_build(const std::vector<ExternalEntry>& external,
 // ---------------------------------------------------------------------------
 
 void parse_selections(const Json& value, ProjectSelections& selections,
-                      Diagnostics& diagnostics) {
+                      Diagnostics& diagnostics,
+                      std::string_view field_prefix = {}) {
+    const std::string base =
+        field_prefix.empty() ? std::string("selections")
+                             : std::string(field_prefix) + ".selections";
     if (value.type != Json::Type::Object) {
         diagnostics.add_error(
-            DiagnosticCode::WrongType, "selections",
+            DiagnosticCode::WrongType, base,
             std::string("must be an object keyed by catalog group id, not ") +
                 json_type_name(value.type));
         return;
     }
     for (const auto& [group, selection] : value.object) {
-        const std::string field = join_field("selections", group);
+        const std::string field = join_field(base, group);
         std::vector<std::string> ids;
         if (selection.type == Json::Type::Null) {
             // Explicit "none".
@@ -1115,13 +1119,22 @@ void parse_project_document(const Json& root, Project& project,
             DiagnosticCode::UnsupportedVersion, "version",
             "project version 1 is a legacy read-only document; load it for "
             "conversion to version 2 instead of parsing it as v2");
+    } else if (version->integer ==
+               static_cast<long long>(kMultiTargetProjectFormatVersion)) {
+        diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "project version 3 is a multi-target document; load it with "
+            "load_multi_target_project() or load_project(..., target) instead "
+            "of parsing it as single-target version 2");
     } else if (version->integer !=
                static_cast<long long>(kProjectFormatVersion)) {
         diagnostics.add_error(
             DiagnosticCode::UnsupportedVersion, "version",
             "project version " + std::to_string(version->integer) +
                 " is not supported; this host reads version " +
-                std::to_string(kProjectFormatVersion));
+                std::to_string(kProjectFormatVersion) + " (single-target) and " +
+                std::to_string(kMultiTargetProjectFormatVersion) +
+                " (multi-target)");
     } else {
         project.version = kProjectFormatVersion;
     }
@@ -1187,17 +1200,200 @@ void parse_project_document(const Json& root, Project& project,
 }
 
 // ---------------------------------------------------------------------------
+// v3 multi-target document parsing
+// ---------------------------------------------------------------------------
+
+void parse_target_profile_v3(const Json& value, TargetProfile& profile,
+                             const std::string& field,
+                             Diagnostics& diagnostics) {
+    if (value.type != Json::Type::Object) {
+        diagnostics.add_error(
+            DiagnosticCode::WrongType, field,
+            std::string("target profile must be an object, not ") +
+                json_type_name(value.type));
+        return;
+    }
+    report_unknown_fields(
+        value,
+        {"optimization", "listings", "selections", "output", "entry", "base",
+         "far_calls", "include_paths", "defines", "custom_objects"},
+        field, diagnostics);
+    optional_string(value, "optimization", profile.optimization, field,
+                    diagnostics);
+    optional_bool(value, "listings", profile.listings, field, diagnostics);
+    if (const Json* selections = json_field(value, "selections")) {
+        parse_selections(*selections, profile.selections, diagnostics, field);
+    }
+    optional_string(value, "output", profile.output, field, diagnostics);
+    optional_string(value, "entry", profile.entry, field, diagnostics);
+    optional_string(value, "base", profile.base, field, diagnostics);
+    optional_bool(value, "far_calls", profile.far_calls, field, diagnostics);
+    optional_string_list(value, "include_paths", profile.include_paths, field,
+                         diagnostics);
+    optional_string_list(value, "defines", profile.defines, field, diagnostics);
+    optional_string_list(value, "custom_objects", profile.custom_objects, field,
+                         diagnostics);
+}
+
+void parse_multi_target_document(const Json& root, MultiTargetProject& project,
+                                 Diagnostics& diagnostics) {
+    if (root.type != Json::Type::Object) {
+        diagnostics.add_error(
+            DiagnosticCode::RootNotObject, "",
+            std::string("the project document must be a JSON object, not ") +
+                json_type_name(root.type));
+        return;
+    }
+    report_unknown_fields(
+        root,
+        {"format", "version", "name", "description", "build_root", "sources",
+         "targets", "external", "build"},
+        "", diagnostics);
+
+    const Json* format = json_field(root, "format");
+    if (format == nullptr) {
+        diagnostics.add_error(DiagnosticCode::MissingField, "format",
+                              "missing required field \"format\"");
+    } else if (format->type != Json::Type::String) {
+        diagnostics.add_error(DiagnosticCode::WrongType, "format",
+                              "\"format\" must be the string \"krproj\"");
+    } else if (format->text != kProjectFormat) {
+        diagnostics.add_error(DiagnosticCode::UnsupportedFormat, "format",
+                              "project format \"" + format->text +
+                                  "\" is not supported; expected \"krproj\"");
+    }
+
+    const Json* version = json_field(root, "version");
+    if (version == nullptr) {
+        diagnostics.add_error(DiagnosticCode::MissingField, "version",
+                              "missing required field \"version\"");
+    } else if (version->type != Json::Type::Integer) {
+        diagnostics.add_error(DiagnosticCode::WrongType, "version",
+                              "\"version\" must be an integer");
+    } else if (version->integer ==
+               static_cast<long long>(kLegacyProjectFormatVersion)) {
+        diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "project version 1 is a legacy read-only document; load it for "
+            "migration instead of parsing it as multi-target version 3");
+    } else if (version->integer ==
+               static_cast<long long>(kProjectFormatVersion)) {
+        diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "project version 2 is a single-target document; it requires a "
+            "target extension (.kr32proj, .kr216proj or .kr232proj) instead of "
+            "the multi-target .krproj format");
+    } else if (version->integer !=
+               static_cast<long long>(kMultiTargetProjectFormatVersion)) {
+        diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "project version " + std::to_string(version->integer) +
+                " is not supported; this host reads version 1 (legacy), "
+                "version 2 (single-target) and version 3 (multi-target)");
+    } else {
+        project.version = kMultiTargetProjectFormatVersion;
+    }
+
+    optional_string(root, "name", project.name, "", diagnostics);
+    optional_string(root, "description", project.description, "", diagnostics);
+
+    if (const Json* build_root = json_field(root, "build_root")) {
+        if (build_root->type != Json::Type::String) {
+            diagnostics.add_error(DiagnosticCode::WrongType, "build_root",
+                                  "\"build_root\" must be a string");
+        } else if (build_root->text.empty()) {
+            diagnostics.add_error(DiagnosticCode::InvalidPath, "build_root",
+                                  "must not be empty");
+        } else {
+            project.build_root = build_root->text;
+        }
+    }
+
+    if (const Json* sources = json_field(root, "sources")) {
+        read_string_list(*sources, project.sources, "sources", diagnostics);
+    }
+
+    const Json* targets = json_field(root, "targets");
+    if (targets == nullptr) {
+        diagnostics.add_error(DiagnosticCode::MissingField, "targets",
+                              "missing required field \"targets\"");
+    } else if (targets->type != Json::Type::Object) {
+        diagnostics.add_error(
+            DiagnosticCode::WrongType, "targets",
+            "\"targets\" must be an object keyed by target id");
+    } else if (targets->object.empty()) {
+        diagnostics.add_error(DiagnosticCode::NoTargets, "targets",
+                              "a multi-target project needs at least one target "
+                              "profile (" + target_ids_text() + ")");
+    } else {
+        std::map<std::string, std::string> first_spelling;
+        for (const auto& [key, value] : targets->object) {
+            (void)value;
+            first_spelling.emplace(ascii_lower(key), key);
+        }
+        for (const auto& [key, value] : targets->object) {
+            const std::string field = join_field("targets", key);
+            const std::string lower = ascii_lower(key);
+            const auto first = first_spelling.find(lower);
+            const bool is_first = first != first_spelling.end() &&
+                                  first->second == key;
+            if (!is_first) {
+                diagnostics.add_error(
+                    DiagnosticCode::DuplicateTarget, field,
+                    "target \"" + key + "\" duplicates target \"" +
+                        (first == first_spelling.end() ? std::string("?")
+                                                       : first->second) +
+                        "\"");
+                TargetProfile ignored;
+                parse_target_profile_v3(value, ignored, field, diagnostics);
+                continue;
+            }
+            if (!is_target_id(key)) {
+                diagnostics.add_error(
+                    DiagnosticCode::InvalidTarget, field,
+                    "unknown target \"" + key + "\"; a project target must be " +
+                        target_ids_text());
+                TargetProfile ignored;
+                parse_target_profile_v3(value, ignored, field, diagnostics);
+                continue;
+            }
+            TargetProfile profile;
+            parse_target_profile_v3(value, profile, field, diagnostics);
+            project.targets.emplace(key, std::move(profile));
+        }
+    }
+
+    if (const Json* external = json_field(root, "external")) {
+        parse_external_entries(*external, project.external, diagnostics);
+    }
+    if (const Json* build = json_field(root, "build")) {
+        if (build->type != Json::Type::Null) {
+            parse_external_build(*build, project.build, diagnostics);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Catalog selection validation
 // ---------------------------------------------------------------------------
 
 void validate_selections(const Project& project, const TargetCatalog& catalog,
-                         Diagnostics& diagnostics) {
+                         Diagnostics& diagnostics,
+                         std::string_view field_prefix = {}) {
+    std::string base = "selections";
+    if (!field_prefix.empty()) {
+        base = std::string(field_prefix);
+        if (base.back() != '.') {
+            base.push_back('.');
+        }
+        base += "selections";
+    }
     for (const auto& [group_id, ids] : project.selections.groups) {
         (void)ids;
         if (catalog.find_group(group_id) == nullptr) {
             diagnostics.add_error(
                 DiagnosticCode::UnknownSelection,
-                join_field("selections", group_id),
+                join_field(base, group_id),
                 "unknown selection group \"" + group_id +
                     "\"; target " + catalog.target + " declares no such group");
         }
@@ -1206,7 +1402,7 @@ void validate_selections(const Project& project, const TargetCatalog& catalog,
     // Item id -> group id for every selected item (item ids are catalog-unique).
     std::map<std::string, std::string> selected;
     for (const TargetCatalogGroup& group : catalog.groups) {
-        const std::string field = join_field("selections", group.id);
+        const std::string field = join_field(base, group.id);
         const auto found = project.selections.groups.find(group.id);
         if (found == project.selections.groups.end()) {
             if (group.required) {
@@ -1283,7 +1479,7 @@ void validate_selections(const Project& project, const TargetCatalog& catalog,
                 continue;
             }
             const std::string field =
-                index_field(join_field("selections", group.id), index);
+                index_field(join_field(base, group.id), index);
             for (const std::string& required : item->requires_items) {
                 if (selected.find(required) == selected.end()) {
                     diagnostics.add_error(
@@ -1767,10 +1963,15 @@ Diagnostics validate_v2_structural(const Project& project, std::string_view root
 }
 
 void validate_v2_catalog(const Project& project, const TargetCatalog& catalog,
-                         Diagnostics& diagnostics) {
+                         Diagnostics& diagnostics,
+                         std::string_view field_prefix = {}) {
+    const auto field_of = [field_prefix](std::string_view name) {
+        return field_prefix.empty() ? std::string(name)
+                                    : std::string(field_prefix) + std::string(name);
+    };
     if (catalog.target != project.target) {
         diagnostics.add_error(
-            DiagnosticCode::TargetMismatch, "target",
+            DiagnosticCode::TargetMismatch, field_of("target"),
             "project target \"" + project.target +
                 "\" does not match the supplied catalog, which is for \"" +
                 catalog.target + "\"");
@@ -1785,14 +1986,14 @@ void validate_v2_catalog(const Project& project, const TargetCatalog& catalog,
             offered += level;
         }
         diagnostics.add_error(
-            DiagnosticCode::InvalidOptimization, "optimization",
+            DiagnosticCode::InvalidOptimization, field_of("optimization"),
             "optimization \"" + project.optimization +
                 "\" is not offered by the " + catalog.target +
                 " catalog; offered: " + offered);
     }
     if (project.listings && !catalog.supports_listings) {
         diagnostics.add_error(
-            DiagnosticCode::ListingsUnsupported, "listings",
+            DiagnosticCode::ListingsUnsupported, field_of("listings"),
             "target " + catalog.target + " does not support listings");
     }
     for (std::size_t index = 0; index < project.sources.size(); ++index) {
@@ -1807,13 +2008,144 @@ void validate_v2_catalog(const Project& project, const TargetCatalog& catalog,
             }
             diagnostics.add_warning(
                 DiagnosticCode::UnsupportedSourceExtension,
-                index_field("sources", index),
+                index_field(field_of("sources"), index),
                 "\"" + raw +
                     "\" does not have a source extension offered by the " +
                     catalog.target + " catalog (" + offered + ")");
         }
     }
-    validate_selections(project, catalog, diagnostics);
+    validate_selections(project, catalog, diagnostics, field_prefix);
+}
+
+// ---------------------------------------------------------------------------
+// v3 structural + catalog validation bodies
+// ---------------------------------------------------------------------------
+
+void validate_target_profile_structural(const TargetProfile& profile,
+                                        const std::string& field_prefix,
+                                        const ExternalPaths& external,
+                                        Diagnostics& diagnostics) {
+    validate_common_values(profile.optimization, profile.entry, profile.base,
+                           profile.include_paths, profile.defines, external,
+                           field_prefix, diagnostics);
+    if (!profile.output.empty()) {
+        check_path(profile.output, field_prefix + "output", false, external,
+                   diagnostics);
+    }
+    PathRegistry objects;
+    for (std::size_t index = 0; index < profile.custom_objects.size(); ++index) {
+        const std::string field =
+            index_field(field_prefix + "custom_objects", index);
+        const std::string& raw = profile.custom_objects[index];
+        const std::string normalized =
+            check_path(raw, field, true, external, diagnostics);
+        if (!normalized.empty()) {
+            objects.add(normalized, raw, field, diagnostics);
+        }
+    }
+}
+
+Diagnostics validate_multi_target_structural(const MultiTargetProject& project,
+                                             std::string_view root) {
+    Diagnostics diagnostics;
+    if (project.version != kMultiTargetProjectFormatVersion) {
+        diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            project.version == kProjectFormatVersion
+                ? "a version-2 single-target model is not a multi-target "
+                  "document; use validate_project()"
+                : "project version " + std::to_string(project.version) +
+                      " is not supported; this host writes multi-target "
+                      "version " +
+                      std::to_string(kMultiTargetProjectFormatVersion));
+    }
+    if (project.targets.empty()) {
+        diagnostics.add_error(
+            DiagnosticCode::NoTargets, "targets",
+            "a multi-target project needs at least one target profile (" +
+                target_ids_text() + ")");
+    }
+
+    std::map<std::string, std::string> first_spelling;
+    for (const auto& [id, profile] : project.targets) {
+        (void)profile;
+        const std::string lower = ascii_lower(id);
+        const auto inserted = first_spelling.emplace(lower, id);
+        if (!inserted.second && inserted.first->second != id) {
+            diagnostics.add_error(
+                DiagnosticCode::DuplicateTarget, join_field("targets", id),
+                "target \"" + id + "\" duplicates target \"" +
+                    inserted.first->second + "\"");
+        }
+        if (!is_target_id(id)) {
+            diagnostics.add_error(
+                DiagnosticCode::InvalidTarget, join_field("targets", id),
+                "unknown target \"" + id + "\"; a project target must be " +
+                    target_ids_text());
+        }
+    }
+
+    ExternalPaths base;
+    base.has_root = !root.empty();
+    if (base.has_root) {
+        std::error_code code;
+        fs::path absolute = fs::absolute(fs::path(std::string(root)), code);
+        if (code) {
+            absolute = fs::path(std::string(root));
+        }
+        base.root = absolute.lexically_normal();
+    }
+    ExternalPaths external;
+    collect_external_paths(project.external, base, external, diagnostics);
+
+    check_path(project.build_root, "build_root", false, external, diagnostics);
+
+    PathRegistry sources;
+    for (std::size_t index = 0; index < project.sources.size(); ++index) {
+        const std::string field = index_field("sources", index);
+        const std::string& raw = project.sources[index];
+        const std::string normalized =
+            check_path(raw, field, true, external, diagnostics);
+        if (!normalized.empty()) {
+            sources.add(normalized, raw, field, diagnostics);
+        }
+    }
+
+    for (const std::string& id : target_profile_ids(project)) {
+        const TargetProfile& profile = project.targets.at(id);
+        validate_target_profile_structural(profile, "targets." + id + ".",
+                                           external, diagnostics);
+    }
+
+    validate_external_and_build(project.external, project.build, external,
+                                diagnostics);
+    return diagnostics;
+}
+
+void validate_multi_target_catalog(const MultiTargetProject& project,
+                                   const TargetCatalogMap& catalogs,
+                                   Diagnostics& diagnostics) {
+    for (const std::string& id : target_profile_ids(project)) {
+        const auto found = catalogs.find(id);
+        if (found == catalogs.end() || found->second == nullptr) {
+            continue;
+        }
+        const TargetCatalog& catalog = *found->second;
+        if (catalog.target != id) {
+            diagnostics.add_error(
+                DiagnosticCode::TargetMismatch, join_field("targets", id),
+                "the supplied catalog is for target \"" + catalog.target +
+                    "\", not the profile for \"" + id + "\"");
+            continue;
+        }
+        TargetResolutionResult resolved = resolve_target_project(project, id);
+        if (!resolved.ok) {
+            append_diagnostics(diagnostics, resolved.diagnostics);
+            continue;
+        }
+        validate_v2_catalog(resolved.project, catalog, diagnostics,
+                            "targets." + id + ".");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1894,7 +2226,8 @@ std::vector<std::string> ordered_selection_groups(const ProjectSelections& s) {
 // shape recorded in `many_groups` (or, without a catalog, from a multi-element
 // heuristic).
 std::string selections_value(const ProjectSelections& selections,
-                             const TargetCatalog* catalog) {
+                             const TargetCatalog* catalog,
+                             int value_level = 1) {
     std::vector<std::string> fields;
     for (const std::string& id : ordered_selection_groups(selections)) {
         const std::vector<std::string>& ids = selections.groups.at(id);
@@ -1906,15 +2239,16 @@ std::string selections_value(const ProjectSelections& selections,
                 : (selections.many_groups.count(id) != 0 || ids.size() > 1);
         std::string value;
         if (many) {
-            value = string_array_value(ids, 2);
+            value = string_array_value(ids, value_level + 1);
         } else if (ids.empty()) {
             value = "null";
         } else {
             value = quote_json(ids.front());
         }
-        fields.push_back(indent(2) + quote_json(id) + ": " + value);
+        fields.push_back(indent(value_level + 1) + quote_json(id) + ": " +
+                         value);
     }
-    return join_object(fields, 1);
+    return join_object(fields, value_level);
 }
 
 std::string external_value(const std::vector<ExternalEntry>& entries) {
@@ -1983,6 +2317,64 @@ std::string v2_project_json(const Project& project, const TargetCatalog* catalog
     }
     out += "}";
     return out;
+}
+
+std::string target_profile_value(const TargetProfile& profile, int value_level) {
+    const std::string inner = indent(value_level + 1);
+    std::vector<std::string> fields;
+    fields.push_back(inner + "\"optimization\": " +
+                     quote_json(profile.optimization.empty()
+                                    ? std::string("-O2")
+                                    : profile.optimization));
+    fields.push_back(inner + "\"listings\": " +
+                     (profile.listings ? "true" : "false"));
+    fields.push_back(inner + "\"selections\": " +
+                     selections_value(profile.selections, nullptr,
+                                      value_level + 1));
+    fields.push_back(inner + "\"output\": " + quote_json(profile.output));
+    fields.push_back(inner + "\"entry\": " + quote_json(profile.entry));
+    fields.push_back(inner + "\"base\": " + quote_json(profile.base));
+    fields.push_back(inner + "\"far_calls\": " +
+                     (profile.far_calls ? "true" : "false"));
+    fields.push_back(inner + "\"include_paths\": " +
+                     string_array_value(profile.include_paths,
+                                        value_level + 1));
+    fields.push_back(inner + "\"defines\": " +
+                     string_array_value(profile.defines, value_level + 1));
+    fields.push_back(inner + "\"custom_objects\": " +
+                     string_array_value(profile.custom_objects,
+                                        value_level + 1));
+    return join_object(fields, value_level);
+}
+
+std::string targets_value(const MultiTargetProject& project) {
+    std::vector<std::string> elements;
+    for (const std::string& id : target_profile_ids(project)) {
+        elements.push_back(indent(2) + quote_json(id) + ": " +
+                           target_profile_value(project.targets.at(id), 2));
+    }
+    return join_object(elements, 1);
+}
+
+std::string multi_target_project_json(const MultiTargetProject& project) {
+    std::vector<std::string> fields;
+    fields.push_back(indent(1) + "\"format\": \"krproj\"");
+    fields.push_back(indent(1) + "\"version\": " +
+                     std::to_string(project.version));
+    fields.push_back(indent(1) + "\"name\": " + quote_json(project.name));
+    fields.push_back(indent(1) + "\"description\": " +
+                     quote_json(project.description));
+    fields.push_back(indent(1) + "\"build_root\": " +
+                     quote_json(resolve_build_root(project)));
+    fields.push_back(indent(1) + "\"sources\": " +
+                     string_array_value(project.sources, 1));
+    fields.push_back(indent(1) + "\"targets\": " + targets_value(project));
+    fields.push_back(indent(1) + "\"external\": " +
+                     external_value(project.external));
+    fields.push_back(indent(1) + "\"build\": " +
+                     (project.build.has_value() ? build_value(*project.build)
+                                                : std::string("null")));
+    return join_object(fields, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2167,6 +2559,90 @@ bool save_v2_project_file(const std::string& path, const Project& project,
                            project_to_json(project) + "\n", diagnostics);
 }
 
+// The one save path for both v3 overloads: `.krproj` extension, one active
+// project per root, never overwrite a legacy v1 document, structural (+ catalog)
+// validation, then the write. Nothing is written before every check has
+// passed.
+bool save_multi_target_project_file_impl(const std::string& path,
+                                         const MultiTargetProject& project,
+                                         const TargetCatalogMap* catalogs,
+                                         Diagnostics& diagnostics) {
+    bool absolute_ok = false;
+    const fs::path absolute = absolute_portable(path, absolute_ok);
+    if (!absolute_ok) {
+        diagnostics.add_error(DiagnosticCode::UnwritableFile, "",
+                              "cannot resolve \"" + path + "\"");
+        return false;
+    }
+    const std::string name = absolute.filename().generic_string();
+    if (!is_multi_target_project_file_name(name)) {
+        diagnostics.add_error(
+            DiagnosticCode::NotAProjectFile, "",
+            "\"" + path +
+                "\" is not a multi-target .krproj file; version-3 multi-target "
+                "documents use the .krproj extension (target-extension files "
+                "are single-target version 2)");
+        return false;
+    }
+    const fs::path parent = absolute.parent_path();
+    const std::vector<fs::path> existing = project_files_in(parent);
+    for (const fs::path& candidate : existing) {
+        if (!path_text_equal(candidate.filename().generic_string(), name)) {
+            diagnostics.add_error(
+                DiagnosticCode::MultipleProjectFiles, "",
+                "\"" + parent.generic_string() +
+                    "\" already holds the project file \"" +
+                    candidate.filename().generic_string() +
+                    "\"; a root may hold exactly one active project");
+            return false;
+        }
+    }
+    // A version-1 legacy document is read-only migration input: never
+    // overwritten by a v3 save.
+    {
+        std::error_code code;
+        if (fs::is_regular_file(absolute, code) && !code) {
+            std::string text;
+            std::string error;
+            if (read_text_file(absolute.generic_string(), text, error)) {
+                const std::optional<std::uint32_t> version =
+                    project_document_version(text);
+                if (version &&
+                    *version == kLegacyProjectFormatVersion) {
+                    diagnostics.add_error(
+                        DiagnosticCode::LegacyProjectReadOnly, "",
+                        "\"" + absolute.generic_string() +
+                            "\" is a legacy version-1 document and is "
+                            "read-only; convert it instead of overwriting it");
+                    return false;
+                }
+            }
+        }
+    }
+    MultiTargetProject normalized = project;
+    if (catalogs != nullptr) {
+        append_diagnostics(diagnostics,
+                           apply_catalog_defaults(normalized, *catalogs));
+        if (diagnostics.has_errors()) {
+            return false;
+        }
+        append_diagnostics(
+            diagnostics,
+            validate_multi_target_project(normalized, *catalogs,
+                                          parent.generic_string()));
+    } else {
+        append_diagnostics(
+            diagnostics,
+            validate_multi_target_project(normalized, parent.generic_string()));
+    }
+    if (diagnostics.has_errors()) {
+        return false;
+    }
+    return write_text_file(absolute.generic_string(),
+                           multi_target_project_to_json(normalized) + "\n",
+                           diagnostics);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -2233,6 +2709,11 @@ bool is_legacy_project_file_name(std::string_view file_name) {
            ends_with_ignore_case(file_name, kLegacyProjectExtension);
 }
 
+bool is_multi_target_project_file_name(std::string_view file_name) {
+    return file_name.size() > kMultiTargetProjectExtension.size() &&
+           ends_with_ignore_case(file_name, kMultiTargetProjectExtension);
+}
+
 bool is_project_file_name(std::string_view file_name) {
     return is_v2_project_file_name(file_name) ||
            is_legacy_project_file_name(file_name);
@@ -2251,6 +2732,33 @@ std::string project_file_name(std::string_view name, std::string_view target_id)
         return std::string(name);
     }
     return std::string(name) + std::string(extension);
+}
+
+std::string multi_target_project_file_name(std::string_view name) {
+    if (name.empty()) {
+        name = kDefaultProjectName;
+    }
+    if (name.size() > kMultiTargetProjectExtension.size() &&
+        ends_with_ignore_case(name, kMultiTargetProjectExtension)) {
+        return std::string(name);
+    }
+    return std::string(name) + std::string(kMultiTargetProjectExtension);
+}
+
+std::optional<std::uint32_t> project_document_version(std::string_view json) {
+    Json root;
+    std::string error;
+    if (!JsonParser(json).parse(root, error) ||
+        root.type != Json::Type::Object) {
+        return std::nullopt;
+    }
+    const Json* version = json_field(root, "version");
+    if (version == nullptr || version->type != Json::Type::Integer ||
+        version->integer < 0 ||
+        version->integer > static_cast<long long>(UINT32_MAX)) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(version->integer);
 }
 
 std::string resolve_project_file(std::string_view root, std::string_view name,
@@ -2416,9 +2924,11 @@ void ProjectSelections::clear_group(std::string_view group_id) {
 // Public: defaults and artifact resolution
 // ---------------------------------------------------------------------------
 
-std::string resolve_name(const Project& project, std::string_view root) {
-    if (!project.name.empty()) {
-        return project.name;
+namespace {
+
+std::string resolve_name_text(std::string_view name, std::string_view root) {
+    if (!name.empty()) {
+        return std::string(name);
     }
     if (!root.empty()) {
         const std::string leaf =
@@ -2430,12 +2940,37 @@ std::string resolve_name(const Project& project, std::string_view root) {
     return "project";
 }
 
-std::string resolve_build_root(const Project& project) {
-    if (project.build_root.empty()) {
+std::string resolve_build_root_text(std::string_view build_root) {
+    if (build_root.empty()) {
         return std::string(kDefaultBuildRoot);
     }
-    const std::string normalized = normalize_relative_path(project.build_root);
+    const std::string normalized = normalize_relative_path(build_root);
     return normalized.empty() ? std::string(kDefaultBuildRoot) : normalized;
+}
+
+} // namespace
+
+std::string resolve_name(const Project& project, std::string_view root) {
+    return resolve_name_text(project.name, root);
+}
+
+std::string resolve_build_root(const Project& project) {
+    return resolve_build_root_text(project.build_root);
+}
+
+std::string resolve_name(const MultiTargetProject& project,
+                         std::string_view root) {
+    return resolve_name_text(project.name, root);
+}
+
+std::string resolve_build_root(const MultiTargetProject& project) {
+    return resolve_build_root_text(project.build_root);
+}
+
+std::string resolve_project_file(const MultiTargetProject& project,
+                                 std::string_view root) {
+    return resolve_relative_path(
+        root, multi_target_project_file_name(resolve_name(project, root)));
 }
 
 std::string resolve_output(const Project& project, std::string_view root) {
@@ -2546,24 +3081,17 @@ bool path_is_inside_root(std::string_view root,
 // Public: catalog defaults, validation and retargeting
 // ---------------------------------------------------------------------------
 
-Diagnostics apply_catalog_defaults(Project& project, const TargetCatalog& catalog) {
-    Diagnostics diagnostics;
-    if (project.target != catalog.target) {
-        diagnostics.add_error(
-            DiagnosticCode::TargetMismatch, "target",
-            "project target \"" + project.target +
-                "\" does not match the supplied catalog, which is for \"" +
-                catalog.target + "\"");
-        return diagnostics;
-    }
+namespace {
+
+void apply_catalog_defaults_to_selections(ProjectSelections& selections,
+                                          const TargetCatalog& catalog) {
     for (const TargetCatalogGroup& group : catalog.groups) {
         if (group.selection == TargetCatalogSelection::Many) {
-            project.selections.many_groups.insert(group.id);
+            selections.many_groups.insert(group.id);
         } else {
-            project.selections.many_groups.erase(group.id);
+            selections.many_groups.erase(group.id);
         }
-        if (project.selections.groups.find(group.id) !=
-            project.selections.groups.end()) {
+        if (selections.groups.find(group.id) != selections.groups.end()) {
             continue;
         }
         std::vector<std::string> ids;
@@ -2577,9 +3105,24 @@ Diagnostics apply_catalog_defaults(Project& project, const TargetCatalog& catalo
             }
         }
         if (!ids.empty()) {
-            project.selections.groups.emplace(group.id, std::move(ids));
+            selections.groups.emplace(group.id, std::move(ids));
         }
     }
+}
+
+} // namespace
+
+Diagnostics apply_catalog_defaults(Project& project, const TargetCatalog& catalog) {
+    Diagnostics diagnostics;
+    if (project.target != catalog.target) {
+        diagnostics.add_error(
+            DiagnosticCode::TargetMismatch, "target",
+            "project target \"" + project.target +
+                "\" does not match the supplied catalog, which is for \"" +
+                catalog.target + "\"");
+        return diagnostics;
+    }
+    apply_catalog_defaults_to_selections(project.selections, catalog);
     return diagnostics;
 }
 
@@ -2716,6 +3259,149 @@ Diagnostics retarget_project(Project& project, const TargetCatalog& catalog) {
 }
 
 // ---------------------------------------------------------------------------
+// Public: multi-target resolution, defaults and validation
+// ---------------------------------------------------------------------------
+
+bool has_target_profile(const MultiTargetProject& project,
+                        std::string_view target_id) {
+    return project.targets.find(std::string(target_id)) != project.targets.end();
+}
+
+std::vector<std::string> target_profile_ids(const MultiTargetProject& project) {
+    std::vector<std::string> ids;
+    for (const std::string& id : target_ids()) {
+        if (project.targets.find(id) != project.targets.end()) {
+            ids.push_back(id);
+        }
+    }
+    for (const auto& [id, profile] : project.targets) {
+        (void)profile;
+        if (!is_target_id(id)) {
+            ids.push_back(id);
+        }
+    }
+    return ids;
+}
+
+TargetResolutionResult resolve_target_project(const MultiTargetProject& project,
+                                              std::string_view target) {
+    TargetResolutionResult result;
+    if (!is_target_id(target)) {
+        result.diagnostics.add_error(
+            DiagnosticCode::InvalidTarget, "target",
+            "unknown target \"" + std::string(target) +
+                "\"; a project target must be " + target_ids_text());
+        return result;
+    }
+    const auto found = project.targets.find(std::string(target));
+    if (found == project.targets.end()) {
+        std::string profiled;
+        for (const std::string& id : target_profile_ids(project)) {
+            if (!profiled.empty()) {
+                profiled += ", ";
+            }
+            profiled += id;
+        }
+        result.diagnostics.add_error(
+            DiagnosticCode::InvalidTarget, "target",
+            "target \"" + std::string(target) +
+                "\" has no profile in this multi-target project (profiled "
+                "targets: " +
+                (profiled.empty() ? std::string("none") : profiled) + ")");
+        return result;
+    }
+    const TargetProfile& profile = found->second;
+    Project resolved;
+    resolved.version = kProjectFormatVersion;
+    resolved.target = std::string(target);
+    resolved.name = project.name;
+    resolved.description = project.description;
+    resolved.build_root = project.build_root;
+    resolved.sources = project.sources;
+    resolved.optimization = profile.optimization;
+    resolved.listings = profile.listings;
+    resolved.selections = profile.selections;
+    resolved.custom_objects = profile.custom_objects;
+    resolved.output = profile.output;
+    resolved.entry = profile.entry;
+    resolved.base = profile.base;
+    resolved.far_calls = profile.far_calls;
+    resolved.include_paths = profile.include_paths;
+    resolved.defines = profile.defines;
+    resolved.external = project.external;
+    resolved.build = project.build;
+    result.project = std::move(resolved);
+    result.ok = true;
+    return result;
+}
+
+TargetProfile target_profile_from_project(const Project& project) {
+    TargetProfile profile;
+    profile.optimization = project.optimization;
+    profile.listings = project.listings;
+    profile.selections = project.selections;
+    profile.output = project.output;
+    profile.entry = project.entry;
+    profile.base = project.base;
+    profile.far_calls = project.far_calls;
+    profile.include_paths = project.include_paths;
+    profile.defines = project.defines;
+    profile.custom_objects = project.custom_objects;
+    return profile;
+}
+
+MultiTargetProject multi_target_from_project(const Project& project) {
+    MultiTargetProject multi;
+    multi.version = kMultiTargetProjectFormatVersion;
+    multi.name = project.name;
+    multi.description = project.description;
+    multi.build_root = project.build_root;
+    multi.sources = project.sources;
+    multi.external = project.external;
+    multi.build = project.build;
+    if (!project.target.empty()) {
+        multi.targets.emplace(project.target,
+                              target_profile_from_project(project));
+    }
+    return multi;
+}
+
+Diagnostics apply_catalog_defaults(MultiTargetProject& project,
+                                   const TargetCatalogMap& catalogs) {
+    Diagnostics diagnostics;
+    for (const std::string& id : target_profile_ids(project)) {
+        const auto found = catalogs.find(id);
+        if (found == catalogs.end() || found->second == nullptr) {
+            continue;
+        }
+        const TargetCatalog& catalog = *found->second;
+        if (catalog.target != id) {
+            diagnostics.add_error(
+                DiagnosticCode::TargetMismatch, join_field("targets", id),
+                "the supplied catalog is for target \"" + catalog.target +
+                    "\", not the profile for \"" + id + "\"");
+            continue;
+        }
+        apply_catalog_defaults_to_selections(project.targets.at(id).selections,
+                                             catalog);
+    }
+    return diagnostics;
+}
+
+Diagnostics validate_multi_target_project(const MultiTargetProject& project,
+                                           std::string_view root) {
+    return validate_multi_target_structural(project, root);
+}
+
+Diagnostics validate_multi_target_project(const MultiTargetProject& project,
+                                           const TargetCatalogMap& catalogs,
+                                           std::string_view root) {
+    Diagnostics diagnostics = validate_multi_target_structural(project, root);
+    validate_multi_target_catalog(project, catalogs, diagnostics);
+    return diagnostics;
+}
+
+// ---------------------------------------------------------------------------
 // Public: JSON document
 // ---------------------------------------------------------------------------
 
@@ -2761,6 +3447,64 @@ bool project_from_json(std::string_view json, const TargetCatalog& catalog,
     append_diagnostics(diagnostics, apply_catalog_defaults(parsed, catalog));
     if (!diagnostics.has_errors()) {
         append_diagnostics(diagnostics, validate_project(parsed, catalog, {}));
+    }
+    if (diagnostics.has_errors()) {
+        return false;
+    }
+    project = std::move(parsed);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Public: multi-target JSON document
+// ---------------------------------------------------------------------------
+
+std::string multi_target_project_to_json(const MultiTargetProject& project) {
+    return multi_target_project_json(project);
+}
+
+bool multi_target_project_from_json(std::string_view json,
+                                    MultiTargetProject& project,
+                                    Diagnostics& diagnostics) {
+    Json root;
+    std::string error;
+    if (!JsonParser(json).parse(root, error)) {
+        diagnostics.add_error(DiagnosticCode::JsonInvalid, "",
+                              "invalid JSON: " + error);
+        return false;
+    }
+    MultiTargetProject parsed;
+    parse_multi_target_document(root, parsed, diagnostics);
+    if (!diagnostics.has_errors()) {
+        append_diagnostics(diagnostics, validate_multi_target_project(parsed));
+    }
+    if (diagnostics.has_errors()) {
+        return false;
+    }
+    project = std::move(parsed);
+    return true;
+}
+
+bool multi_target_project_from_json(std::string_view json,
+                                    const TargetCatalogMap& catalogs,
+                                    MultiTargetProject& project,
+                                    Diagnostics& diagnostics) {
+    Json root;
+    std::string error;
+    if (!JsonParser(json).parse(root, error)) {
+        diagnostics.add_error(DiagnosticCode::JsonInvalid, "",
+                              "invalid JSON: " + error);
+        return false;
+    }
+    MultiTargetProject parsed;
+    parse_multi_target_document(root, parsed, diagnostics);
+    if (diagnostics.has_errors()) {
+        return false;
+    }
+    append_diagnostics(diagnostics, apply_catalog_defaults(parsed, catalogs));
+    if (!diagnostics.has_errors()) {
+        append_diagnostics(diagnostics,
+                           validate_multi_target_project(parsed, catalogs));
     }
     if (diagnostics.has_errors()) {
         return false;
@@ -3021,28 +3765,83 @@ DiscoveryResult discover_project(std::string_view root_or_file) {
     }
 
     const std::vector<fs::path> files = project_files_in(root);
-    std::vector<fs::path> v2_files;
+    std::vector<fs::path> target_files;
     std::vector<fs::path> legacy_files;
+    std::vector<fs::path> multi_files;
+    const auto sniff_version = [](const fs::path& file) -> std::uint32_t {
+        std::string text;
+        std::string error;
+        if (!read_text_file(file.generic_string(), text, error)) {
+            return 0;
+        }
+        const std::optional<std::uint32_t> version =
+            project_document_version(text);
+        return version ? *version : 0;
+    };
     for (const fs::path& file : files) {
-        if (is_v2_project_file_name(file.filename().generic_string())) {
-            v2_files.push_back(file);
-        } else if (is_legacy_project_file_name(file.filename().generic_string())) {
-            legacy_files.push_back(file);
+        const std::string name = file.filename().generic_string();
+        if (is_v2_project_file_name(name)) {
+            target_files.push_back(file);
+        } else if (is_multi_target_project_file_name(name)) {
+            // `.krproj` is shared by legacy v1 and multi-target v3: the
+            // document's version decides which slot it belongs to. Anything
+            // else (unreadable, malformed or wrong-version) stays in the
+            // legacy slot so the loader can report the precise problem.
+            if (sniff_version(file) == kMultiTargetProjectFormatVersion) {
+                multi_files.push_back(file);
+            } else {
+                legacy_files.push_back(file);
+            }
         }
     }
+    std::vector<fs::path> active_files = target_files;
+    active_files.insert(active_files.end(), multi_files.begin(), multi_files.end());
+    std::sort(active_files.begin(), active_files.end(),
+              [](const fs::path& left, const fs::path& right) {
+                  return left.filename().generic_string() <
+                         right.filename().generic_string();
+              });
+    const auto in_files = [](const std::vector<fs::path>& list,
+                             const fs::path& file) {
+        return std::any_of(list.begin(), list.end(),
+                           [&file](const fs::path& candidate) {
+                               return path_points_to_same_file(candidate, file);
+                           });
+    };
 
     fs::path chosen;
     bool legacy = false;
+    bool multi_target = false;
     if (!explicit_file.empty()) {
-        const bool chosen_is_legacy =
-            is_legacy_project_file_name(explicit_file.filename().generic_string());
-        legacy = chosen_is_legacy;
-        chosen = explicit_file;
-        if (chosen_is_legacy) {
-            // A legacy file may be opened for migration only while no active v2
-            // project exists in the folder; two legacy files are ambiguous.
+        const bool chosen_is_active =
+            is_v2_project_file_name(explicit_file.filename().generic_string()) ||
+            in_files(multi_files, explicit_file);
+        if (chosen_is_active) {
+            // An active project (v2 target file or v3 `.krproj`) may be opened
+            // only while no other active project exists; legacy siblings are
+            // left in place (the active project wins).
             std::vector<fs::path> others;
-            for (const fs::path& file : v2_files) {
+            for (const fs::path& file : active_files) {
+                if (!path_points_to_same_file(file, explicit_file)) {
+                    others.push_back(file);
+                }
+            }
+            if (!others.empty()) {
+                result.diagnostics.add_error(
+                    DiagnosticCode::MultipleProjectFiles, "",
+                    "\"" + root.generic_string() + "\" also holds " +
+                        project_file_names(others) +
+                        "; a root may hold exactly one active project");
+                return result;
+            }
+            chosen = explicit_file;
+            legacy = false;
+            multi_target = in_files(multi_files, explicit_file);
+        } else {
+            // A legacy `.krproj` may be opened for migration only while no
+            // active project exists; two legacy files are ambiguous.
+            std::vector<fs::path> others;
+            for (const fs::path& file : active_files) {
                 others.push_back(file);
             }
             for (const fs::path& file : legacy_files) {
@@ -3058,35 +3857,23 @@ DiscoveryResult discover_project(std::string_view root_or_file) {
                         "; a root may hold exactly one active project");
                 return result;
             }
-        } else {
-            std::vector<fs::path> others;
-            for (const fs::path& file : v2_files) {
-                if (!path_points_to_same_file(file, explicit_file)) {
-                    others.push_back(file);
-                }
-            }
-            if (!others.empty()) {
-                result.diagnostics.add_error(
-                    DiagnosticCode::MultipleProjectFiles, "",
-                    "\"" + root.generic_string() + "\" holds " +
-                        std::to_string(v2_files.size()) +
-                        " active project files; a root may hold exactly one (" +
-                        project_file_names(v2_files) + ")");
-                return result;
-            }
+            chosen = explicit_file;
+            legacy = true;
+            multi_target = false;
         }
-    } else if (!v2_files.empty()) {
-        if (v2_files.size() > 1) {
+    } else if (!active_files.empty()) {
+        if (active_files.size() > 1) {
             result.diagnostics.add_error(
                 DiagnosticCode::MultipleProjectFiles, "",
                 "\"" + root.generic_string() + "\" holds " +
-                    std::to_string(v2_files.size()) +
+                    std::to_string(active_files.size()) +
                     " active project files; a root may hold exactly one (" +
-                    project_file_names(v2_files) + ")");
+                    project_file_names(active_files) + ")");
             return result;
         }
-        chosen = v2_files.front();
+        chosen = active_files.front();
         legacy = false;
+        multi_target = in_files(multi_files, chosen);
     } else if (!legacy_files.empty()) {
         if (legacy_files.size() > 1) {
             result.diagnostics.add_error(
@@ -3099,24 +3886,234 @@ DiscoveryResult discover_project(std::string_view root_or_file) {
         }
         chosen = legacy_files.front();
         legacy = true;
+        multi_target = false;
     } else {
         result.diagnostics.add_error(
             DiagnosticCode::ProjectFileNotFound, "",
             "\"" + root.generic_string() + "\" has no project file (" +
-                std::string(kLegacyProjectFileName) + " or <name>.<target>proj)");
+                std::string(kLegacyProjectFileName) +
+                " or <name>.<target>proj)");
         return result;
     }
 
     result.location.root = root.generic_string();
     result.location.file = chosen.generic_string();
     result.legacy = legacy;
+    result.multi_target = multi_target;
     result.ok = true;
     return result;
 }
 
 LoadResult load_project(std::string_view root_or_file,
-                        const TargetCatalog* catalog) {
+                        const TargetCatalog* catalog,
+                        std::string_view target) {
     LoadResult result;
+    DiscoveryResult discovery = discover_project(root_or_file);
+    append_diagnostics(result.diagnostics, discovery.diagnostics);
+    if (!discovery.ok) {
+        return result;
+    }
+    result.location = discovery.location;
+    result.multi_target = discovery.multi_target;
+
+    std::string text;
+    std::string error;
+    if (!read_text_file(result.location.file, text, error)) {
+        result.diagnostics.add_error(DiagnosticCode::UnreadableFile, "",
+                                     error);
+        return result;
+    }
+    Json root;
+    if (!JsonParser(text).parse(root, error)) {
+        result.diagnostics.add_error(DiagnosticCode::JsonInvalid, "",
+                                     "invalid JSON: " + error);
+        return result;
+    }
+    if (root.type != Json::Type::Object) {
+        result.diagnostics.add_error(
+            DiagnosticCode::RootNotObject, "",
+            std::string("the project document must be a JSON object, not ") +
+                json_type_name(root.type));
+        return result;
+    }
+
+    const Json* version = json_field(root, "version");
+    const bool is_legacy_document =
+        version != nullptr && version->type == Json::Type::Integer &&
+        version->integer ==
+            static_cast<long long>(kLegacyProjectFormatVersion);
+    const bool is_multi_document =
+        version != nullptr && version->type == Json::Type::Integer &&
+        version->integer ==
+            static_cast<long long>(kMultiTargetProjectFormatVersion);
+
+    if (is_legacy_document) {
+        v1::Project legacy;
+        parse_v1_document(root, legacy, result.diagnostics);
+        if (!result.diagnostics.has_errors()) {
+            append_diagnostics(
+                result.diagnostics,
+                validate_v1_project(legacy, result.location.root));
+        }
+        if (result.diagnostics.has_errors()) {
+            return result;
+        }
+        result.legacy = true;
+        result.legacy_project = std::move(legacy);
+        result.ok = true;
+        return result;
+    }
+
+    const std::string file_name =
+        fs::path(result.location.file).filename().generic_string();
+
+    if (is_multi_document) {
+        result.multi_target = true;
+        if (!discovery.multi_target) {
+            result.diagnostics.add_error(
+                DiagnosticCode::UnsupportedVersion, "version",
+                "project version 3 is a multi-target document and must use the "
+                ".krproj extension; \"" +
+                    file_name + "\" is a single-target project file");
+            return result;
+        }
+        MultiTargetProject multi;
+        parse_multi_target_document(root, multi, result.diagnostics);
+        if (result.diagnostics.has_errors()) {
+            return result;
+        }
+        result.multi_project = std::move(multi);
+        append_diagnostics(
+            result.diagnostics,
+            validate_multi_target_project(result.multi_project,
+                                          result.location.root));
+        if (result.diagnostics.has_errors()) {
+            return result;
+        }
+        if (target.empty()) {
+            std::string profiled;
+            for (const std::string& id :
+                 target_profile_ids(result.multi_project)) {
+                if (!profiled.empty()) {
+                    profiled += ", ";
+                }
+                profiled += id;
+            }
+            result.diagnostics.add_error(
+                DiagnosticCode::InvalidTarget, "target",
+                "the multi-target project profiles " +
+                    (profiled.empty() ? std::string("no targets") : profiled) +
+                    "; choose a target to resolve it");
+            return result;
+        }
+        TargetResolutionResult resolved =
+            resolve_target_project(result.multi_project, target);
+        append_diagnostics(result.diagnostics, resolved.diagnostics);
+        if (result.diagnostics.has_errors()) {
+            return result;
+        }
+        if (catalog != nullptr) {
+            if (catalog->target != target) {
+                result.diagnostics.add_error(
+                    DiagnosticCode::TargetMismatch, "target",
+                    "the supplied catalog is for target \"" + catalog->target +
+                        "\", not the selected \"" + std::string(target) + "\"");
+                return result;
+            }
+            TargetCatalogMap catalogs;
+            catalogs.emplace(std::string(target), catalog);
+            append_diagnostics(
+                result.diagnostics,
+                apply_catalog_defaults(result.multi_project, catalogs));
+            if (!result.diagnostics.has_errors()) {
+                append_diagnostics(
+                    result.diagnostics,
+                    validate_multi_target_project(result.multi_project, catalogs,
+                                                  result.location.root));
+            }
+            if (result.diagnostics.has_errors()) {
+                return result;
+            }
+            // Resolve again so the single-target view reflects the defaults
+            // just applied to the selected profile.
+            resolved = resolve_target_project(result.multi_project, target);
+            append_diagnostics(result.diagnostics, resolved.diagnostics);
+            if (!resolved.ok || result.diagnostics.has_errors()) {
+                return result;
+            }
+        }
+        result.project = std::move(resolved.project);
+        result.ok = true;
+        return result;
+    }
+
+    // Single-target version 2. A `.krproj` file that is neither legacy v1 nor
+    // multi-target v3 is not a valid single-target document: version 2 requires
+    // its target extension.
+    if (discovery.legacy && version != nullptr &&
+        version->type == Json::Type::Integer &&
+        version->integer == static_cast<long long>(kProjectFormatVersion)) {
+        result.diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "project version 2 is a single-target document and requires a "
+            "target extension (.kr32proj, .kr216proj or .kr232proj); \"" +
+                file_name + "\" is a .krproj file");
+        return result;
+    }
+
+    Project parsed;
+    parse_project_document(root, parsed, result.diagnostics);
+    if (result.diagnostics.has_errors()) {
+        return result;
+    }
+    if (!discovery.legacy) {
+        const std::string_view extension_target =
+            target_for_project_extension(file_name);
+        if (extension_target.empty() || extension_target != parsed.target) {
+            result.diagnostics.add_error(
+                DiagnosticCode::TargetMismatch, "target",
+                "document target \"" + parsed.target +
+                    "\" does not match the file extension of \"" + file_name +
+                    "\" (" +
+                    (extension_target.empty()
+                         ? std::string("not a target project extension")
+                         : "extension identifies target \"" +
+                               std::string(extension_target) + "\"") +
+                    ")");
+            return result;
+        }
+        if (!target.empty() && target != parsed.target) {
+            result.diagnostics.add_error(
+                DiagnosticCode::TargetMismatch, "target",
+                "requested target \"" + std::string(target) +
+                    "\" does not match the document target \"" +
+                    parsed.target + "\"");
+            return result;
+        }
+    }
+    if (catalog != nullptr) {
+        append_diagnostics(result.diagnostics,
+                           apply_catalog_defaults(parsed, *catalog));
+        if (!result.diagnostics.has_errors()) {
+            append_diagnostics(
+                result.diagnostics,
+                validate_project(parsed, *catalog, result.location.root));
+        }
+    } else {
+        append_diagnostics(
+            result.diagnostics, validate_project(parsed, result.location.root));
+    }
+    if (result.diagnostics.has_errors()) {
+        return result;
+    }
+    result.project = std::move(parsed);
+    result.ok = true;
+    return result;
+}
+
+MultiTargetLoadResult load_multi_target_project(
+    std::string_view root_or_file, const TargetCatalogMap& catalogs) {
+    MultiTargetLoadResult result;
     DiscoveryResult discovery = discover_project(root_or_file);
     append_diagnostics(result.diagnostics, discovery.diagnostics);
     if (!discovery.ok) {
@@ -3145,64 +4142,28 @@ LoadResult load_project(std::string_view root_or_file,
         return result;
     }
 
-    const Json* version = json_field(root, "version");
-    const bool is_legacy_document =
-        version != nullptr && version->type == Json::Type::Integer &&
-        version->integer ==
-            static_cast<long long>(kLegacyProjectFormatVersion);
-
-    if (is_legacy_document) {
-        v1::Project legacy;
-        parse_v1_document(root, legacy, result.diagnostics);
-        if (!result.diagnostics.has_errors()) {
-            append_diagnostics(
-                result.diagnostics,
-                validate_v1_project(legacy, result.location.root));
-        }
-        if (result.diagnostics.has_errors()) {
-            return result;
-        }
-        result.legacy = true;
-        result.legacy_project = std::move(legacy);
-        result.ok = true;
-        return result;
-    }
-
-    Project parsed;
-    parse_project_document(root, parsed, result.diagnostics);
+    MultiTargetProject parsed;
+    parse_multi_target_document(root, parsed, result.diagnostics);
     if (result.diagnostics.has_errors()) {
         return result;
     }
-    if (!discovery.legacy) {
-        const std::string name =
+    if (!discovery.multi_target) {
+        const std::string file_name =
             fs::path(result.location.file).filename().generic_string();
-        const std::string_view extension_target =
-            target_for_project_extension(name);
-        if (extension_target.empty() || extension_target != parsed.target) {
-            result.diagnostics.add_error(
-                DiagnosticCode::TargetMismatch, "target",
-                "document target \"" + parsed.target +
-                    "\" does not match the file extension of \"" + name +
-                    "\" (" +
-                    (extension_target.empty()
-                         ? std::string("not a target project extension")
-                         : "extension identifies target \"" +
-                               std::string(extension_target) + "\"") +
-                    ")");
-            return result;
-        }
+        result.diagnostics.add_error(
+            DiagnosticCode::UnsupportedVersion, "version",
+            "a version-3 multi-target document must use the .krproj "
+            "extension; \"" +
+                file_name + "\" is not a multi-target project file");
+        return result;
     }
-    if (catalog != nullptr) {
-        append_diagnostics(result.diagnostics,
-                           apply_catalog_defaults(parsed, *catalog));
-        if (!result.diagnostics.has_errors()) {
-            append_diagnostics(
-                result.diagnostics,
-                validate_project(parsed, *catalog, result.location.root));
-        }
-    } else {
+    append_diagnostics(result.diagnostics,
+                       apply_catalog_defaults(parsed, catalogs));
+    if (!result.diagnostics.has_errors()) {
         append_diagnostics(
-            result.diagnostics, validate_project(parsed, result.location.root));
+            result.diagnostics,
+            validate_multi_target_project(parsed, catalogs,
+                                          result.location.root));
     }
     if (result.diagnostics.has_errors()) {
         return result;
@@ -3220,6 +4181,21 @@ bool save_project_file(const std::string& path, const Project& project,
 bool save_project_file(const std::string& path, const Project& project,
                        const TargetCatalog& catalog, Diagnostics& diagnostics) {
     return save_v2_project_file(path, project, &catalog, diagnostics);
+}
+
+bool save_multi_target_project_file(const std::string& path,
+                                    const MultiTargetProject& project,
+                                    Diagnostics& diagnostics) {
+    return save_multi_target_project_file_impl(path, project, nullptr,
+                                               diagnostics);
+}
+
+bool save_multi_target_project_file(const std::string& path,
+                                    const MultiTargetProject& project,
+                                    const TargetCatalogMap& catalogs,
+                                    Diagnostics& diagnostics) {
+    return save_multi_target_project_file_impl(path, project, &catalogs,
+                                               diagnostics);
 }
 
 std::string legacy_backup_path(std::string_view legacy_file) {

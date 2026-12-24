@@ -21,14 +21,14 @@ init_done:
     ld r3, #0
     call main
     push r2
-    ld r8, #__fini_array_start
-    ld r9, #__fini_array_end
+    ld r8, #__fini_array_end
+    ld r9, #__fini_array_start
 fini_loop:
-    cmp r8, r9
+    cmp r9, r8
     bcs fini_done
+    sub r8, #2
     ld r7, [r8]
     call r7
-    add r8, #2
     bra fini_loop
 fini_done:
     pop r2

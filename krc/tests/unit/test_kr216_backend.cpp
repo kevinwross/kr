@@ -356,21 +356,37 @@ TEST_CASE("kr216 GEP scales a dynamic pointer index by the pointee") {
     CHECK(lowered.dynamic_operand == 1u);
 }
 
+TEST_CASE("kr216 GEP scales nested dynamic array indices by each dimension") {
+    GepFixture fixture;
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
+    const auto row = fixture.module.types().array_type(record, 5);
+    const auto matrix = fixture.module.types().array_type(row, 3);
+    const auto* address = fixture.gep_values(
+        matrix, {fixture.constant_index(0),
+                 fixture.dynamic_index("outer"),
+                 fixture.dynamic_index("inner")});
+    krc::backend::Kr216GepAddress lowered;
+    std::string error;
+    REQUIRE_MESSAGE(krc::backend::kr216_gep_address(*address, lowered, error),
+                    error);
+    CHECK(lowered.dynamic);
+    CHECK(lowered.offset == 0u);
+    REQUIRE(lowered.dynamic_indices.size() == 2u);
+    CHECK(lowered.dynamic_indices[0].element_size == 20u);
+    CHECK(lowered.dynamic_indices[0].operand == 2u);
+    CHECK(lowered.dynamic_indices[1].element_size == 4u);
+    CHECK(lowered.dynamic_indices[1].operand == 3u);
+}
+
 TEST_CASE("kr216 GEP rejects the dynamic shapes it cannot lower") {
     GepFixture fixture;
     const auto i16 = fixture.module.types().int_type(16);
     const auto record =
         fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
-    const auto array = fixture.module.types().array_type(record, 3);
     krc::backend::Kr216GepAddress lowered;
     std::string error;
-
-    // A second dynamic index would need another scale and add.
-    const auto* two_dynamic = fixture.gep_values(
-        array, {fixture.dynamic_index("first"), fixture.dynamic_index("second")});
-    CHECK_FALSE(
-        krc::backend::kr216_gep_address(*two_dynamic, lowered, error));
-    CHECK(error == "kr216 dynamic GEP supports one dynamic index");
 
     // A struct field cannot be selected by a runtime index.
     const auto* member_dynamic = fixture.gep_values(
@@ -399,21 +415,33 @@ TEST_CASE("kr216 emits a dynamic array-element GEP with the element stride") {
     CHECK(assembly.find("ADD R2, R3") != std::string::npos);
 }
 
-TEST_CASE("kr216 refuses a GEP that needs two dynamic indices") {
+TEST_CASE("kr216 emits a GEP with two dynamic indices") {
     GepFixture fixture;
     const auto i16 = fixture.module.types().int_type(16);
     const auto record =
         fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
-    const auto array = fixture.module.types().array_type(record, 3);
+    const auto row = fixture.module.types().array_type(record, 5);
+    const auto matrix = fixture.module.types().array_type(row, 3);
     fixture.gep_values(
-        array, {fixture.dynamic_index("first"), fixture.dynamic_index("second")});
+        matrix, {fixture.constant_index(0),
+                 fixture.dynamic_index("outer"),
+                 fixture.dynamic_index("inner")});
     fixture.builder.create_ret(nullptr);
 
     const krc::backend::Kr216Backend backend(fixture.module, kr216());
     std::string error;
     const auto assembly = backend.emit(error);
-    CHECK_FALSE(assembly.has_value());
-    CHECK(error.find("one dynamic index") != std::string::npos);
+    REQUIRE_MESSAGE(assembly.has_value(), error);
+    // The outer stride is five four-byte records (20) and the inner stride is 4.
+    CHECK(assembly->find("LD R4, #20") != std::string::npos);
+    CHECK(assembly->find("SHL R3, #2") != std::string::npos);
+    std::size_t additions = 0;
+    for (std::size_t at = assembly->find("ADD R2, R3");
+         at != std::string::npos;
+         at = assembly->find("ADD R2, R3", at + 1)) {
+        ++additions;
+    }
+    CHECK(additions >= 2u);
 }
 
 // --- Store-only parameter-alloca coalescing --------------------------------

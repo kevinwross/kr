@@ -8,6 +8,7 @@
 #include "krc/target/target.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,7 @@
 #include "fake_debug_info.h"
 #include "fake_target.h"
 #include "build_chain.h"
+#include "catalog_build.h"
 #include "project_builder.h"
 #include "project_host.h"
 #include "settings_host.h"
@@ -549,6 +551,70 @@ public:
         return paths;
     }
 
+    // The resolved catalog (or its error) per target, with the content
+    // signature of every layer document the result came from. A changed
+    // signature reloads the layered catalog and bumps catalog_generation().
+    struct CatalogCacheEntry {
+        std::string signature;
+        std::optional<krdbg::TargetCatalog> catalog;
+        std::string error;
+    };
+
+    // Directory containing the active user settings document. Its
+    // `targets/<id>/overlay.json` is the user catalog overlay layer; empty when
+    // no settings location exists.
+    [[nodiscard]] std::string user_config_directory() const {
+        if (settings_path_.empty()) {
+            return {};
+        }
+        const std::filesystem::path parent =
+            std::filesystem::path(settings_path_).parent_path();
+        return parent.empty()
+                   ? std::string{}
+                   : parent.lexically_normal().generic_string();
+    }
+
+    // Root whose `.krdbg/targets/<id>/overlay.json` applies to a catalog
+    // lookup: an explicit pre-adoption root, else the open project's root.
+    [[nodiscard]] std::string catalog_project_root() const {
+        if (!catalog_project_root_override_.empty()) {
+            return catalog_project_root_override_;
+        }
+        return opened_location_.root;
+    }
+
+    // A temporary catalog project-root context for validating a project that
+    // has not been adopted yet (open, legacy migration, Save As, CLI project).
+    struct CatalogProjectRootScope {
+        DemoHost& host;
+        std::string previous;
+        CatalogProjectRootScope(DemoHost& owner, std::string root)
+            : host(owner),
+              previous(std::move(owner.catalog_project_root_override_)) {
+            host.catalog_project_root_override_ = std::move(root);
+        }
+        ~CatalogProjectRootScope() {
+            host.catalog_project_root_override_ = std::move(previous);
+        }
+        CatalogProjectRootScope(const CatalogProjectRootScope&) = delete;
+        CatalogProjectRootScope& operator=(const CatalogProjectRootScope&) =
+            delete;
+    };
+    void set_catalog_project_root_override(std::string root) {
+        catalog_project_root_override_ = std::move(root);
+    }
+
+    // Clears the catalog cache and tells the surface its per-target catalog
+    // cache is stale (project root, settings location or toolchain changed).
+    void invalidate_catalog_cache() const {
+        catalog_cache_.clear();
+        ++catalog_generation_;
+    }
+
+    [[nodiscard]] std::uint64_t catalog_generation() const override {
+        return catalog_generation_;
+    }
+
     bool target_catalog(const std::string& target, krdbg::TargetCatalog& catalog,
                         std::string& error) const override {
         if (!krdbg::project::is_target_id(target)) {
@@ -556,64 +622,101 @@ public:
                     krdbg::project::target_ids_text() + ")";
             return false;
         }
-        if (const auto cached = catalog_cache_.find(target);
-            cached != catalog_cache_.end()) {
-            if (cached->second.has_value()) {
-                catalog = *cached->second;
-                return true;
-            }
-            error = catalog_errors_.at(target);
-            return false;
+        krdbg::TargetCatalogOverlayLayer user_layer;
+        const std::string user_directory = user_config_directory();
+        if (!user_directory.empty()) {
+            user_layer =
+                krdbg::target_catalog_user_overlay_layer(user_directory, target);
+        }
+        krdbg::TargetCatalogOverlayLayer project_layer;
+        const std::string project_root = catalog_project_root();
+        if (!project_root.empty()) {
+            project_layer =
+                krdbg::target_catalog_project_overlay_layer(project_root,
+                                                           target);
+        }
+        // With workspace user settings (<root>/.krdbg/user-settings.json) the
+        // user and project overlay documents are the same file; load it once
+        // as the project layer so its assets resolve against the project root.
+        if (!user_layer.file.empty() && !project_layer.file.empty() &&
+            std::filesystem::path(user_layer.file).lexically_normal() ==
+                std::filesystem::path(project_layer.file).lexically_normal()) {
+            user_layer = krdbg::TargetCatalogOverlayLayer{};
         }
         const std::vector<std::string> candidates =
             target_catalog_candidates(target);
-        std::string expected;
+        std::string base_path;
+        std::string expected = candidates.empty() ? std::string{}
+                                                  : candidates.front();
         for (const std::string& path : candidates) {
-            if (expected.empty()) {
+            std::error_code code;
+            if (base_path.empty() &&
+                std::filesystem::is_regular_file(path, code) && !code) {
+                base_path = path;
                 expected = path;
             }
-            std::error_code code;
-            if (!std::filesystem::is_regular_file(path, code) || code) {
-                continue;
-            }
-            const krdbg::TargetCatalogLoadResult loaded =
-                krdbg::load_target_catalog(path);
-            if (loaded.ok) {
-                catalog_cache_[target] = loaded.catalog;
-                catalog = loaded.catalog;
+        }
+        const std::string signature =
+            krdbg::host::catalog_build::catalog_layer_signature(
+                candidates, user_layer, project_layer);
+
+        if (const auto cached = catalog_cache_.find(target);
+            cached != catalog_cache_.end() &&
+            cached->second.signature == signature) {
+            if (cached->second.catalog.has_value()) {
+                catalog = *cached->second.catalog;
                 return true;
             }
-            std::string message =
-                "cannot load the " + target + " target catalog: ";
-            bool first = true;
-            for (const krdbg::TargetCatalogDiagnostic& diagnostic :
-                 loaded.diagnostics.items) {
-                if (diagnostic.severity !=
-                    krdbg::TargetCatalogSeverity::Error) {
-                    continue;
-                }
-                if (!first) {
-                    message += "; ";
-                }
-                first = false;
-                message += krdbg::format_catalog_diagnostic(diagnostic,
-                                                            loaded.file);
-            }
-            if (first) {
-                message += loaded.file;
-            }
-            error = message;
-            catalog_errors_[target] = message;
-            catalog_cache_[target] = std::nullopt;
+            error = cached->second.error;
             return false;
         }
-        error = "no " + target + " target catalog was found" +
-                (expected.empty() ? std::string{}
-                                  : " (expected " + expected + ")") +
-                "; install the toolchain target catalogs under "
-                "share/krc/targets";
-        catalog_errors_[target] = error;
-        catalog_cache_[target] = std::nullopt;
+
+        if (base_path.empty()) {
+            error = "no " + target + " target catalog was found" +
+                    (expected.empty() ? std::string{}
+                                      : " (expected " + expected + ")") +
+                    "; install the toolchain target catalogs under "
+                    "share/krc/targets";
+            catalog_cache_[target] =
+                CatalogCacheEntry{signature, std::nullopt, error};
+            ++catalog_generation_;
+            return false;
+        }
+
+        krdbg::TargetCatalogLayerPaths layers;
+        layers.toolchain = base_path;
+        layers.user = user_layer;
+        layers.project = project_layer;
+        const krdbg::TargetCatalogLayeredLoadResult loaded =
+            krdbg::load_target_catalog_layers(layers);
+        if (loaded.ok) {
+            catalog_cache_[target] =
+                CatalogCacheEntry{signature, loaded.catalog, {}};
+            ++catalog_generation_;
+            catalog = loaded.catalog;
+            return true;
+        }
+        std::string message =
+            "cannot load the " + target + " target catalog: ";
+        bool first = true;
+        for (const krdbg::TargetCatalogDiagnostic& diagnostic :
+             loaded.diagnostics.items) {
+            if (diagnostic.severity != krdbg::TargetCatalogSeverity::Error) {
+                continue;
+            }
+            if (!first) {
+                message += "; ";
+            }
+            first = false;
+            message += krdbg::format_catalog_diagnostic(diagnostic);
+        }
+        if (first) {
+            message += base_path;
+        }
+        error = message;
+        catalog_cache_[target] =
+            CatalogCacheEntry{signature, std::nullopt, message};
+        ++catalog_generation_;
         return false;
     }
 
@@ -939,6 +1042,7 @@ public:
         opened_location_ = location;
         project_directory_ = location.root;
         load_directory_ = location.root;
+        invalidate_catalog_cache();
         if (record) {
             note_recent(krdbg::RecentEntryKind::Project, location.file,
                         project.target);
@@ -1024,6 +1128,8 @@ public:
             }
             return false;
         }
+        const CatalogProjectRootScope catalog_root_scope(
+            *this, discovered.location.root);
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
         if (!target_catalog(structural.project.target, catalog,
@@ -1141,6 +1247,7 @@ public:
                           const krdbg::project::ProjectLocation& location) {
         opened_project_ = project;
         opened_location_ = location;
+        invalidate_catalog_cache();
     }
 
     const krdbg::project::Project* open_project() const override {
@@ -1158,6 +1265,7 @@ public:
                       krdbg::project::Diagnostics& diagnostics,
                       std::string& error) override {
         error.clear();
+        const CatalogProjectRootScope catalog_root_scope(*this, location.root);
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
         if (!target_catalog(project.target, catalog, catalog_error)) {
@@ -1182,6 +1290,7 @@ public:
         opened_location_ = target_location;
         project_directory_ = target_location.root;
         load_directory_ = target_location.root;
+        invalidate_catalog_cache();
         note_recent(krdbg::RecentEntryKind::Project, target_location.file,
                     project.target);
         return true;
@@ -1207,6 +1316,7 @@ public:
             error = "\"" + new_root + "\" is not an existing project folder";
             return false;
         }
+        const CatalogProjectRootScope catalog_root_scope(*this, root);
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
         if (!target_catalog(project.target, catalog, catalog_error)) {
@@ -1234,6 +1344,7 @@ public:
         opened_location_ = location;
         project_directory_ = root;
         load_directory_ = root;
+        invalidate_catalog_cache();
         note_recent(krdbg::RecentEntryKind::Project, location.file,
                     project.target);
         // Save As may have retargeted the draft: the written document's target is
@@ -1300,6 +1411,7 @@ public:
             error = "project builds need a toolchain: " + toolchain_error;
             return false;
         }
+        paths.user_config_directory = user_config_directory();
         return true;
     }
 
@@ -1595,6 +1707,7 @@ public:
         opened_location_ = cached.location;
         project_directory_ = cached.location.root;
         load_directory_ = cached.location.root;
+        invalidate_catalog_cache();
         if (!load_build_callback(cached.project, cached.location,
                                  cached.result, error)) {
             return false;
@@ -1779,6 +1892,9 @@ public:
     // documents were loaded (override, environment, user path, local fallback,
     // explicitly configured workspace). The surface only asks for a layer.
     void set_settings_location(krdbg::settings_json::SettingsLocation location) {
+        if (settings_path_ != location.path) {
+            invalidate_catalog_cache();
+        }
         settings_path_ = std::move(location.path);
         settings_fallbacks_ = std::move(location.write_fallbacks);
         settings_explicit_path_ = location.explicit_path;
@@ -1805,8 +1921,7 @@ public:
     // use it first, so they resolve the same tools the command line would.
     void set_toolchain_prefix(std::string prefix) {
         launch_toolchain_prefix_ = std::move(prefix);
-        catalog_cache_.clear();
-        catalog_errors_.clear();
+        invalidate_catalog_cache();
     }
 
     // Reads the user document and the project document the seed path names. A
@@ -1990,11 +2105,16 @@ public:
     // interactive project action resolves the same krc/krld/sysroot a command-line
     // build would. Empty keeps the environment/embedded default.
     std::string launch_toolchain_prefix_;
-    // The target catalog cache: the resolved catalog (or its error) per target.
-    // Mutable because target_catalog() is a const IHostServices query; cleared
-    // when the toolchain prefix changes.
-    mutable std::map<std::string, std::optional<krdbg::TargetCatalog>> catalog_cache_;
-    mutable std::map<std::string, std::string> catalog_errors_;
+    // The target catalog cache: the resolved catalog (or its error) and the
+    // content signature of the layer documents it came from. Mutable because
+    // target_catalog() is a const IHostServices query. Invalidated when the
+    // toolchain prefix, settings location or project root changes; an overlay
+    // or base document edit is detected by the signature on the next lookup.
+    mutable std::map<std::string, CatalogCacheEntry> catalog_cache_;
+    mutable std::uint64_t catalog_generation_ = 0;
+    // Temporary catalog project root for a project being validated before it is
+    // adopted (open/migration/Save As/CLI); empty then uses opened_location_.
+    std::string catalog_project_root_override_;
     // The target-locked/machine and startup-target constraints (see the public
     // accessors above); empty when the loaded document decides the machine.
     bool target_locked_ = false;
@@ -2158,6 +2278,7 @@ private:
                 show_error("settings: cannot write " + tried +
                            "; now using " + candidate);
                 settings_path_ = candidate;
+                invalidate_catalog_cache();
                 return true;
             }
             tried += ", " + candidate + " (" + fallback_error + ")";
@@ -2223,6 +2344,8 @@ bool DemoHost::migrate_legacy_project(const std::string& file,
                 "'; cannot convert the legacy project to '" + target + "'";
         return false;
     }
+    const CatalogProjectRootScope catalog_root_scope(*this,
+                                                     legacy.location.root);
     krdbg::TargetCatalog catalog;
     std::string catalog_error;
     if (!target_catalog(target, catalog, catalog_error)) {
@@ -2271,6 +2394,7 @@ bool DemoHost::migrate_legacy_project(const std::string& file,
     opened_location_ = location;
     project_directory_ = location.root;
     load_directory_ = location.root;
+    invalidate_catalog_cache();
     // Move the recents entry to the new document (project kind, chosen target);
     // the legacy path is replaced rather than kept beside the new file.
     if (projects_.recent_writes_enabled()) {
@@ -2714,6 +2838,12 @@ int run(std::span<const std::string_view> arguments) {
             }
         }
     }
+    // Resolve the settings location before project validation so the active
+    // user catalog overlay applies to the CLI --project validation too. The
+    // workspace fallback needs the project root when one is being opened.
+    std::string settings_workspace =
+        options.source_root_set ? options.source_root : std::string{};
+    std::optional<krdbg::settings_json::SettingsLocation> settings_location;
     if (!options.project_path.empty()) {
         // Read without a catalog first: v1 documents are recognizable that way,
         // and a v2 document's single target then selects its catalog for the full
@@ -2735,8 +2865,15 @@ int run(std::span<const std::string_view> arguments) {
                 first.location.file.c_str());
             return 2;
         }
+        if (settings_workspace.empty()) {
+            settings_workspace = first.location.root;
+        }
+        settings_location = krdbg::settings_json::resolve_settings_location(
+            settings_path_inputs(options.settings_path, settings_workspace));
+        host.set_settings_location(*settings_location);
         krdbg::TargetCatalog catalog;
         std::string catalog_error;
+        host.set_catalog_project_root_override(first.location.root);
         if (!host.target_catalog(first.project.target, catalog,
                                  catalog_error)) {
             std::fprintf(stderr, "krdbg: project: %s\n",
@@ -2798,26 +2935,25 @@ int run(std::span<const std::string_view> arguments) {
     // The workspace is a settings-fallback candidate only when the user
     // configured it explicitly (--source-root or --project): the default current
     // directory is not a place to write user state.
-    std::string settings_workspace;
-    if (options.source_root_set) {
-        settings_workspace = options.source_root;
-    } else if (project.has_value()) {
-        settings_workspace = project_location.root;
-    }
-    const krdbg::settings_json::SettingsLocation settings_location =
-        krdbg::settings_json::resolve_settings_location(
+    // A named project already resolved it above (before catalog validation);
+    // this is the non-project path.
+    if (!settings_location.has_value()) {
+        settings_location = krdbg::settings_json::resolve_settings_location(
             settings_path_inputs(options.settings_path, settings_workspace));
-    host.set_settings_location(settings_location);
-    if (settings_location.path.empty()) {
+        host.set_settings_location(*settings_location);
+    }
+    const krdbg::settings_json::SettingsLocation& resolved_settings =
+        *settings_location;
+    if (resolved_settings.path.empty()) {
         std::fprintf(stderr,
                      "krdbg: settings: no user settings location; changes are "
                      "session-only\n");
     } else {
         std::fprintf(
             stderr, "krdbg: settings: using %s (%s)\n",
-            settings_location.path.c_str(),
+            resolved_settings.path.c_str(),
             krdbg::settings_json::settings_path_origin_name(
-                settings_location.origin));
+                resolved_settings.origin));
     }
 
     std::string project_seed;
@@ -2844,6 +2980,7 @@ int run(std::span<const std::string_view> arguments) {
     // line validated. It is not added to the recents here (direct CLI load).
     if (project.has_value()) {
         host.set_open_project(*project, project_location);
+        host.set_catalog_project_root_override(std::string{});
     }
 
     std::string settings_error;
@@ -3147,6 +3284,7 @@ int run(std::span<const std::string_view> arguments) {
         krdbg::host::ToolchainPaths paths;
         std::string error;
         if (krdbg::host::discover_toolchain(toolchain_prefix, paths, error)) {
+            paths.user_config_directory = host.user_config_directory();
             build_chain =
                 std::make_unique<krdbg::host::BuildChain>(std::move(paths));
         } else if (!options.load_path.empty()) {
@@ -3594,6 +3732,9 @@ int run(std::span<const std::string_view> arguments) {
                     ? options.source_root
                     : (source_roots.empty() ? options.source_root
                                             : source_roots.front());
+            // A single-source build has no project document; its workspace or
+            // source root carries the optional project catalog overlay.
+            build_options.project_overlay_root = build_options.source_root;
             const krdbg::host::BuildResult built =
                 build_chain->build(path, build_options);
             if (!built.ok) {
@@ -3708,6 +3849,9 @@ int run(std::span<const std::string_view> arguments) {
         } else if (!toolchain_prefix.empty()) {
             have_toolchain = krdbg::host::discover_toolchain(
                 toolchain_prefix, project_paths, toolchain_failure);
+        }
+        if (have_toolchain) {
+            project_paths.user_config_directory = host.user_config_directory();
         }
         krdbg::host::ProjectBuildOptions build_options;
         build_options.target = options.build_target;

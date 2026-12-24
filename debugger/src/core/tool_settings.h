@@ -142,6 +142,9 @@ struct PresentationSettings {
     std::string video_fit = "fit";           // "fit" or "one-to-one"
     std::int64_t font_scale = 100;           // debugger UI/code text, percent
     std::int64_t display_font_scale = 130;   // guest DISPLAY text, percent
+    // One-shot automatic Continue on the first interactive Home at startup.
+    // Off leaves Home visible; it never retries or falls back.
+    bool auto_continue = true;
 };
 
 class PresentationSettingsProvider final : public ISettingsProvider {

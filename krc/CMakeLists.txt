@@ -393,9 +393,12 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated"
                     "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/eh.s")
         # The kr216 runtime sources. The in-VM debugger builds a source against the
         # staged sysroot, and a kr216 program links crt0/syscalls/eh/libc/display
-        # the same way the compiler tests do.
+        # plus the selected printf source (standard by default; minimal is the
+        # catalog's alternative printf group item).
         set(KRC_STAGE_RUNTIME_KR216 "${KRC_STAGE_SYSROOT}/kr216/lib")
-        set(KRC_KR216_STAGED_FILES crt0.s syscalls.s eh.s libc.c display.c)
+        set(KRC_KR216_STAGED_FILES crt0.s syscalls.s eh.s libc.c display.c
+                                    printf_internal.h printf_standard.c
+                                    printf_minimal.c)
         set(_kr216_stage_commands
             COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME_KR216}")
         foreach(_file IN LISTS KRC_KR216_STAGED_FILES)

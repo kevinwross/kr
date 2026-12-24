@@ -7,6 +7,11 @@ collection is `<repo>/bin` (Debug: `bin/debug/`). The current reference is
 documentation index is [../../docs/README.md](../../docs/README.md), and build/gate/release notes are in
 [../../README.md](../../README.md).
 
+KR216 has no kernel/privilege split. Its project catalog deliberately has no
+`section: "boot"` group, so the debugger editor shows it no Boot card and every
+project build is a single ordinary image (owner-decided documented limitation,
+G-263(c)).
+
 The sections below were imported from the pre-merge KR216 repository: the standalone build,
 sibling `krcompiler` and `krdbg` checkouts, `surface 1`, bare-image form, `kr216-dis`, and
 `--display=null` describe that layout and are historical. The current CLI is surface 2
@@ -232,5 +237,4 @@ inside a known function as `(candidate)`.
 `kr216-isa.md` is the encoding and semantics reference; `docs/abi-kr216.md` in krcompiler is the
 ABI. `kr216-plan.md` records the architecture decisions and milestones; `kr216-impl.md` tracks
 their state and the verification gates.
-
 

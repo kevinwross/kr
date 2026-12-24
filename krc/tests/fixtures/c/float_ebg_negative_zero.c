@@ -8,8 +8,8 @@
  *   nze=[-0.000000e+00][0.000000e+00][-0e+00][0e+00]
  *   nzg=[-0][0]
  *
- * KR216 does not implement `%e`/`%g` (G-241), so this fixture is for the two
- * targets that do.
+ * This fixture was originally for KR32 and KR232. KR216 now implements
+ * `%e`/`%g` (G-241/G-262, task-21) and produces the same transcript.
  */
 
 #include <stdio.h>

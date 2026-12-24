@@ -884,12 +884,12 @@ language-level boundaries are:
   exception, or a `noexcept`/implicitly non-throwing destructor or copy
   constructor that must throw during unwinding, calls `__krc_eh_terminate` and
   exits with status **134**. A program that never throws does not need `eh.s`.
-- **Static construction.** The compiler's `main` wrapper calls the translation
-  unit's `__krc_init_globals` before `main` and `__krc_destroy_globals` after it.
-  The KR232 startup does not walk `.init_array`/`.fini_array`, so a global
-  constructor defined in a different translation unit from `main` is not run
-  automatically. Keep global constructors in the translation unit that defines
-  `main`, or initialise explicitly.
+- **Static construction.** Startup walks `.init_array` forward before `main` and
+  `.fini_array` backward after `main` returns. A non-main translation unit with
+  constructor-driven globals registers its per-TU initializer and destructor in
+  those arrays; the main unit's wrapper keeps its own
+  `__krc_init_globals`/`__krc_destroy_globals` sequence, which runs after the
+  init arrays and before the fini walk.
 - **Not provided:** threads, atomics, thread-local storage, 64-bit integers,
   multiple inheritance, virtual bases, and the library functions that depend on
   them. There is no `<thread>`, `<atomic>` or TLS ABI for this target.
@@ -1388,7 +1388,7 @@ emits one `.text.<symbol>` per function and `.data` per object:
 | `.data` | alloc, write; progbits | initialised writable data |
 | `.bss` | alloc, write; nobits | zero-initialised data, no file payload |
 | `.cpp_except` | alloc; progbits | C++ exception descriptors |
-| `.init_array`, `.fini_array` | alloc, write | constructor/destructor tables; the KR232 startup does not walk them (§4.4) |
+| `.init_array`, `.fini_array` | alloc, write | constructor/destructor tables walked by startup (§4.4) |
 | `.tls` | alloc | thread-local template; no TLS ABI is provided for KR232 |
 | `.reset` | alloc; progbits | 4-byte entry address at `0x100` for a kernel image |
 | `.kdbg` | unallocated (debug) | KDBG payload; not loaded |
@@ -3558,10 +3558,9 @@ ISA's deferred list is §16 of [kr232-isa.md](../kr232-isa.md), and the ABI's is
   the `_ZTI` walk are the supported model.
 - **No threads, atomics or TLS.** There is no `<thread>`, `<atomic>`, `.tls`
   ABI or thread library.
-- **`.init_array` is not walked.** The compiler's `main` wrapper calls the
-  main translation unit's `__krc_init_globals`/`__krc_destroy_globals`; a global
-  constructor in another translation unit is not run automatically. Keep static
-  construction in the `main` unit or initialise explicitly.
+- **`.init_array`/`.fini_array` are walked by both kernel-mode and user-mode
+  startup.** Non-main constructor globals register their per-TU initializer and
+  destructor there; the main unit's wrapper runs its own sequence.
 - **The user runtime has no stdio or file API, but now has an allocator.**
   `libc_user.c` has `putchar_`, `puts_`, `sleep`, the memory functions and the
   shared family allocator (`malloc`/`calloc`/`realloc`/`free`/`_heapwalk`);

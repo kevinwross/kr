@@ -1,7 +1,8 @@
 /*
  * The kr216 C runtime. Standard input and output are the host text display (SYS 5, see
- * <krc/display.h> and docs/display-abi.md): putchar/puts/printf write through PUT_CHAR and
- * PUT_STRING, and getchar/getc read host-edited lines through READ_LINE. The console device
+ * <krc/display.h> and docs/display-abi.md): putchar/puts write through PUT_CHAR and
+ * PUT_STRING, and the catalog-selected printf_standard.c or printf_minimal.c provides the
+ * printf family. getchar/getc read host-edited lines through READ_LINE. The console device
  * (SYS 1/SYS 2, kr216-isa.md section 14) is the debug serial port, not stdio; a program that
  * wants it calls __krc_debug_write or __krc_write directly.
  */
@@ -10,6 +11,8 @@
 #include <stdlib.h>
 
 #include <krc/display.h>
+
+#include "printf_internal.h"
 
 /* The family libc memory shape (krcm/docs/memory-abi.md): memcpy, memmove and memset
  * build one six-word request and call the SYS 6 trampoline in syscalls.s, so the strict
@@ -967,1095 +970,319 @@ int getchar(void) {
     return '\n';
 }
 
-/* <stdio.h> declares getc over the incomplete FILE type. Only stdin exists on this profile. */
-struct FILE;
+/* Open FILE streams over the SYS 35-39 file API. A real FILE is an unbuffered
+ * descriptor wrapper allocated by fopen/fdopen; the standard streams stay the
+ * null display/line-editor handles (stdin/stdout/stderr return null), so
+ * getc(null) and fprintf(null, ...) keep their console behavior. */
+
+
+static int file_mode_flags(const char *mode) {
+    if (mode == 0 || mode[0] == 0) {
+        return -1;
+    }
+    int flags;
+    if (mode[0] == 'r') {
+        flags = 0;
+    } else if (mode[0] == 'w') {
+        flags = 1 | 4 | 8;
+    } else if (mode[0] == 'a') {
+        flags = 1 | 4 | 16;
+    } else {
+        return -1;
+    }
+    int plus = 0;
+    for (const char *cursor = mode + 1; *cursor != 0; cursor++) {
+        if (*cursor == '+') {
+            plus = 1;
+        }
+    }
+    if (plus != 0) {
+        flags = (flags & ~3) | 2;
+    }
+    return flags;
+}
+
+static struct FILE *file_allocate(int descriptor) {
+    struct FILE *stream = (struct FILE *)malloc(sizeof(struct FILE));
+    if (stream == 0) {
+        return 0;
+    }
+    stream->descriptor = descriptor;
+    stream->eof = 0;
+    stream->error = 0;
+    stream->pushback = -1;
+    return stream;
+}
+
+struct FILE *fopen(const char *path, const char *mode) {
+    const int flags = file_mode_flags(mode);
+    if (flags < 0) {
+        return 0;
+    }
+    const int descriptor = __krc_file_open(path, flags);
+    if (descriptor < 0) {
+        return 0;
+    }
+    struct FILE *stream = file_allocate(descriptor);
+    if (stream == 0) {
+        __krc_file_close(descriptor);
+    }
+    return stream;
+}
+
+struct FILE *fdopen(int descriptor, const char *mode) {
+    if (descriptor < 0 || file_mode_flags(mode) < 0) {
+        return 0;
+    }
+    return file_allocate(descriptor);
+}
+
+int fileno(struct FILE *stream) {
+    return stream == 0 ? -1 : stream->descriptor;
+}
+
+int fclose(struct FILE *stream) {
+    if (stream == 0) {
+        return 0;
+    }
+    const int result = __krc_file_close(stream->descriptor);
+    free(stream);
+    return result < 0 ? -1 : 0;
+}
+
+int feof(struct FILE *stream) {
+    return stream != 0 && stream->eof != 0;
+}
+
+int ferror(struct FILE *stream) {
+    return stream != 0 && stream->error != 0;
+}
+
+void clearerr(struct FILE *stream) {
+    if (stream != 0) {
+        stream->eof = 0;
+        stream->error = 0;
+    }
+}
+
+int fflush(struct FILE *stream) {
+    (void)stream;
+    return 0;
+}
+
+int setvbuf(struct FILE *stream, char *buffer, int mode, unsigned int size) {
+    (void)stream;
+    (void)buffer;
+    (void)mode;
+    (void)size;
+    return 0;
+}
+
+int setbuf(struct FILE *stream, char *buffer) {
+    (void)stream;
+    (void)buffer;
+    return 0;
+}
+
+int fseek(struct FILE *stream, long offset, int origin) {
+    if (stream == 0) {
+        return -1;
+    }
+    const int result =
+        __krc_file_seek(stream->descriptor, (int)offset, origin);
+    if (result < 0) {
+        stream->error = 1;
+        return -1;
+    }
+    stream->eof = 0;
+    stream->pushback = -1;
+    return 0;
+}
+
+long ftell(struct FILE *stream) {
+    if (stream == 0) {
+        return -1;
+    }
+    const int result = __krc_file_seek(stream->descriptor, 0, 1);
+    if (result < 0) {
+        stream->error = 1;
+        return -1;
+    }
+    return (long)result;
+}
+
+unsigned int fread(void *buffer, unsigned int size, unsigned int count,
+                   struct FILE *stream) {
+    if (stream == 0 || buffer == 0 || size == 0 || count == 0) {
+        return 0;
+    }
+    unsigned int total = size * count;
+    if (total == 0) {
+        return 0;
+    }
+    unsigned char *bytes = (unsigned char *)buffer;
+    unsigned int got = 0;
+    if (stream->pushback >= 0) {
+        bytes[got++] = (unsigned char)stream->pushback;
+        stream->pushback = -1;
+    }
+    if (got < total) {
+        const int result =
+            __krc_file_read(stream->descriptor, bytes + got, (int)(total - got));
+        if (result < 0) {
+            stream->error = 1;
+            return got / size;
+        }
+        if (result == 0) {
+            stream->eof = 1;
+        }
+        got += (unsigned int)result;
+    }
+    return got / size;
+}
+
+unsigned int fwrite(const void *buffer, unsigned int size, unsigned int count,
+                    struct FILE *stream) {
+    if (stream == 0 || buffer == 0 || size == 0 || count == 0) {
+        return 0;
+    }
+    const unsigned int total = size * count;
+    if (total == 0) {
+        return 0;
+    }
+    const int result =
+        __krc_file_write(stream->descriptor, buffer, (int)total);
+    if (result < 0) {
+        stream->error = 1;
+        return 0;
+    }
+    return (unsigned int)result / size;
+}
 
 int getc(struct FILE *stream) {
-    (void)stream;
-    return getchar();
+    if (stream == 0) {
+        return getchar();
+    }
+    if (stream->pushback >= 0) {
+        const int pushed = stream->pushback;
+        stream->pushback = -1;
+        return pushed;
+    }
+    unsigned char byte = 0;
+    const int result = __krc_file_read(stream->descriptor, &byte, 1);
+    if (result == 1) {
+        return (int)byte;
+    }
+    if (result == 0) {
+        stream->eof = 1;
+    } else {
+        stream->error = 1;
+    }
+    return -1;
+}
+
+int fgetc(struct FILE *stream) {
+    return getc(stream);
+}
+
+int ungetc(int character, struct FILE *stream) {
+    if (stream == 0 || character < 0) {
+        return -1;
+    }
+    stream->pushback = (int)(unsigned char)character;
+    stream->eof = 0;
+    return stream->pushback;
+}
+
+char *fgets(char *buffer, int size, struct FILE *stream) {
+    if (buffer == 0 || size <= 0) {
+        return 0;
+    }
+    int used = 0;
+    while (used < size - 1) {
+        const int character = getc(stream);
+        if (character < 0) {
+            break;
+        }
+        buffer[used++] = (char)character;
+        if (character == '\n') {
+            break;
+        }
+    }
+    if (used == 0) {
+        return 0;
+    }
+    buffer[used] = 0;
+    return buffer;
+}
+
+int fputc(int character, struct FILE *stream) {
+    if (stream == 0) {
+        return putchar(character);
+    }
+    const unsigned char byte = (unsigned char)character;
+    const int result = __krc_file_write(stream->descriptor, &byte, 1);
+    if (result != 1) {
+        stream->error = 1;
+        return -1;
+    }
+    return (int)byte;
+}
+
+int putc(int character, struct FILE *stream) {
+    return fputc(character, stream);
+}
+
+int fputs(const char *text, struct FILE *stream) {
+    if (text == 0) {
+        return -1;
+    }
+    if (stream == 0) {
+        while (*text != 0) {
+            putchar(*text);
+            text++;
+        }
+        return 0;
+    }
+    unsigned int length = 0;
+    while (text[length] != 0) {
+        length++;
+    }
+    if (length == 0) {
+        return 0;
+    }
+    return fwrite(text, 1u, length, stream) == length ? 0 : -1;
+}
+
+int fgetpos(struct FILE *stream, long *position) {
+    if (position == 0) {
+        return -1;
+    }
+    const long offset = ftell(stream);
+    if (offset < 0) {
+        return -1;
+    }
+    *position = offset;
+    return 0;
+}
+
+int fsetpos(struct FILE *stream, const long *position) {
+    if (position == 0) {
+        return -1;
+    }
+    return fseek(stream, *position, 0);
 }
 
 struct FILE *__krc_stdin_stream(void) {
     return 0;
 }
 
-/* The console is the only stream KR216 exposes; both output streams name it. */
 struct FILE *__krc_stdout_stream(void) {
     return 0;
 }
 
 struct FILE *__krc_stderr_stream(void) {
     return 0;
-}
-
-/*
- * printf fields. Width and precision are accumulated as unsigned int and
- * saturate at KRC_PRINTF_FIELD_LIMIT -- the largest positive 16-bit int -- so a
- * long digit run cannot wrap the field to a small width; `*` widths fold
- * INT_MIN through unsigned arithmetic instead of negating it. The conversions
- * are %%, %c, %s, %d/%i, %u, %o, %x/%X, %p, %f/%F and %n, with h/hh/l/ll/z/j/t/L
- * length modifiers and the - 0 + space # flags; %F spells infinity and NaN in
- * upper case. snprintf/sprintf/vsnprintf/vsprintf share the same formatter
- * through emit_char; vprintf/fprintf/vfprintf route to the display because
- * KR216 has no open FILE streams. Forms still outside the subset --
- * %e/%E/%g/%G/%a/%A -- print their whole specifier literally, and
- * dprintf/vdprintf have no implementation. %n stores through int, long,
- * long long or signed char for the plain, l, ll and hh lengths (h/z/j/t map
- * to their 16- or 64-bit counterparts).
- */
-/* The formatting engine writes through emit_char so the same conversions serve
- * printf (display) and snprintf/sprintf (a caller buffer). Only one output sink
- * is active at a time; KR216 is single-threaded and the runtime is not
- * reentrant. format_limit is the number of payload bytes the sink may take,
- * excluding the terminator. */
-static char *format_buffer;
-static char format_discard;
-static unsigned int format_limit;
-static unsigned int format_count;
-
-static void emit_char(int character) {
-    if (format_buffer == 0) {
-        putchar(character);
-        return;
-    }
-    if (format_count < format_limit) {
-        format_buffer[format_count] = (char)character;
-    }
-    format_count++;
-}
-#define KRC_PRINTF_FIELD_LIMIT 32767u
-/* %f prints at most this many fractional digits. The fixed-point conversion
- * below multiplies the 53-bit significand by 5^precision in 16-bit limbs;
- * 5^15 (30,517,578,125) fits the three-limb powers in five_power_table and the
- * four-limb significand, and 15 is also the cap the family print_fixed
- * applies. */
-#define KRC_PRINTF_FLOAT_PRECISION_LIMIT 15u
-
-#define KRC_PRINT_LEFT 0x01u
-#define KRC_PRINT_ZERO 0x02u
-#define KRC_PRINT_PLUS 0x04u
-#define KRC_PRINT_SPACE 0x08u
-#define KRC_PRINT_ALT 0x10u
-/* Internal only: %F selects the upper-case infinity and NaN spellings. */
-#define KRC_PRINT_UPPER 0x20u
-
-static char hex_digit(unsigned int digit, int uppercase) {
-    if (digit < 10) {
-        return (char)('0' + digit);
-    }
-    return (char)((uppercase ? 'A' : 'a') + digit - 10);
-}
-
-/* Collect the digits of one value least-significant first and return how many
- * there are. A zero value is one '0' unless a precision of zero suppresses it.
- * The bases are 8, 10 and 16; `uppercase` selects A-F or a-f for hex. */
-static unsigned int collect_unsigned(unsigned int value, unsigned int base,
-                                     unsigned int precision, int precision_set,
-                                     int uppercase, char *digits) {
-    unsigned int count = 0;
-    if (value == 0) {
-        if (precision_set && precision == 0) {
-            return 0;
-        }
-        digits[count++] = '0';
-        return count;
-    }
-    while (value != 0) {
-        digits[count++] = hex_digit(value % base, uppercase);
-        value /= base;
-    }
-    return count;
-}
-
-static unsigned int collect_unsigned_long(unsigned long value, unsigned int base,
-                                          unsigned int precision, int precision_set,
-                                          int uppercase, char *digits) {
-    unsigned int count = 0;
-    if (value == 0) {
-        if (precision_set && precision == 0) {
-            return 0;
-        }
-        digits[count++] = '0';
-        return count;
-    }
-    while (value != 0) {
-        digits[count++] = hex_digit((unsigned int)(value % base), uppercase);
-        value /= base;
-    }
-    return count;
-}
-
-static unsigned int collect_unsigned_long_long(unsigned long long value,
-                                               unsigned int base,
-                                               unsigned int precision,
-                                               int precision_set, int uppercase,
-                                               char *digits) {
-    unsigned int words[4];
-    unsigned int *source = (unsigned int *)&value;
-    int i = 0;
-    while (i < 4) {
-        words[i] = source[i];
-        i++;
-    }
-    unsigned int bytes[8];
-    i = 0;
-    while (i < 8) {
-        bytes[i] = (words[i / 2] >> ((i % 2) * 8)) & 0xFFu;
-        i++;
-    }
-    int non_zero = 0;
-    i = 7;
-    while (i >= 0) {
-        if (bytes[i] != 0) non_zero = 1;
-        i--;
-    }
-    if (non_zero == 0) {
-        if (precision_set && precision == 0) {
-            return 0;
-        }
-        digits[0] = '0';
-        return 1;
-    }
-    /* Repeated division of the eight little-endian bytes by the base. A 16-bit
-       unsigned int holds the running value: remainder < 16, so
-       remainder * 256 + 255 stays below 4096. */
-    unsigned int count = 0;
-    while (non_zero != 0) {
-        unsigned int remainder = 0;
-        int byte = 7;
-        while (byte >= 0) {
-            const unsigned int current = remainder * 256 + bytes[byte];
-            bytes[byte] = current / base;
-            remainder = current % base;
-            byte--;
-        }
-        digits[count++] = hex_digit(remainder, uppercase);
-        non_zero = 0;
-        byte = 7;
-        while (byte >= 0) {
-            if (bytes[byte] != 0) non_zero = 1;
-            byte--;
-        }
-    }
-    return count;
-}
-
-/* Emit one integer field: padding and sign go before the precision zeros and
- * then the collected digits, in the order C requires. `prefix_kind` is 0 for
- * none, 1 for the 0x of %#x and 2 for the 0X of %#X; `minimum_digits` is the
- * precision, or the alternate-form minimum for %#o. The 0 flag is honoured only
- * when no precision was written. */
-static unsigned int emit_field(const char *digits, unsigned int count,
-                               int negative, int prefix_kind, unsigned int flags,
-                               unsigned int width, unsigned int minimum_digits,
-                               int precision_set) {
-    char sign = 0;
-    unsigned int zeros = 0;
-    unsigned int padding = 0;
-    unsigned int body = 0;
-    unsigned int written = 0;
-    unsigned int index = 0;
-    if (negative) {
-        sign = '-';
-    } else if ((flags & KRC_PRINT_PLUS) != 0) {
-        sign = '+';
-    } else if ((flags & KRC_PRINT_SPACE) != 0) {
-        sign = ' ';
-    }
-    if (minimum_digits > count) {
-        zeros = minimum_digits - count;
-    }
-    body = (unsigned int)(sign != 0) + (prefix_kind != 0 ? 2u : 0u) + zeros +
-           count;
-    if (width > body) {
-        padding = width - body;
-    }
-    if ((flags & KRC_PRINT_LEFT) == 0 &&
-        ((flags & KRC_PRINT_ZERO) == 0 || precision_set)) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    if (sign != 0) {
-        emit_char(sign);
-        written++;
-    }
-    if (prefix_kind != 0) {
-        emit_char('0');
-        emit_char(prefix_kind == 1 ? 'x' : 'X');
-        written += 2;
-    }
-    if ((flags & KRC_PRINT_LEFT) == 0 &&
-        (flags & KRC_PRINT_ZERO) != 0 && precision_set == 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char('0');
-            written++;
-        }
-    }
-    for (index = 0; index < zeros; index++) {
-        emit_char('0');
-        written++;
-    }
-    while (count > 0) {
-        emit_char(digits[--count]);
-        written++;
-    }
-    if ((flags & KRC_PRINT_LEFT) != 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    return written;
-}
-
-/* The family runtime prints "(null)" for a null %s. The text is a file-scope
- * array of character constants rather than a string literal: KR216 gives each
- * object its own .str.0 symbol, so a literal in the runtime would collide with
- * the program's first literal at link time, and a function-local static would
- * add a __static_guard symbol that collides the same way with a C++ program. */
-static const char null_text[] = {'(', 'n', 'u', 'l', 'l', ')', 0};
-
-/* Emit one %s field: a precision limits how many characters are read from the
- * string; a width pads with spaces on the side the left flag selects. */
-static unsigned int emit_text(const char *text, unsigned int flags,
-                              unsigned int width, unsigned int precision,
-                              int precision_set) {
-    unsigned int length = 0;
-    unsigned int padding = 0;
-    unsigned int written = 0;
-    unsigned int index = 0;
-    if (text == 0) {
-        text = null_text;
-    }
-    while (text[length] != 0 && (precision_set == 0 || length < precision)) {
-        length++;
-    }
-    if (width > length) {
-        padding = width - length;
-    }
-    if ((flags & KRC_PRINT_LEFT) == 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    for (index = 0; index < length; index++) {
-        emit_char(text[index]);
-        written++;
-    }
-    if ((flags & KRC_PRINT_LEFT) != 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    return written;
-}
-
-static unsigned int emit_character(int character, unsigned int flags,
-                                   unsigned int width) {
-    unsigned int padding = width > 1u ? width - 1u : 0u;
-    unsigned int written = 0;
-    unsigned int index = 0;
-    if ((flags & KRC_PRINT_LEFT) == 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    emit_char(character);
-    written++;
-    if ((flags & KRC_PRINT_LEFT) != 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    return written;
-}
-
-/* The spellings are arrays of character constants for the same reason as
- * null_text: a string literal in the runtime would collide with the program's
- * .str.0 symbol, and a function-local static would add a colliding guard. */
-static const char infinity_text[] = {'i', 'n', 'f', 0};
-static const char not_a_number_text[] = {'n', 'a', 'n', 0};
-static const char uppercase_infinity_text[] = {'I', 'N', 'F', 0};
-static const char uppercase_not_a_number_text[] = {'N', 'A', 'N', 0};
-
-/* Emit a three-character infinity or NaN with the sign and width rules for
- * floating conversions; the 0 flag is ignored, so padding is always spaces. */
-static unsigned int emit_special(const char *text, int negative,
-                                 unsigned int flags, unsigned int width) {
-    char sign = 0;
-    unsigned int padding = 0;
-    unsigned int written = 0;
-    unsigned int index = 0;
-    unsigned int body = 0;
-    if (negative) {
-        sign = '-';
-    } else if ((flags & KRC_PRINT_PLUS) != 0) {
-        sign = '+';
-    } else if ((flags & KRC_PRINT_SPACE) != 0) {
-        sign = ' ';
-    }
-    body = 3u + (unsigned int)(sign != 0);
-    if (width > body) {
-        padding = width - body;
-    }
-    if ((flags & KRC_PRINT_LEFT) == 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    if (sign != 0) {
-        emit_char(sign);
-        written++;
-    }
-    for (index = 0; index < 3u; index++) {
-        emit_char(text[index]);
-        written++;
-    }
-    if ((flags & KRC_PRINT_LEFT) != 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    return written;
-}
-
-/* Emit a fixed-point field. `digits` holds the decimal digits of
- * round(|value| * 10^precision) least-significant first, and `count` is how
- * many there are; the last `precision` digits are the fractional part. A value
- * whose scaled form has fewer than `precision` digits gets leading fractional
- * zeros, and a zero integer part is printed as a single '0'. For floats the 0
- * flag pads with zeros after the sign even when a precision is present. */
-static unsigned int emit_float_field(const char *digits, unsigned int count,
-                                     int negative, unsigned int flags,
-                                     unsigned int width, unsigned int precision,
-                                     int alternate) {
-    char sign = 0;
-    unsigned int integer_digits = 1;
-    unsigned int leading_frac_zeros = 0;
-    unsigned int point = 0;
-    unsigned int body = 0;
-    unsigned int padding = 0;
-    unsigned int written = 0;
-    unsigned int index = 0;
-    const int zero_pad = (flags & KRC_PRINT_LEFT) == 0 &&
-                         (flags & KRC_PRINT_ZERO) != 0;
-    if (negative) {
-        sign = '-';
-    } else if ((flags & KRC_PRINT_PLUS) != 0) {
-        sign = '+';
-    } else if ((flags & KRC_PRINT_SPACE) != 0) {
-        sign = ' ';
-    }
-    if (count > precision) {
-        integer_digits = count - precision;
-    } else {
-        leading_frac_zeros = precision - count;
-    }
-    if (precision > 0 || alternate) {
-        point = 1;
-    }
-    body = (unsigned int)(sign != 0) + integer_digits + point + precision;
-    if (width > body) {
-        padding = width - body;
-    }
-    if ((flags & KRC_PRINT_LEFT) == 0 && zero_pad == 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    if (sign != 0) {
-        emit_char(sign);
-        written++;
-    }
-    if (zero_pad) {
-        for (index = 0; index < padding; index++) {
-            emit_char('0');
-            written++;
-        }
-    }
-    if (count > precision) {
-        for (index = count; index > precision; index--) {
-            emit_char(digits[index - 1]);
-            written++;
-        }
-    } else {
-        emit_char('0');
-        written++;
-    }
-    if (point != 0) {
-        emit_char('.');
-        written++;
-    }
-    if (precision > 0) {
-        for (index = 0; index < leading_frac_zeros; index++) {
-            emit_char('0');
-            written++;
-        }
-        const unsigned int fractional =
-            count > precision ? precision : count;
-        for (index = fractional; index > 0; index--) {
-            emit_char(digits[index - 1]);
-            written++;
-        }
-    }
-    if ((flags & KRC_PRINT_LEFT) != 0) {
-        for (index = 0; index < padding; index++) {
-            emit_char(' ');
-            written++;
-        }
-    }
-    return written;
-}
-
-
-/* Multiply two 16-bit values, add a 16-bit addend, and split the 32-bit result
- * into its low and high words. The helper is kept for code size, not for
- * correctness: the 32-bit multiply lowering is correct since G-237, but
- * inlining the two call sites made emit_float 594 bytes larger (a net +398
- * bytes after dropping this 196-byte helper) in the startrek image. */
-static unsigned int multiply_add_16(unsigned int left, unsigned int right,
-                                    unsigned int addend,
-                                    unsigned int *high) {
-    const unsigned long result = (unsigned long)left * right + addend;
-    *high = (unsigned int)(result >> 16);
-    return (unsigned int)(result & 0xFFFFu);
-}
-
-/* 5^p for p = 0..15, three little-endian 16-bit limbs each. The table is 96
- * bytes of data; computing the power in a loop measured 276 bytes larger in
- * the startrek image because the loop's 32-bit carry chain costs more code
- * than the table. */
-static const unsigned int five_power_table[48] = {
-    1u, 0u, 0u, 5u, 0u, 0u, 25u, 0u,
-    0u, 125u, 0u, 0u, 625u, 0u, 0u, 3125u,
-    0u, 0u, 15625u, 0u, 0u, 12589u, 1u, 0u,
-    62945u, 5u, 0u, 52581u, 29u, 0u, 761u, 149u,
-    0u, 3805u, 745u, 0u, 19025u, 3725u, 0u, 29589u,
-    18626u, 0u, 16873u, 27596u, 1u, 18829u, 6909u, 7u,
-};
-
-/*
- * Fixed-point %f. The double is decomposed into its 53-bit significand m and
- * binary exponent e (a finite value is m * 2^e), and
- *
- *     |value| * 10^precision = m * 5^precision * 2^(e + precision)
- *
- * is computed exactly in 16-bit limbs. A nonnegative shift of the product is
- * the exact integer to print; a negative shift divides it by 2^k with
- * round-half-to-even on the dropped bits. The decimal digits of that integer
- * are extracted four at a time by repeated division by 10000, so the printed
- * value is the correctly rounded decimal expansion of the binary double, not a
- * double-arithmetic approximation, for every finite magnitude and precision up
- * to KRC_PRINTF_FLOAT_PRECISION_LIMIT. Infinity and NaN are read from the
- * exponent bits before any arithmetic.
- *
- * The working buffers are local to this function rather than file-scope .bss:
- * a program that uses printf but never calls %f should not carry 550 bytes of
- * image data, and startrek's 64 KiB layout has no room for it. The buffers use
- * about 1.4 KiB of stack only while %f runs.
- */
-static unsigned int emit_float(double value, unsigned int flags,
-                               unsigned int width, unsigned int precision,
-                               int precision_set) {
-    unsigned int float_mantissa[4];
-    unsigned int float_product[9];
-    unsigned int float_scaled[80];
-    char float_decimal[340];
-    unsigned int *source = (unsigned int *)&value;
-    const unsigned int word0 = source[0];
-    const unsigned int word1 = source[1];
-    const unsigned int word2 = source[2];
-    const unsigned int word3 = source[3];
-    const int negative = (word3 >> 15) & 1;
-    const unsigned int exponent = (word3 >> 4) & 0x7FFu;
-    const unsigned int mantissa_bits = word0 | word1 | word2 | (word3 & 0xFu);
-    if (exponent == 0x7FFu) {
-        /* An if/else, not a ternary: KR216's conditional lowering mis-types
-           an array-valued select, and the two spellings are arrays. */
-        const char *text;
-        if (mantissa_bits != 0) {
-            text = not_a_number_text;
-            if ((flags & KRC_PRINT_UPPER) != 0) {
-                text = uppercase_not_a_number_text;
-            }
-        } else {
-            text = infinity_text;
-            if ((flags & KRC_PRINT_UPPER) != 0) {
-                text = uppercase_infinity_text;
-            }
-        }
-        return emit_special(text, negative, flags, width);
-    }
-    if (precision_set == 0) {
-        precision = 6u;
-    }
-    if (precision > KRC_PRINTF_FLOAT_PRECISION_LIMIT) {
-        precision = KRC_PRINTF_FLOAT_PRECISION_LIMIT;
-    }
-    float_mantissa[0] = word0;
-    float_mantissa[1] = word1;
-    float_mantissa[2] = word2;
-    float_mantissa[3] = word3 & 0xFu;
-    int binary_exponent;
-    if (exponent == 0) {
-        binary_exponent = -1074;
-    } else {
-        float_mantissa[3] |= 0x10u;
-        binary_exponent = (int)exponent - 1075;
-    }
-    int i;
-
-    memset(float_product, 0, sizeof float_product);
-
-    for (i = 0; i < 4; i++) {
-        unsigned int carry = 0;
-        for (int limb = 0; limb < 3; limb++) {
-            unsigned int high = 0;
-            const unsigned int low = multiply_add_16(
-                float_mantissa[i], five_power_table[precision * 3 + limb],
-                float_product[i + limb], &high);
-            unsigned int sum = low + carry;
-            if (sum < low) {
-                high++;
-            }
-            float_product[i + limb] = sum;
-            carry = high;
-        }
-        int carry_index = i + 3;
-        while (carry != 0 && carry_index < 9) {
-            const unsigned int sum = float_product[carry_index] + carry;
-            carry = sum < float_product[carry_index] ? 1u : 0u;
-            float_product[carry_index] = sum;
-            carry_index++;
-        }
-    }
-
-    memset(float_scaled, 0, sizeof float_scaled);
-
-    const int shift = binary_exponent + (int)precision;
-    if (shift >= 0) {
-        const int word_shift = shift / 16;
-        const int bit_shift = shift % 16;
-        for (i = 0; i < 9; i++) {
-            if (float_product[i] == 0) {
-                continue;
-            }
-            const unsigned long moved = (unsigned long)float_product[i] << bit_shift;
-            if (i + word_shift < 80) {
-                float_scaled[i + word_shift] |= (unsigned int)(moved & 0xFFFFu);
-            }
-            if (bit_shift != 0 && i + word_shift + 1 < 80) {
-                float_scaled[i + word_shift + 1] |= (unsigned int)(moved >> 16);
-            }
-        }
-    } else {
-        const int right = 0 - shift;
-        const int word_shift = right / 16;
-        const int bit_shift = right % 16;
-        for (i = 0; i < 9; i++) {
-            const int source_index = i + word_shift;
-            unsigned long moved = 0;
-            if (source_index < 9) {
-                moved = (unsigned long)float_product[source_index] >> bit_shift;
-                if (bit_shift != 0 && source_index + 1 < 9) {
-                    moved |= (unsigned long)float_product[source_index + 1]
-                             << (16 - bit_shift);
-                }
-            }
-            float_scaled[i] = (unsigned int)(moved & 0xFFFFu);
-        }
-        /* Round-half-to-even on the dropped bits: bit right-1 is the half bit,
-           the bits below it are the sticky bits. */
-        const int bit_index = right - 1;
-        int round_bit = 0;
-        int sticky = 0;
-        if (bit_index >= 0 && bit_index < 9 * 16) {
-            const int sticky_word = bit_index / 16;
-            const int sticky_bit = bit_index % 16;
-            round_bit = (float_product[sticky_word] >> sticky_bit) & 1;
-            for (int limb = 0; limb < sticky_word; limb++) {
-                if (float_product[limb] != 0) {
-                    sticky = 1;
-                }
-            }
-            if (sticky_bit > 0 &&
-                (float_product[sticky_word] & ((1u << sticky_bit) - 1u)) != 0) {
-                sticky = 1;
-            }
-        }
-        if (round_bit != 0 && (sticky != 0 || (float_scaled[0] & 1u) != 0)) {
-            unsigned int carry = 1;
-            for (i = 0; i < 10 && carry != 0; i++) {
-                const unsigned int old = float_scaled[i];
-                float_scaled[i] = (unsigned int)(old + carry);
-                carry = float_scaled[i] < old ? 1u : 0u;
-            }
-        }
-    }
-
-    int top = 79;
-    while (top > 0 && float_scaled[top] == 0) {
-        top--;
-    }
-    unsigned int digit_count = 0;
-    if (top == 0 && float_scaled[0] == 0) {
-        float_decimal[0] = '0';
-        digit_count = 1;
-    } else {
-        for (;;) {
-            unsigned int remainder = 0;
-            for (i = top; i >= 0; i--) {
-                const unsigned long current =
-                    ((unsigned long)remainder << 16) | float_scaled[i];
-                float_scaled[i] = (unsigned int)(current / 10000UL);
-                remainder = (unsigned int)(current % 10000UL);
-            }
-            for (int digit = 0; digit < 4; digit++) {
-                float_decimal[digit_count++] =
-                    (char)('0' + (remainder % 10u));
-                remainder /= 10u;
-            }
-            while (top > 0 && float_scaled[top] == 0) {
-                top--;
-            }
-            if (top == 0 && float_scaled[0] == 0) {
-                break;
-            }
-        }
-        while (digit_count > 1 && float_decimal[digit_count - 1] == '0') {
-            digit_count--;
-        }
-    }
-    return emit_float_field(float_decimal, digit_count, negative, flags, width,
-                            precision, (flags & KRC_PRINT_ALT) != 0);
-}
-/* Store a %n count at the width selected by the l/ll length modifier. The
- * helper keeps the 32- and 64-bit stores out of the large format_output frame. */
-static void store_count(void *target, int long_count, int narrow,
-                        unsigned int written) {
-    if (target == 0) {
-        return;
-    }
-    if (long_count >= 2) {
-        *(long long *)target = (long long)written;
-    } else if (long_count == 1) {
-        *(long *)target = (long)written;
-    } else if (narrow != 0) {
-        *(signed char *)target = (signed char)written;
-    } else {
-        *(int *)target = (int)written;
-    }
-}
-
-static int format_output(const char *format, va_list arguments) {
-    unsigned int written = 0;
-    int index = 0;
-    while (format[index] != 0) {
-        if (format[index] != '%') {
-            emit_char(format[index]);
-            written++;
-            index++;
-            continue;
-        }
-        const int spec_start = index;
-        index++;
-        unsigned int flags = 0;
-        for (;;) {
-            const char flag = format[index];
-            if (flag == '-') {
-                flags |= KRC_PRINT_LEFT;
-                index++;
-            } else if (flag == '0') {
-                flags |= KRC_PRINT_ZERO;
-                index++;
-            } else if (flag == '+') {
-                flags |= KRC_PRINT_PLUS;
-                index++;
-            } else if (flag == ' ') {
-                flags |= KRC_PRINT_SPACE;
-                index++;
-            } else if (flag == '#') {
-                flags |= KRC_PRINT_ALT;
-                index++;
-            } else {
-                break;
-            }
-        }
-        unsigned int width = 0;
-        if (format[index] == '*') {
-            index++;
-            const int argument = va_arg(arguments, int);
-            if (argument < 0) {
-                flags |= KRC_PRINT_LEFT;
-                width = 0u - (unsigned int)argument;
-            } else {
-                width = (unsigned int)argument;
-            }
-            if (width > KRC_PRINTF_FIELD_LIMIT) {
-                width = KRC_PRINTF_FIELD_LIMIT;
-            }
-        } else {
-            while (format[index] >= '0' && format[index] <= '9') {
-                const unsigned int digit = (unsigned int)(format[index] - '0');
-                if (width > (KRC_PRINTF_FIELD_LIMIT - digit) / 10u) {
-                    width = KRC_PRINTF_FIELD_LIMIT;
-                } else {
-                    width = width * 10u + digit;
-                }
-                index++;
-            }
-        }
-        unsigned int precision = 0;
-        int precision_set = 0;
-        if (format[index] == '.') {
-            precision_set = 1;
-            index++;
-            if (format[index] == '*') {
-                index++;
-                const int argument = va_arg(arguments, int);
-                if (argument < 0) {
-                    precision_set = 0;
-                } else {
-                    precision = (unsigned int)argument;
-                    if (precision > KRC_PRINTF_FIELD_LIMIT) {
-                        precision = KRC_PRINTF_FIELD_LIMIT;
-                    }
-                }
-            } else {
-                while (format[index] >= '0' && format[index] <= '9') {
-                    const unsigned int digit = (unsigned int)(format[index] - '0');
-                    if (precision > (KRC_PRINTF_FIELD_LIMIT - digit) / 10u) {
-                        precision = KRC_PRINTF_FIELD_LIMIT;
-                    } else {
-                        precision = precision * 10u + digit;
-                    }
-                    index++;
-                }
-            }
-        }
-        int long_count = 0;
-        int narrow = 0;
-        while (format[index] == 'l') {
-            long_count++;
-            index++;
-        }
-        /* int/short/size_t/ptrdiff_t are all 16 bits on KR216, so h, z and t
-         * need only be consumed; hh narrows integer and %n values to 8 bits;
-         * j is intmax_t (long long); L is long double (the 64-bit double). */
-        if (format[index] == 'h') {
-            index++;
-            if (format[index] == 'h') {
-                narrow = 1;
-                index++;
-            }
-        } else if (format[index] == 'j') {
-            long_count = 2;
-            index++;
-        } else if (format[index] == 'z' || format[index] == 't' ||
-                   format[index] == 'L') {
-            index++;
-        }
-        const char conversion = format[index];
-        char digits[24];
-        if (conversion == '%') {
-            emit_char('%');
-            written++;
-            index++;
-            continue;
-        }
-        if (conversion == 'c') {
-            written += emit_character(va_arg(arguments, int), flags, width);
-            index++;
-            continue;
-        }
-        if (conversion == 's') {
-            written += emit_text(va_arg(arguments, const char *), flags, width,
-                                 precision, precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'f' || conversion == 'F') {
-            written += emit_float(va_arg(arguments, double),
-                                  flags | (conversion == 'F' ? KRC_PRINT_UPPER : 0u),
-                                  width, precision, precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'n') {
-            store_count(va_arg(arguments, void *), long_count, narrow, written);
-            index++;
-            continue;
-        }
-        if (conversion == 'd' || conversion == 'i') {
-            int negative = 0;
-            unsigned int count = 0;
-            if (long_count >= 2) {
-                const long long value = va_arg(arguments, long long);
-                unsigned long long magnitude = (unsigned long long)value;
-                if (value < 0) {
-                    negative = 1;
-                    __krc_negate64((unsigned int *)&magnitude);
-                }
-                count = collect_unsigned_long_long(magnitude, 10, precision,
-                                                   precision_set, 0, digits);
-            } else if (long_count == 1) {
-                const long value = va_arg(arguments, long);
-                unsigned long magnitude = (unsigned long)value;
-                if (value < 0) {
-                    negative = 1;
-                    magnitude = __krc_negate32(magnitude);
-                }
-                count = collect_unsigned_long(magnitude, 10, precision,
-                                              precision_set, 0, digits);
-            } else {
-                int value = va_arg(arguments, int);
-                if (narrow != 0) {
-                    value = (int)(signed char)value;
-                }
-                unsigned int magnitude = (unsigned int)value;
-                if (value < 0) {
-                    negative = 1;
-                    magnitude = 0u - magnitude;
-                }
-                count = collect_unsigned(magnitude, 10, precision,
-                                         precision_set, 0, digits);
-            }
-            written += emit_field(digits, count, negative, 0, flags, width,
-                                  precision_set ? precision : 0u, precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'u') {
-            unsigned int count = 0;
-            if (long_count >= 2) {
-                count = collect_unsigned_long_long(
-                    va_arg(arguments, unsigned long long), 10, precision,
-                    precision_set, 0, digits);
-            } else if (long_count == 1) {
-                count = collect_unsigned_long(va_arg(arguments, unsigned long),
-                                              10, precision, precision_set, 0,
-                                              digits);
-            } else {
-                unsigned int value = va_arg(arguments, unsigned int);
-                if (narrow != 0) {
-                    value &= 0xFFu;
-                }
-                count = collect_unsigned(value, 10, precision, precision_set,
-                                         0, digits);
-            }
-            written += emit_field(digits, count, 0, 0,
-                                  flags & ~(KRC_PRINT_PLUS | KRC_PRINT_SPACE |
-                                            KRC_PRINT_ALT),
-                                  width, precision_set ? precision : 0u,
-                                  precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'o') {
-            unsigned int count = 0;
-            if (long_count >= 2) {
-                count = collect_unsigned_long_long(
-                    va_arg(arguments, unsigned long long), 8, precision,
-                    precision_set, 0, digits);
-            } else if (long_count == 1) {
-                count = collect_unsigned_long(va_arg(arguments, unsigned long),
-                                              8, precision, precision_set, 0,
-                                              digits);
-            } else {
-                unsigned int value = va_arg(arguments, unsigned int);
-                if (narrow != 0) {
-                    value &= 0xFFu;
-                }
-                count = collect_unsigned(value, 8, precision, precision_set,
-                                         0, digits);
-            }
-            unsigned int minimum = precision_set ? precision : 0u;
-            if ((flags & KRC_PRINT_ALT) != 0) {
-                /* %#o forces the first digit to be 0, increasing the precision
-                   only when the digits do not already start with one. */
-                unsigned int alternate_minimum = count;
-                if (count == 0 || digits[count - 1] != '0') {
-                    alternate_minimum = count + 1;
-                }
-                if (alternate_minimum > minimum) {
-                    minimum = alternate_minimum;
-                }
-                if (minimum == 0) {
-                    minimum = 1;
-                }
-            }
-            written += emit_field(digits, count, 0, 0,
-                                  flags & ~(KRC_PRINT_PLUS | KRC_PRINT_SPACE),
-                                  width, minimum, precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'x' || conversion == 'X') {
-            const int uppercase = conversion == 'X';
-            int prefix_kind = 0;
-            unsigned int count = 0;
-            if (long_count >= 2) {
-                const unsigned long long value =
-                    va_arg(arguments, unsigned long long);
-                prefix_kind = (flags & KRC_PRINT_ALT) != 0 && value != 0
-                                  ? (uppercase ? 2 : 1)
-                                  : 0;
-                count = collect_unsigned_long_long(value, 16, precision,
-                                                   precision_set, uppercase,
-                                                   digits);
-            } else if (long_count == 1) {
-                const unsigned long value = va_arg(arguments, unsigned long);
-                prefix_kind = (flags & KRC_PRINT_ALT) != 0 && value != 0
-                                  ? (uppercase ? 2 : 1)
-                                  : 0;
-                count = collect_unsigned_long(value, 16, precision,
-                                              precision_set, uppercase, digits);
-            } else {
-                unsigned int value = va_arg(arguments, unsigned int);
-                if (narrow != 0) {
-                    value &= 0xFFu;
-                }
-                prefix_kind = (flags & KRC_PRINT_ALT) != 0 && value != 0
-                                  ? (uppercase ? 2 : 1)
-                                  : 0;
-                count = collect_unsigned(value, 16, precision, precision_set,
-                                         uppercase, digits);
-            }
-            written += emit_field(digits, count, 0, prefix_kind,
-                                  flags & ~(KRC_PRINT_PLUS | KRC_PRINT_SPACE),
-                                  width, precision_set ? precision : 0u,
-                                  precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 'p') {
-            const unsigned int value =
-                (unsigned int)va_arg(arguments, void *);
-            const unsigned int count = collect_unsigned(
-                value, 16, precision, precision_set, 0, digits);
-            written += emit_field(digits, count, 0, 1,
-                                  flags & ~(KRC_PRINT_PLUS | KRC_PRINT_SPACE |
-                                            KRC_PRINT_ALT),
-                                  width, precision_set ? precision : 0u,
-                                  precision_set);
-            index++;
-            continue;
-        }
-        if (conversion == 0) {
-            for (int literal = spec_start; literal < index; literal++) {
-                emit_char(format[literal]);
-                written++;
-            }
-            break;
-        }
-        for (int literal = spec_start; literal <= index; literal++) {
-            emit_char(format[literal]);
-            written++;
-        }
-        index++;
-    }
-    return (int)written;
-}
-
-/* Write through the formatting engine into a caller buffer. A bounded sink
- * (snprintf/vsnprintf) stores at most size-1 payload bytes and always
- * terminates when size is nonzero; an unbounded sink (sprintf/vsprintf) uses
- * the whole 64 KiB address space as its limit. The return value is always the
- * length the format would have produced, as C requires. */
-static int format_into(char *buffer, unsigned int size, int bounded,
-                       const char *format, va_list arguments) {
-    char *saved_buffer = format_buffer;
-    unsigned int saved_limit = format_limit;
-    unsigned int saved_count = format_count;
-    const unsigned int limit =
-        bounded ? (size > 0u ? size - 1u : 0u) : 0xFFFFu;
-    /* A zero-sized snprintf still consumes the format and counts the would-be
-     * output; point the sink at a one-byte discard slot with a zero limit so
-     * emit_char stays on the buffered path without writing. */
-    if (bounded && size == 0u) {
-        format_buffer = &format_discard;
-    } else {
-        format_buffer = buffer;
-    }
-    format_limit = limit;
-    format_count = 0;
-    const int written = format_output(format, arguments);
-    const unsigned int count = format_count;
-    format_buffer = saved_buffer;
-    format_limit = saved_limit;
-    format_count = saved_count;
-    if (bounded) {
-        if (size > 0u) {
-            buffer[count < limit ? count : limit] = 0;
-        }
-    } else if (count < limit) {
-        buffer[count] = 0;
-    }
-    return written;
-}
-
-int vsnprintf(char *buffer, unsigned int size, const char *format,
-              va_list arguments) {
-    return format_into(buffer, size, 1, format, arguments);
-}
-
-int vsprintf(char *buffer, const char *format, va_list arguments) {
-    return format_into(buffer, 0u, 0, format, arguments);
-}
-
-int snprintf(char *buffer, unsigned int size, const char *format, ...) {
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = format_into(buffer, size, 1, format, arguments);
-    va_end(arguments);
-    return written;
-}
-
-int sprintf(char *buffer, const char *format, ...) {
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = format_into(buffer, 0u, 0, format, arguments);
-    va_end(arguments);
-    return written;
-}
-
-int printf(const char *format, ...) {
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = format_output(format, arguments);
-    va_end(arguments);
-    return written;
-}
-
-int vprintf(const char *format, va_list arguments) {
-    return format_output(format, arguments);
-}
-
-/* KR216 exposes only the display console; there are no open FILE streams, and
- * stdout/stderr both name that console. fprintf/vfprintf therefore direct
- * their output to the display and ignore the FILE pointer, like the existing
- * stdin-only FILE stubs. dprintf/vdprintf remain outside the subset. */
-int vfprintf(struct FILE *stream, const char *format, va_list arguments) {
-    (void)stream;
-    return format_output(format, arguments);
-}
-
-int fprintf(struct FILE *stream, const char *format, ...) {
-    (void)stream;
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = format_output(format, arguments);
-    va_end(arguments);
-    return written;
 }
 
 /*

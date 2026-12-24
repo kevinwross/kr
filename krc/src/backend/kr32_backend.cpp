@@ -2258,7 +2258,15 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             std::min<std::uint64_t>(global->element_type ? align_of(global->element_type) : 1, 8);
         const auto alignment = std::max<std::uint64_t>(
             static_cast<std::uint64_t>(global->alignment), natural);
-        out += "        .data\n";
+        const char* section_directive = ".data";
+        if (global->section == ir::GlobalSection::InitArray) {
+            section_directive = ".init_array";
+        } else if (global->section == ir::GlobalSection::FiniArray) {
+            section_directive = ".fini_array";
+        }
+        out += "        ";
+        out += section_directive;
+        out += "\n";
         out += "        .align " + std::to_string(alignment) + "\n";
         out += global->name + ":\n";
         if (global->name.empty() || global->name.front() != '.') {
@@ -2340,7 +2348,8 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
         emit_function(out, *function, layout);
     }
     for (const auto& global : module_.globals()) {
-        if (global->external) {
+        if (global->external ||
+            global->section != ir::GlobalSection::Default) {
             continue;
         }
         add_debug_type(global->element_type);

@@ -47,7 +47,7 @@ it is historical where it names sibling checkouts.
 Sysroot: `include/` (shared headers and `<krc/display.h>`, `<krc/host.h>`, `<krc/cycles.h>`) and
 `<target>/include/` (generated `bits/*` and target headers). Runtime: `kr32/lib/` (`libkrcrt.kro`,
 `display.kro`, `.s` stubs `crt0.s`, `display_call.s`, `fileio.s`, `eh.s`), `kr216/lib/` (`crt0.s`,
-`syscalls.s`, `eh.s`, `libc.c`, `display.c`), `kr232/lib/` (narrow `*.kro` packages, `crt0.s`,
+`syscalls.s`, `eh.s`, `libc.c`, `display.c`, `printf_standard.c`, `printf_minimal.c`, `printf_internal.h`), `kr232/lib/` (narrow `*.kro` packages, `crt0.s`,
 `debug-runtime/{libc_full.c,fileio_full.s,eh.s,far/*.kro}`). The trial release layout keeps the
 runtime sources in `runtime/<target>/` and builds `prebuilt/*.kro` for kr216 and
 `debug-runtime/prebuilt/*.kro` for kr232 from them with `runtime/build.ps1`; those prebuilt objects
@@ -182,7 +182,7 @@ set; `krc image`/`krld` do not.
 
 ```powershell
 $rt216 = "$sysroot\kr216\lib"; $objs = @()
-foreach ($f in 'crt0.s','syscalls.s','eh.s','libc.c','display.c') {
+foreach ($f in 'crt0.s','syscalls.s','eh.s','libc.c','display.c','printf_standard.c') {
     & $krc -c --target=kr216 --sysroot=$sysroot "$rt216\$f" -o "$f.kro"; $objs += "$f.kro"
 }
 & $krc -c --target=kr216 --sysroot=$sysroot hello.c -o hello.kr216.kro
@@ -190,8 +190,11 @@ foreach ($f in 'crt0.s','syscalls.s','eh.s','libc.c','display.c') {
 ```
 
 `krld` infers the target; add `--target=kr216` only for `.s`. `--gc-sections` is the normal recipe.
-`display.c` is the runtime: stdio uses the SYS 5 display/line editor; there is **no stdio file
-layer** (the file API exists), and some declared helpers are absent (e.g. `strdup`, `strcat`).
+`display.c` is the runtime: console stdio uses the SYS 5 display/line editor, while
+`fopen`/`fdopen` and the unbuffered `FILE`/`dprintf` layer use the file descriptors from the
+file API; some declared helpers are still absent (e.g. `scanf`, `remove`, `rename`). A
+generic project selects `printf_standard.c` or `printf_minimal.c` through the KR216
+`printf` catalog group (Standard is the default); the manual recipe above uses Standard.
 
 **KR232.** The **full runtime** covers `printf`, `malloc`, stdio, files and exceptions; the
 **narrow package set** is the debugger/project's small first link. Both are in

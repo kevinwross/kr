@@ -311,6 +311,16 @@ window 640x480, video fit `fit`, debugger font scale 100% and DISPLAY font scale
 130% (the base pixel set is the canvas's built-in 14/14/15/13 px; both scales
 accept 50-200% in 5% steps and the canvas clamps to the same range).
 
+`ui.auto_continue` (boolean, default **true**) performs the Home **Continue**
+action once at interactive startup when Home is visible with no program loaded
+and a newest compatible recent exists. It reuses the normal Continue semantics
+(target-locked/demo compatibility, build & debug/load, migration and external
+project trust prompts); a missing newest entry offers LOCATE and never falls
+back to an older row, and a failed load stays on Home with its diagnostic. The
+action is one-shot: later ticks, a failed attempt, or returning to Home never
+retrigger it, and headless rendering, DAP and direct CLI loads never
+auto-continue. Set it false in user/project settings to leave Home visible.
+
 The two font scales are independent presentation settings:
 
 - `ui.font_scale` is the debugger's own text: toolbar, panel rows, status bar,
@@ -337,6 +347,9 @@ fitting it back into a fixed 640x480 frame.
 - The two font scales are presentation preferences, not per-machine settings:
   both are `shared`. `ui.font_scale` changes the four debugger canvas faces
   together; `ui.display_font_scale` changes only the DISPLAY terminal faces.
+- `ui.auto_continue` is a startup-only preference: changing it takes effect on
+  the next interactive launch (the one-shot startup latch is already spent in a
+  running session), and it is not a per-machine setting.
 - The standalone VM presenters (`<vm> --display`) have no font-scale control of
   their own; the scales in this document are debugger presentation preferences.
 - `vm.time_slice` is an instruction budget per screen update, not a wall-clock

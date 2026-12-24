@@ -26,14 +26,14 @@
 00000015  5300 00                  ld r3, #0
 00000018  D000 00                  call main
 0000001B  02                       push r2
-0000001C  5800 00                  ld r8, #__fini_array_start
-0000001F  5900 00                  ld r9, #__fini_array_end
+0000001C  5800 00                  ld r8, #__fini_array_end
+0000001F  5900 00                  ld r9, #__fini_array_start
 00000022                       fini_loop:
-00000022  8889                     cmp r8, r9
+00000022  8898                     cmp r9, r8
 00000024  A408                     bcs fini_done
-00000026  8E78                     ld r7, [r8]
-00000028  47                       call r7
-00000029  C780 02                  add r8, #2
+00000026  C880 02                  sub r8, #2
+00000029  8E78                     ld r7, [r8]
+0000002B  47                       call r7
 0000002C  BFF4                     bra fini_loop
 0000002E                       fini_done:
 0000002E  12                       pop r2
@@ -45,3 +45,4 @@
 00000033                       krc_cycles:
 00000033  78                       rdcycle
 00000034  70                       ret
+00000035                       

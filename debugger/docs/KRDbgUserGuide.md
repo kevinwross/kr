@@ -37,11 +37,14 @@ bin\kr32.exe  dbg --load krc\examples\tictactoe.cpp   # in-tree game; verified t
 ```
 
 `kr216` works the same (`debugger\tests\fixtures\kr216\session.kr216`); `bin\debug\...` is Debug.
-Both collections carry `krc`/`krld`/`share/krc/sysroot`, so `--load` finds the toolchain
-beside the executable. `--load` takes `.c`, `.cc`, `.cpp`, `.cxx`, `.s`, an image or
+Both collections carry `krc`/`krld`/`share/krc/sysroot` and the target catalogs under
+`share/krc/targets`, so `--load` finds the toolchain and runtime catalog beside the
+executable. `--load` takes `.c`, `.cc`, `.cpp`, `.cxx`, `.s`, an image or
 `.krproj`; an image and `--load` are exclusive (exit 125). `<vm> dbg --load` builds for
-that VM and writes `<cwd>/build/krdbg-host/`; run from a writable directory. Toolchain
-discovery and build recipes: [toolchain.md](toolchain.md).
+that VM and writes `<cwd>/build/krdbg-host/`; run from a writable directory. Single-source
+builds resolve their runtime and library units from the same target catalog (with the
+catalog defaults and the same fallback) as project builds. Toolchain discovery and build
+recipes: [toolchain.md](toolchain.md).
 
 | Option | Effect in `dbg` |
 |---|---|
@@ -80,6 +83,15 @@ its own model). `RECENT n` and `MISSING n` count the rows shown. `O`/`P`/`N`/`Q`
 keeps the debugger; `RETURN TO DEBUGGER` returns to the editor and `BACK TO HOME`
 returns to Home when nothing is loaded. Headless with no image reports `status: no
 program loaded`.
+
+Automatic Continue is on by default (`ui.auto_continue`): on the first
+interactive startup tick with Home visible, no program loaded and a compatible
+recent, the debugger runs the same CONTINUE action once (including
+target-locked/demo selection and migration/trust prompts). A missing newest
+entry opens LOCATE instead of falling back to an older row; a failed load leaves
+Home up with its message and is not retried. Returning to Home later does not
+retrigger it, and headless/DAP/direct CLI loads never auto-continue. Set
+`ui.auto_continue` false in Settings to keep Home visible at startup.
 
 Toolbar: **RUN/PAUSE**, **RESET**, **LOAD**, **BUILD**, **PROJECT**, **ERROR**,
 **KERNEL** (harness pair), **VIDEO** (with a framebuffer), settings gear and
@@ -247,6 +259,19 @@ loads (`krdbg_demo --project vm/kr232/examples/stng --target kr232 --headless --
 rejects those flags and loads only its VM's images. See [projects.md](projects.md) and
 [docs/project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
 
+In the editor's **SOURCES** card, ADD FILES accepts files outside the project
+root: it opens an **EXTERNAL SOURCE REASON** prompt and requires a non-empty
+reason before anything is added. Confirming adds each file as a project-relative
+`..` source and saves its explicit `{path, reason}` `external` entry; an empty
+or whitespace-only reason keeps the prompt open, and CANCEL or Escape discards
+the pending selection. Selecting an outside folder with ADD FOLDER uses the same
+prompt for its supported files. Once entries exist, the card shows an **EXTERNAL
+SOURCES** block listing path and reason; select a row and use **EDIT PATH**,
+**EDIT REASON** or **REMOVE ENTRY**. Empty reasons and invalid paths are
+validated; a source that escapes the root without a covering entry (for example
+after REMOVE ENTRY) blocks SAVE until fixed. The New Project wizard still adds
+only files inside its project folder.
+
 Settings (gear): search/groups, `ADV`, badges `D`/`U`/`P`, `*` = reload needed, `SAVE:
 USER`/`PROJ`, `APPLY`, `APPLY & RELOAD`. User file `%APPDATA%\krdbg\settings.json`
 (Windows) or `$XDG_CONFIG_HOME/krdbg/settings.json`; `<project>/.krdbg/settings.json`
@@ -360,12 +385,15 @@ start the adapter with an image (`kr32.exe dbg debugger\tests\fixtures\kr32\m3.k
 | DISPLAY / COM1 | yes / yes | yes / yes | yes / yes |
 | VIDEO | no (standalone) | no | yes, committed frame |
 | KDBG source | C/C++ | C/C++ | C/C++ and `.s` |
-| Kernel/OS | none (retired) | none | catalog kernel + user pair (project Boot; harness flags remain) |
+| Kernel/OS | none (retired; no boot group) | none (no kernel/privilege split; no boot group) | catalog kernel + user pair (project Boot; harness flags remain) |
 
-- **KR32OS/BIOS retired.** `kr32` has no `os` command, no `--bios`/`--embedded`/
-  `--kernel` and no `dbg os`; OS images are not built (`vm/kr32/kr32os/` remains
-  unbuilt source). There is no BIOS debug info and no OS-aware path; kr32 BIOS/kernel
-  loading is deferred. **kr232 kernel+user** is built by selecting the catalog
+- **KR32OS/BIOS retired by owner decision.** `kr32` has no `os` command, no
+  `--bios`/`--embedded`/`--kernel` and no `dbg os`; OS images are not built
+  (`vm/kr32/kr32os/` remains unbuilt source). There is no BIOS debug info and no
+  OS-aware path, and the kr32 catalog deliberately has no boot group. **KR216 has
+  no boot group.** It has no kernel/privilege split, so its catalog deliberately
+  declares no `section: "boot"` group and the editor shows it no Boot options.
+  **kr232 kernel+user** is built by selecting the catalog
   `minimal` kernel in a v2 project's Boot card (or the direct harness flags
   `krdbg_demo --kr232-kernel K --kr232-program P`); with an empty project base the
   user image defaults to the catalog user region (0x08000000). `<vm> dbg` still has no

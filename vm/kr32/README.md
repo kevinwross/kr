@@ -14,8 +14,10 @@ every instruction. [docs/README.md](docs/README.md) indexes the subsystem
 documents, [../../docs/README.md](../../docs/README.md) is the merged tree's
 documentation index, and [../../README.md](../../README.md) covers the build, gate
 and release. The ISA is v1 (frozen 2026-11-15); `kr32` is 0.3.0 and `krc`/`krld`
-are 0.2.0. KR32OS sources under `kr32os/` are retained for future OS development;
-this build does not build, embed or load OS/BIOS images.
+are 0.2.0. KR32OS sources under `kr32os/` are retained in-tree as unbuilt source
+for future independent OS work; this build does not build, embed or load OS/BIOS
+images, and the kr32 target catalog deliberately has no boot group. By owner
+decision (G-263(b)), OS/BIOS loading is retired and no loader is planned.
 
 The rest of this README — the standalone presets, the `krc-toolchain` CMake
 package, sibling `KRCompiler` checkouts and the KR32-only scripts — was imported
@@ -94,10 +96,12 @@ SDL2 is installed locally by `scripts/install-sdl2.ps1` on Windows; see
 - `KR32_WARNINGS_AS_ERRORS=ON` (the default) makes `/W4 /WX` or
   `-Wall -Wextra -Wpedantic -Werror` the warning gate.
 
-The KR32OS guest sources under `kr32os/` remain in the tree for future OS work,
-but the default configure does not build them, does not embed them and the
-`kr32` command line has no OS/BIOS loader. A standalone `kr32os/build.ps1` or
-`build.sh` can still compile the sources when that work resumes.
+The KR32OS guest sources under `kr32os/` remain in the tree as unbuilt source for
+future independent OS work, but the default configure does not build or embed
+them, the `kr32` command line has no OS/BIOS loader, and the kr32 catalog has no
+boot group. A standalone `kr32os/build.ps1` or `build.sh` can still compile the
+sources for that independent work; there is no supported host boot path and no
+planned loader work.
 
 ## Commands
 
@@ -126,8 +130,9 @@ kr32 --smoke-ui
 `vm`, `run` and `dap` accept `--help`. `--max-steps 0` runs until the
 guest stops. A `.kr32` container is recognised by its `K32\0` magic, not by its
 name; any other file is loaded as a flat image at `--base` (default
-`0x0001_0000`). There is no OS/BIOS boot command: `kr32` runs ordinary guest
-images only, and `kr32os/` is source for future OS work.
+`0x0001_0000`). There is no OS/BIOS boot command and the target catalog
+deliberately has no boot group: `kr32` runs ordinary guest images only, and
+`kr32os/` is unbuilt source for independent OS work.
 
 `--console` makes stdin and stdout the guest console; `--inputfile` feeds a
 script and then continues interactively. `--watch`, `--break`, `--watch-page`,

@@ -193,8 +193,9 @@ source.s ──krc image / krld──> program.kr216
 `krld` assembles `.s` input itself, links `.kro` objects, resolves the default
 entry symbol `_start`, and writes the `K216` container. `krc image --target=kr216`
 uses the same linker and accepts objects, assembly and `ar` archives. There is no
-implicit runtime: link the five KR216 runtime objects or the link fails with
-undefined symbols (§1.5). Runtime objects and the guest program are compiled for
+implicit runtime: link the KR216 runtime objects (startup, syscalls, libc, the
+selected printf source, display and exceptions) or the link fails with undefined
+symbols (§1.5). Runtime objects and the guest program are compiled for
 `--target=kr216`; the target defaults to `kr32` otherwise.
 
 The linked image is made of per-function `.text.<name>` sections, so the normal
@@ -214,7 +215,7 @@ explicitly if a test needs a different layout.
 
 ### 1.5 Runtime objects and prebuilt objects
 
-The KR216 guest runtime is five sources. They are in
+The KR216 guest runtime is six sources (the printf source is selectable). They are in
 `krc/targets/kr216/runtime/` and copied into
 `share/krc/sysroot/kr216/lib/` of the canonical collection:
 
@@ -222,11 +223,13 @@ The KR216 guest runtime is five sources. They are in
 | --- | --- | --- |
 | startup | `crt0.s` | `_start`, `.init_array`/`.fini_array` walk, `main` call, `SYS 0` exit |
 | syscall stubs | `syscalls.s` | `__krc_exit`, `__krc_write`, `__krc_sleep`, `__krc_display`, `__krc_file_*`, `__krc_memory_request` |
-| C library | `libc.c` | `malloc`/`calloc`/`realloc`/`free` (shared family heap, first-fit with splitting and coalescing; §8.2), `_heapwalk`, strings, `printf`/`getchar`, file wrappers, 32/64-bit arithmetic helpers, C++ exception support |
+| C library | `libc.c` | `malloc`/`calloc`/`realloc`/`free` (shared family heap, first-fit with splitting and coalescing; §8.2), `_heapwalk`, strings, `getchar`, file wrappers, 32/64-bit arithmetic helpers, C++ exception support |
+| printf | `printf_standard.c` (default) or `printf_minimal.c` | The public printf family selected by the catalog's required `printf` group; see §4.5 for the Minimal subset |
 | display wrappers | `display.c` | `display_*` over `SYS 5` (the C runtime's stdio routing) |
 | exception walker | `eh.s` | `__cxa_throw`, `_Unwind_Resume`, the `.cpp_except` walk and landing-pad entry |
 
-Include all five in the normal runtime link; `--gc-sections` then drops whatever
+Include all six in the normal runtime link, choosing exactly one printf source;
+`--gc-sections` then drops whatever
 the program does not reach. `libc.c` references the display, syscall and
 exception helpers, so omitting an object that a retained function needs is a link
 error, not a smaller image. The runtime source recipe for the source tree is:
@@ -244,9 +247,10 @@ $common = @("-c", "--target=kr216", "--source-root=$root", "--sysroot=$sysroot")
 & .\bin\krc.exe @common "$rt\eh.s"       -o "$out\eh.kro"
 & .\bin\krc.exe @common "$rt\libc.c"     -o "$out\libc.kro"
 & .\bin\krc.exe @common "$rt\display.c"  -o "$out\display.kro"
+& .\bin\krc.exe @common "$rt\printf_standard.c" -o "$out\printf_standard.kro"
 & .\bin\krc.exe @common "$root\vm\kr216\examples\virtual.cpp" -o "$out\virtual.kro"
 & .\bin\krld.exe --target=kr216 --gc-sections "$out\crt0.kro" "$out\syscalls.kro" `
-  "$out\eh.kro" "$out\libc.kro" "$out\display.kro" "$out\virtual.kro" `
+  "$out\eh.kro" "$out\libc.kro" "$out\display.kro" "$out\printf_standard.kro" "$out\virtual.kro" `
   -o "$out\virtual.kr216"
 & .\bin\kr216.exe vm "$out\virtual.kr216" --display null --dump display --max-steps 1000000
 ```
@@ -257,10 +261,11 @@ is needed for the guest headers. In a release layout the same files are at
 `share/krc/sysroot`, `runtime/kr216/` and `examples/`; change the first three
 path variables and the example source accordingly. For a build that ships
 prebuilt runtime objects (the trial release layout stages them at
-`share/krc/sysroot/kr216/lib/prebuilt/{crt0,syscalls,eh,libc,display}.kro`), skip
-the five compile lines and link those five `.kro` files instead; the rest of the
-line, including `--gc-sections`, is unchanged. The trial's portable examples use
-that prebuilt recipe.
+`share/krc/sysroot/kr216/lib/prebuilt/{crt0,syscalls,eh,libc,display,printf_standard}.kro`),
+skip the six compile lines and link those six `.kro` files instead; the rest of
+the line, including `--gc-sections`, is unchanged. The trial's portable examples
+use that prebuilt recipe; a catalog project selecting `printf-minimal` compiles
+`printf_minimal.c` instead of using the Standard prebuilt object.
 
 ---
 
@@ -744,7 +749,8 @@ The KR216 runtime (`libc.c`) defines this subset (plus the helpers it needs):
 | Area | Implemented |
 | --- | --- |
 | Memory | `malloc`, `calloc`, `realloc`, `free` (shared family heap, first-fit with splitting and coalescing, `free(NULL)` safe), `_heapwalk` (`struct heap_info`), `memcpy`, `memmove`, `memset` (family `SYS 6`), `strlen`, `strcpy`, `strcmp`, `strncmp` |
-| stdio on the display | `putchar`, `puts`, `printf`, `getchar`, `getc` (one 256-byte line buffer; `-1` at end of input) |
+| Formatted output | `printf`, `vprintf`, `fprintf`, `vfprintf`, `snprintf`, `sprintf`, `vsnprintf`, `vsprintf`, `dprintf`, `vdprintf`; flags `- 0 + space #`, decimal or `*` width/precision, length modifiers `h/hh/l/ll/z/j/t/L`, conversions `%% %c %s %d %i %u %o %x %X %p %f %F %e %E %g %G %a %A %n` |
+| stdio and FILE streams | `putchar`, `puts`, `getchar`, `getc(stdin)` (one 256-byte display line buffer; `-1` at end of input); `fopen`, `fdopen`, `fclose`, `fread`, `fwrite`, `fseek`, `ftell`, `fgets`, `fputs`, `fputc`, `putc`, `fgetc`, `getc`, `ungetc`, `feof`, `ferror`, `clearerr`, `fflush`, `fgetpos`, `fsetpos`, `fileno`, `setvbuf`, `setbuf` over descriptors |
 | Random | `rand`, `srand`, `sys_random` (32-bit LCG) |
 | Host file API | `open`, `close`, `read`, `write`, `seek` over `SYS 35`–`39` |
 | Time/serial | `sleep(unsigned long)` (milliseconds, `SYS 64`), `__krc_debug_write` |
@@ -752,19 +758,34 @@ The KR216 runtime (`libc.c`) defines this subset (plus the helpers it needs):
 | FP conversion helpers | `__krc_f64_to_i32/u32/i64/u64`, `__krc_i32_to_f64/u32_to_f64/i64_to_f64/u64_to_f64` |
 | C++ support | `__cxa_allocate_exception`, `__cxa_free_exception`, `__cxa_begin_catch`, `__cxa_end_catch`, `__cxa_rethrow`, `__krc_eh_matches`, `__krc_dynamic_cast` in `libc.c`; `__cxa_throw` and `_Unwind_Resume` in `eh.s` |
 
-`printf` handles `%%`, `%c`, `%s`, `%d`/`%i` (with `l`/`ll`), `%u` and `%x`.
-The current implementation has no width, precision or flag parsing and no
-floating-point conversion; an unknown conversion is printed literally. Width
-and precision such as `%02d` or `%-22s` therefore appear as literal text. A
-program that needs those formats must format the bytes itself.
+The formatter handles the conversions, flags, width/precision forms and length
+modifiers listed in the table. `%e`/`%E` and `%g`/`%G` normalize a finite double
+to `[1, 10)`, round with the fixed-point digit engine, and spell scientific or
+fixed notation; `%a`/`%A` print the exact 13 fraction nibbles by default and
+round an explicit precision half-to-even. `%f`/`%e`/`%E`/`%g`/`%G` precision is
+capped at 15, while an explicit `%a`/`%A` precision is capped at 20. An unknown
+conversion prints its whole specifier. `fprintf`/`vfprintf` write the display
+when the stream is the null `stdout`/`stderr` handle and write the file
+descriptor otherwise; `dprintf`/`vdprintf` write a descriptor directly.
+`FILE` objects from `fopen`/`fdopen` are unbuffered wrappers over SYS 35–39.
+
+The printf family is selectable through the KR216 catalog's required one-of
+`printf` group. `printf-standard` (`runtime/printf_standard.c`, default) is the
+full formatter described here. `printf-minimal` (`runtime/printf_minimal.c`)
+exports the same public entry points but interprets only `%d`, `%i`, `%u`, `%x`,
+`%X`, `%s`, `%c` and `%%`; there is no flag, width, precision, length-modifier or
+floating-point parsing. Any other `%` form is printed literally and consumes no
+argument, and a trailing bare `%` prints one `%`. Projects that omit a `printf`
+selection receive `printf-standard`.
 
 The shared headers declare more than the KR216 runtime implements. In particular
 `strcat`, `strdup`, `strncpy`, `strstr`, `qsort`, `bsearch`,
 `exit`, `abort`, `atexit`, `strtol`, the math functions in `<math.h>` (`fabs`,
 `fmin`, `fmax`, `sqrt`, `floor`, `ceil`) and most of `<string.h>`'s other
 functions are declared but not defined by the KR216 runtime; a program that
-references them fails to link. File stdio (`fopen`, `fread`, `fwrite`, `fclose`,
-file-backed `printf`) is deferred; the file API of §11.4 is the shipped surface.
+references them fails to link. In `<stdio.h>`, `remove`/`rename`, `tmpfile`,
+`freopen`, `tmpnam`, `getline`/`getdelim`, `perror` and the `scanf` family remain
+declared but not defined.
 
 ---
 
@@ -1038,7 +1059,9 @@ After the pushes the frame at `SP`/`EFP` is:
 clears the machine's trap record. With `EFP = 0` there is no frame to return
 through and `IRET` stops the machine as `Faulted`; with a non-zero `EFP` the
 restored `PC` is not alignment-checked (there is no alignment fault). `IRET` is
-not privileged: the machine has no user/kernel mode.
+not privileged: the machine has no user/kernel mode or privilege split. For
+that reason the KR216 project catalog deliberately has no `section: "boot"`
+group and the editor shows no Boot card (see §16.3).
 
 The saved `PC` depends on the cause:
 
@@ -1840,11 +1863,12 @@ the same as kr32's:
 
 The five thin C wrappers `open`, `close`, `read`, `write`, `seek` in `libc.c`
 forward to the `__krc_file_*` trampolines, so a guest including `<unistd.h>` or
-`<krc/host.h>` links. Guest file stdio (`fopen`/`fread`/`fwrite`/`fclose`,
-file-backed `printf`) is deferred; the file API is the shipped surface. The
-file calls are installed by the `vm` runner; a `dbg` session does not install the
-host filesystem, so a guest that calls `SYS 35`–`39` under the debugger traps
-(§14.5).
+`<krc/host.h>` links. The same runtime builds unbuffered `FILE` streams
+(`fopen`/`fdopen`, `fread`/`fwrite`, `fgets`/`fputs`, `fseek`/`ftell` and the
+character/flags calls), file-backed `fprintf`/`vfprintf`, and `dprintf`/
+`vdprintf` on those descriptors. The file calls are installed by the `vm` runner;
+a `dbg` session does not install the host filesystem, so a guest that calls
+`SYS 35`–`39` under the debugger traps (§14.5).
 
 ### 11.5 `sleep` (`SYS 64`)
 
@@ -2677,9 +2701,14 @@ runs it.
   `__heap_end = 0xE000` through fragmentation or through a request larger than
   the remaining top space. There is no `sbrk` and no guard band between the heap
   and the stack. Check allocation results.
-- **No file stdio.** The file API (`open`/`close`/`read`/`write`/`seek`) ships;
-  `fopen`, `fread`, `fwrite`, `fclose` and file-backed `printf` are deferred
-  (G-021). `printf` always writes the display.
+- **Unbuffered file stdio.** The file API (`open`/`close`/`read`/`write`/`seek`)
+  ships, and `fopen`/`fdopen` build an unbuffered `FILE` wrapper over a
+  descriptor; `fread`/`fwrite`, the character and line functions, the seek/tell
+  pair, `fgetpos`/`fsetpos`, the error/eof flags, `fileno` and the no-op
+  buffering calls use it. `fprintf`/`vfprintf` write a real `FILE` through its
+  descriptor; `dprintf`/`vdprintf` write a descriptor directly. `remove`,
+  `rename`, `tmpfile`, `freopen`, `tmpnam`, `getline`/`getdelim`, `perror` and
+  the `scanf` family are not defined.
 - **Density/code-size history.** The plan's G2 goal is at most 2.5 bytes per
   static instruction on compiled C++. The last recorded corpus measurement was
   **2.57** at `-O1` (2.53 without branch-relaxation overhead, 2.47 at `-O0`),
@@ -2694,23 +2723,26 @@ runs it.
 - **Guest arguments are not implemented.** The grammar accepts `--`, but the
   runner ignores the words and `crt0` passes `R2 = R3 = 0`; there is no
   `argc`/`argv` or `SYS 42/43` on this machine.
-- **Guest stdio to files is deferred** (G-021): display stdio and the five file
-  wrappers only. The file calls are installed by the `vm` runner; a `dbg` session
-  does not install the host filesystem, so a guest that calls `SYS 35`–`39` under
-  the debugger traps.
+- **Guest file stdio uses the vm runner's filesystem.** Display stdio, the five
+  file wrappers and the unbuffered `FILE`/`dprintf` layer ship. The file calls are
+  installed by the `vm` runner; a `dbg` session does not install the host
+  filesystem, so a guest that calls `SYS 35`–`39` under the debugger traps.
 - **`SYS 3` (`time`) is not wired to the host clock** in a plain `vm` run: it
   returns `Machine::time_`, which the CLI leaves at 0. A host/debugger can set
   it. `SYS 4` (`debug_write`) appends to `Machine::debug_output()`, which the CLI
   does not print; use `SYS 1` for visible console bytes.
-- **`printf` is minimal.** No width, precision or flags (`%02d`, `%-22s` print
-  literally), no floating-point conversions, no `%o`/`%p`/`%e`/`%f`/`%g`; the
-  supported set is in §4.5. `getc(stdin)` and `getc` read the line editor;
-  there is no file `FILE*` layer.
+- **`printf` and `FILE` streams.** The supported conversions and flags are listed
+  in §4.5 including `%f`/`%F`, `%e`/`%E`, `%g`/`%G`, `%a`/`%A`, `%o`, `%x`/`%X`,
+  `%p`, `%n`, width, precision and the `h/hh/l/ll/z/j/t/L` modifiers; an unknown
+  conversion is printed literally. A null `FILE*` (`stdin`/`stdout`/`stderr`)
+  is the display/line-editor handle; a `FILE*` from `fopen`/`fdopen` is a file
+  descriptor wrapper.
 - **Shared headers over-declare the runtime.** `strcat`, `strdup`, `strncpy`,
   `strstr`, `qsort`, `bsearch`, `exit`, `abort`, `atexit`,
   `strtol`, the `<math.h>` functions and most of `<string.h>` are declared but
   not defined by the KR216 runtime; referencing them fails at link. The compiler
-  headers and the runtime's five objects are the contract.
+  headers and the runtime's six objects (with one selected printf source) are the
+  contract.
 - **No `__cxa_atexit`/`atexit` and no guard runtime.** Global destructors run
   from `.fini_array`; the runtime has no `__cxa_atexit`/`__cxa_guard_*`
   implementation. The ABI appendix's wording about `atexit` and function-local
@@ -2745,10 +2777,14 @@ runs it.
   map, `string_view`, `optional`/`variant`, `initializer_list`; `string::substr`
   and the other missing members; `vector` has no iterator typedefs, count/range
   constructors or argument-taking `emplace_back`; `at` throws on KR216.
-- **No OS/BIOS loading, no flat images, no guest arguments, no `--base`/`--flat`,
-  no `--ram`, no keyboard/serial devices.** Those family options are named
-  rejections (§2.4), not silent fallbacks. `kros/` is a proposed release addition
-  for OS images; the VM has no OS loader command.
+- **No OS/BIOS loading, no boot group, no flat images, no guest arguments, no
+  `--base`/`--flat`, no `--ram`, no keyboard/serial devices.** Those family
+  options are named rejections (§2.4), not silent fallbacks. KR216 has no
+  kernel/privilege split and deliberately declares no `section: "boot"` catalog
+  group: the editor shows no Boot card and every project build is a single
+  ordinary image. This is an owner-decided documented limitation (G-263(c)), not
+  missing catalog data. `kros/` is a proposed release addition for OS images; the VM has
+  no OS loader command.
 
 ### 16.4 Implementation deviations from the older documents
 
@@ -2806,11 +2842,55 @@ guard band (`__heap_end = __stack_limit = 0x07FF0000`, `__stack_top =
 KR216 `printf`/`snprintf`/`sprintf` now accept the non-`l`/`ll` length modifiers
 `h`, `hh`, `z`, `j`, `t` and `L` (including `%hhd/%hhu/%hhx/%hho`, `%Lf` and the
 matching `%n` target widths), and the runtime provides `fprintf`, `vfprintf` and
-`vprintf` over the display console with `stdout`/`stderr` stubs. `%e/%E/%g/%G/
-%a/%A` are still unsupported: measured safe versions exceed the 64 KiB image
-budget (startrek at 0xE0BE for `%e/%E` and 0xE866 for `%g/%G`), so they echo
-literally; `dprintf`/`vdprintf` and open `FILE` streams remain absent (G-241,
-G-262). `snprintf` returns the would-be length, truncates and terminates;
+`vprintf` over the display console with `stdout`/`stderr` stubs. At that
+revision `%e/%E/%g/%G/%a/%A` were still unsupported: measured safe versions
+exceeded the 64 KiB image budget (startrek at 0xE0BE for `%e/%E` and 0xE866 for
+`%g/%G`) and echoed literally; `dprintf`/`vdprintf` and open `FILE` streams were
+also absent. The 2026-12-23 update below adds all of them.
+`snprintf` returns the would-be length, truncates and terminates;
 `sprintf` is unbounded by C contract. KR32/KR232 now count converted fields in
 the `printf` return value and match KR216's integer sign/zero/alternate forms
 (G-251/G-252).
+
+## Printf/stdio update (2026-12-23)
+
+KR216 `printf`/`snprintf`/`sprintf` now support `%e/%E/%g/%G` and `%a/%A` as
+well as the integer, string, `%f/%F`, `%n` and `%p` forms listed in §4.5.
+`%e/%E` and `%g/%G` normalize a finite double to `[1, 10)`, round the mantissa
+with the exact fixed-point digit engine and spell scientific or fixed notation;
+`%g/%G` trim trailing fraction zeros unless `#` and choose scientific style
+outside `[-4, precision)`. `%a/%A` print the exact 13 fraction nibbles by
+default, round an explicit precision half-to-even, and support `#`, width,
+zero/left padding, subnormals and `inf`/`nan`. Precision is capped at 15 for
+`%f/%e/%E/%g/%G` and at 20 for an explicit `%a/%A` precision; an unknown
+conversion still prints its whole specifier.
+
+The float and integer paths were split into small helpers for code size:
+decimal normalization, multiply/scale/round, digit extraction, field padding,
+sign selection, format-spec parsing and the integer collector. Repeated padding
+and character loops across the formatter now share `emit_repeat`/`emit_chars`/
+`emit_reverse`. Startrek's KR216 image ends at `__heap_start = 0xDFAE`, 82
+bytes below the `0xE000` heap limit (the integer-path refactor first moved it
+from `0xDD9A` to `0xD0FA`; the completed float implementation plus the helper
+splits finish at `0xDFAE`). The updated runtime fixtures are
+`krc/tests/fixtures/c/kr216_runtime_strings_printf.c` (all six
+`%e/%E/%g/%G/%a/%A` forms, precision, flags, width, alternate/trim, subnormal
+and special values, with a 48-row display grid so the full transcript remains
+visible) and `krc/tests/fixtures/c/float_ebg_negative_zero.c` (also run on KR216;
+its `-0.000000e+00`/`-0` transcript matches).
+
+The integer conversion paths in `format_output` share one signed/unsigned
+vararg taker and the 64-bit collector instead of duplicating the three length
+branches per conversion; signed magnitude selection uses the sign bit of the
+collected 64-bit high word rather than a 64-bit less-than comparison (the latter
+misread zero after a negative argument under the current codegen and produced
+`-0`).
+
+`dprintf`/`vdprintf` format through the shared engine and write the bytes to a
+host descriptor. `fopen`/`fdopen` return unbuffered `FILE` wrappers over
+descriptors; `fread`/`fwrite`, `fseek`/`ftell`, `fgets`/`fputs`, the character
+functions, `ungetc`, the EOF/error flags, `fgetpos`/`fsetpos`, `fileno` and
+no-op buffering calls are defined. `fprintf`/`vfprintf` write the display for
+the null `stdout`/`stderr` handles and write a real `FILE`'s descriptor
+otherwise. `remove`, `rename`, `tmpfile`, `freopen`, `tmpnam`, `getline`,
+`getdelim`, `perror` and the `scanf` family remain undefined.

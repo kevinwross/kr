@@ -34,8 +34,12 @@
 // config, so two targets never share an object, an image or a map.
 //
 // The target catalog is resolved from the toolchain sysroot
-// (`target_catalog_path_from_sysroot`); there are no per-target runtime or
-// package branches here. The selected `runtime` item supplies the startup and
+// (`target_catalog_path_from_sysroot`) plus the user (from
+// ToolchainPaths::user_config_directory) and project (from the project root)
+// catalog overlays, precedence project > user > toolchain (ADR 0087); there
+// are no per-target runtime or package branches here. Each unit/example asset
+// resolves through its own layer's root (`catalog.asset_path(unit)`). The
+// selected `runtime` item supplies the startup and
 // runtime units, every selected `libraries`-section item supplies its units in
 // selection order, and a selected `boot` item builds its own image and map under
 // `kernel/`. A source unit compiles with the project's optimization/listings/

@@ -563,11 +563,11 @@ std::vector<CatalogItemRow> catalog_section_rows(
     return rows;
 }
 
-// The root-relative portable spelling of `absolute` when it stays under `root`;
-// empty when the path is outside the project (external sources are Phase 4's
-// explicit `external` list, not the editor's Add Files).
-std::string relative_to_root(std::string_view root,
-                             std::string_view absolute) {
+// The portable root-relative spelling of `absolute`, including `../` segments
+// when it leaves the root. Empty when `absolute` is not absolute, is empty, or
+// has no lexical relationship to `root` (for example another Windows drive).
+std::string relative_path_from_root(std::string_view root,
+                                    std::string_view absolute) {
     if (root.empty() || absolute.empty()) {
         return {};
     }
@@ -587,11 +587,90 @@ std::string relative_to_root(std::string_view root,
     if (relative.empty()) {
         return {};
     }
-    const std::filesystem::path first = *relative.begin();
-    if (first == ".." || first == ".") {
+    return project::normalize_relative_path(relative.generic_string());
+}
+
+bool relative_path_escapes_root(std::string_view relative) {
+    return relative == ".." ||
+           (relative.size() >= 3 && relative.substr(0, 3) == "../");
+}
+
+// The root-relative portable spelling of `absolute` when it stays under `root`;
+// empty when the path is outside the project. The editor uses
+// relative_path_from_root for external files, which must stay project-relative
+// (the document rejects absolute source paths) and be covered by an explicit
+// external entry.
+std::string relative_to_root(std::string_view root,
+                             std::string_view absolute) {
+    const std::string relative = relative_path_from_root(root, absolute);
+    if (relative.empty() || relative_path_escapes_root(relative)) {
         return {};
     }
-    return relative.generic_string();
+    return relative;
+}
+
+// True when an existing `external` entry already covers `relative` (the exact
+// file or a parent directory). Relative entries are normalized; absolute entries
+// are compared lexically against the root-resolved candidate.
+bool external_entry_covers(const project::Project& project, std::string_view root,
+                           std::string_view relative) {
+    if (relative.empty()) {
+        return false;
+    }
+    for (const project::ExternalEntry& entry : project.external) {
+        if (entry.path.empty()) {
+            continue;
+        }
+        if (project::is_absolute_path(entry.path)) {
+            if (root.empty()) {
+                continue;
+            }
+            const std::filesystem::path base =
+                std::filesystem::path(host_path(entry.path)).lexically_normal();
+            const std::filesystem::path candidate =
+                std::filesystem::path(host_path(
+                    project::resolve_relative_path(root, relative)))
+                    .lexically_normal();
+            const std::filesystem::path nested =
+                candidate.lexically_relative(base);
+            if (!nested.empty() && nested != "." &&
+                *nested.begin() != "..") {
+                return true;
+            }
+            if (nested == ".") {
+                return true;
+            }
+            continue;
+        }
+        const std::string normalized =
+            project::normalize_relative_path(entry.path);
+        if (normalized.empty()) {
+            continue;
+        }
+        if (relative == normalized ||
+            (relative.size() > normalized.size() &&
+             relative.compare(0, normalized.size(), normalized) == 0 &&
+             relative[normalized.size()] == '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string trim_text(std::string_view text) {
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end &&
+           (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\r' ||
+            text[begin] == '\n')) {
+        ++begin;
+    }
+    while (end > begin &&
+           (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+            text[end - 1] == '\r' || text[end - 1] == '\n')) {
+        --end;
+    }
+    return std::string(text.substr(begin, end - begin));
 }
 
 // A comma-separated list field (include paths, defines) as the editor shows and
@@ -948,6 +1027,9 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] std::vector<std::string> home_row_text() const;
     void home_activate(int index);
     void home_continue_recent(int index);
+    // One-shot startup helper: Continue the newest compatible recent only when
+    // called on the first interactive tick with Home up and the setting on.
+    void maybe_auto_continue_home();
     void home_edit_project(int index);
     void home_locate(int index);
     void home_remove(int index);
@@ -1076,10 +1158,12 @@ struct DebuggerSurface::Impl {
         Includes,
         Defines,
     };
-    // One installed catalog, probed lazily through host->target_catalog() and
-    // cached for the lifetime of the surface (targets/catalogs are fixed for a
-    // run). A failed probe keeps the error so the editor can say why the target
-    // is unavailable instead of silently drawing no controls.
+    // One merged target catalog, probed lazily through host->target_catalog().
+    // The cache is dropped whenever host->catalog_generation() changes (a
+    // project/settings/toolchain change or an overlay/base catalog edit the
+    // host detected), so overlay edits reach the editor and Home. A failed
+    // probe keeps the error so the editor can say why the target is unavailable
+    // instead of silently drawing no controls.
     struct CatalogEntry {
         bool probed = false;
         bool ok = false;
@@ -1087,6 +1171,7 @@ struct DebuggerSurface::Impl {
         std::string error;
     };
     mutable std::map<std::string, CatalogEntry> catalogs;
+    mutable std::uint64_t catalogs_generation = 0;
     [[nodiscard]] const CatalogEntry& catalog_entry(const std::string& target) const;
     [[nodiscard]] std::vector<std::string> available_targets() const;
     // SAVE AS... modal: target radio list over available_targets().
@@ -1124,6 +1209,29 @@ struct DebuggerSurface::Impl {
         // (at most 14); the full-map modal always has every row.
         int section_rows = 0;
     };
+    // A staged ADD FILES / ADD FOLDER result. In-root files can be applied
+    // immediately; out-of-root files need a non-empty reason before both their
+    // `sources` path and their explicit `external` entry may be added.
+    struct PendingSourceAdd {
+        std::vector<std::string> sources;
+        std::vector<std::string> external_paths;
+        int unsupported = 0;
+        int duplicate = 0;
+        int unrepresentable = 0;
+        bool from_folder = false;
+    };
+    // The one prompt used for both external-source workflows: asking for the
+    // required reason while adding, or editing one existing `external` entry's
+    // path/reason. `entry` is the draft.external index for edit kinds.
+    struct ExternalPromptState {
+        enum class Kind { AddReason, EditPath, EditReason };
+        bool open = false;
+        Kind kind = Kind::AddReason;
+        int entry = -1;
+        std::string buffer;
+        std::string error;
+        PendingSourceAdd pending;
+    };
     struct ProjectEditorState {
         bool open = false;
         project::Project draft;
@@ -1155,6 +1263,10 @@ struct DebuggerSurface::Impl {
         // its checkbox) toggles it.
         std::set<int> source_selected;
         int source_cursor = -1;
+        // EXTERNAL SOURCES block in the SOURCES card: one selected entry row
+        // for the edit/remove actions, and the shared prompt overlay.
+        int external_cursor = -1;
+        ExternalPromptState external_prompt;
         // Custom objects: one selected row index for remove / reorder.
         int object_cursor = -1;
         // SAVE AS... target selector.
@@ -1298,6 +1410,21 @@ struct DebuggerSurface::Impl {
     // Sources card actions (multi-select add/remove, reorder).
     void project_editor_add_sources();
     void project_editor_add_folder();
+    // Stage a picker result: in-root files go straight into `plan.sources`;
+    // escaping files also need an explicit `external` entry and reason. When
+    // any external path is pending, open the reason prompt instead of applying.
+    void project_editor_stage_sources(PendingSourceAdd plan, bool from_folder);
+    void project_editor_apply_pending_sources(const PendingSourceAdd& plan,
+                                              const std::string& reason);
+    [[nodiscard]] PendingSourceAdd project_editor_plan_files(
+        const std::vector<std::string>& files) const;
+    // External Sources block + prompt overlay.
+    void project_editor_select_external(int index);
+    void project_editor_begin_external_prompt(ExternalPromptState::Kind kind,
+                                              int entry);
+    void project_editor_confirm_external_prompt();
+    void project_editor_cancel_external_prompt();
+    void project_editor_remove_external();
     void project_editor_toggle_source(int index);
     void project_editor_remove_selected_sources();
     void project_editor_move_source(int delta);
@@ -1332,6 +1459,7 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] bool editor_map_live() const;
     [[nodiscard]] std::vector<std::string> editor_map_lines() const;
     [[nodiscard]] std::vector<std::string> editor_source_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_external_source_rows() const;
     [[nodiscard]] std::vector<std::string> editor_library_rows() const;
     [[nodiscard]] std::vector<std::string> editor_boot_rows() const;
     [[nodiscard]] std::vector<std::string> editor_custom_object_rows() const;
@@ -1358,6 +1486,7 @@ struct DebuggerSurface::Impl {
     void draw_project_editor_confirm(Canvas& canvas);
     void draw_project_editor_log(Canvas& canvas);
     void draw_project_editor_external(Canvas& canvas);
+    void draw_project_editor_external_prompt(Canvas& canvas);
     bool project_editor_key(const platform::Event& event);
     void project_editor_click(const platform::Event& event);
     // Repaint through the windowed host's installed callback, if any.
@@ -1570,6 +1699,11 @@ struct DebuggerSurface::Impl {
     int com_input_cap = 4096;
     int video_popout_width = 640;
     int video_popout_height = 480;
+    // `ui.auto_continue` (default on): the first interactive tick may Continue
+    // once; the latch is consumed even when disabled, not on Home, or no
+    // compatible recent exists, so returning Home can never retrigger it.
+    bool auto_continue = true;
+    bool auto_continue_attempted = false;
     std::unique_ptr<platform::IVideoWindow> video_window;
     bool display_tab = false;
     bool display_tab_chosen = false;
@@ -2230,6 +2364,33 @@ void DebuggerSurface::Impl::recompute_layout() {
     };
     external_button(layout.project_editor_external_cancel, "CANCEL");
     external_button(layout.project_editor_external_trust, "TRUST & RUN");
+
+    // External-source reason/edit prompt: one text line, a validation error
+    // line and APPLY/ADD + CANCEL.
+    {
+        const int prompt_width = std::min(640, editor_width - 80);
+        const int prompt_height = 224;
+        layout.project_editor_external_prompt_panel =
+            Rect{(w - prompt_width) / 2, (h - prompt_height) / 2, prompt_width,
+                 prompt_height};
+        layout.project_editor_external_prompt_field =
+            Rect{layout.project_editor_external_prompt_panel.x + 24,
+                 layout.project_editor_external_prompt_panel.y + 92,
+                 prompt_width - 48, 30};
+        int prompt_right =
+            layout.project_editor_external_prompt_panel.x + prompt_width - 24;
+        const int prompt_y =
+            layout.project_editor_external_prompt_panel.y + prompt_height - 48;
+        const auto prompt_button = [&](Rect& rect, std::string_view label) {
+            const int width =
+                std::max(96, Canvas::text_width(label, FontRole::MonoSmall) + 24);
+            prompt_right -= width;
+            rect = Rect{prompt_right, prompt_y, width, 28};
+            prompt_right -= 10;
+        };
+        prompt_button(layout.project_editor_external_prompt_cancel, "CANCEL");
+        prompt_button(layout.project_editor_external_prompt_confirm, "APPLY");
+    }
 
     // Read-only build-log overlay (the log viewer pattern the full-map modal
     // reuses): panel, scrolled content, COPY and CLOSE.
@@ -4009,6 +4170,16 @@ void DebuggerSurface::Impl::home_continue_recent(int index) {
     recompute_layout();
 }
 
+void DebuggerSurface::Impl::maybe_auto_continue_home() {
+    if (!auto_continue || home_continue_index < 0 || !chooser_shown()) {
+        return;
+    }
+    // Use the same action as Enter/Continue: target compatibility, missing
+    // newest via LOCATE (never an older fallback), load/trust/legacy prompts
+    // and failure reporting all stay in home_continue_recent.
+    home_continue_recent(home_continue_index);
+}
+
 void DebuggerSurface::Impl::home_edit_project(int index) {
     if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
         return;
@@ -4273,7 +4444,9 @@ void DebuggerSurface::Impl::home_open_example(int index) {
     session->pause();
     const std::string before = host->active_target();
     std::string error;
-    if (host->load_path(example.path, error)) {
+    const std::string example_path =
+        catalog_entry(home_examples_target).catalog.asset_path(example);
+    if (host->load_path(example_path, error)) {
         clear_build_error();
         note_load_result(before);
         home_dirty = true;
@@ -6042,8 +6215,16 @@ std::string display_artifact_path(std::string_view root,
 
 const DebuggerSurface::Impl::CatalogEntry&
 DebuggerSurface::Impl::catalog_entry(const std::string& target) const {
-    CatalogEntry& entry = catalogs[target];
-    if (!entry.probed) {
+    for (;;) {
+        const std::uint64_t generation = host->catalog_generation();
+        if (generation != catalogs_generation) {
+            catalogs.clear();
+            catalogs_generation = generation;
+        }
+        CatalogEntry& entry = catalogs[target];
+        if (entry.probed) {
+            return entry;
+        }
         entry.probed = true;
         std::string error;
         entry.ok = host->target_catalog(target, entry.catalog, error);
@@ -6057,8 +6238,13 @@ DebuggerSurface::Impl::catalog_entry(const std::string& target) const {
                      : (error.empty()
                             ? "no target catalog is installed for " + target
                             : error);
+        if (host->catalog_generation() != catalogs_generation) {
+            // The probe reloaded a changed catalog layer; drop every cached
+            // target and probe this one again at the now-current generation.
+            continue;
+        }
+        return entry;
     }
-    return entry;
 }
 
 std::vector<std::string> DebuggerSurface::Impl::available_targets() const {
@@ -6212,6 +6398,7 @@ bool DebuggerSurface::Impl::project_editor_request_quit() {
     editor.build_log_open = false;
     editor.map.full_open = false;
     editor.save_as.open = false;
+    editor.external_prompt = ExternalPromptState{};
     if (editor.external_confirm) {
         editor.external_confirm = false;
         editor.build_status = "external: cancelled; nothing ran";
@@ -6375,6 +6562,15 @@ std::vector<std::string> DebuggerSurface::Impl::editor_source_rows() const {
     return rows;
 }
 
+std::vector<std::string>
+DebuggerSurface::Impl::editor_external_source_rows() const {
+    std::vector<std::string> rows;
+    for (const project::ExternalEntry& entry : editor.draft.external) {
+        rows.push_back(entry.path + "   " + entry.reason);
+    }
+    return rows;
+}
+
 std::vector<std::string> DebuggerSurface::Impl::editor_library_rows() const {
     std::vector<std::string> rows;
     if (!editor.has_catalog) {
@@ -6523,65 +6719,7 @@ void DebuggerSurface::Impl::project_editor_add_sources() {
         }
         return;
     }
-    int added = 0;
-    int outside = 0;
-    int unsupported = 0;
-    int duplicate = 0;
-    std::vector<int> added_indices;
-    for (const std::string& file : files) {
-        std::string relative = relative_to_root(editor.location.root, file);
-        if (relative.empty()) {
-            ++outside;
-            continue;
-        }
-        relative = project::normalize_relative_path(relative);
-        if (relative.empty()) {
-            continue;
-        }
-        if (editor.has_catalog &&
-            !editor.catalog.supports_source_extension(relative)) {
-            ++unsupported;
-            continue;
-        }
-        if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
-                      relative) != editor.draft.sources.end()) {
-            ++duplicate;
-            continue;
-        }
-        editor.draft.sources.push_back(relative);
-        added_indices.push_back(
-            static_cast<int>(editor.draft.sources.size()) - 1);
-        ++added;
-    }
-    if (added == 0) {
-        if (outside > 0) {
-            editor.error = "the selected file is outside the project root; "
-                           "external sources need an explicit external entry";
-        } else if (unsupported > 0) {
-            editor.error = "the selected file has an extension this target does "
-                           "not accept as a source";
-        } else if (duplicate > 0) {
-            editor.error = "the selected source is already listed";
-        }
-        recompute_layout();
-        return;
-    }
-    editor.source_selected.clear();
-    for (int index : added_indices) {
-        editor.source_selected.insert(index);
-    }
-    editor.source_cursor = added_indices.back();
-    (void)project_editor_validate();
-    if (outside > 0) {
-        editor.error = std::to_string(outside) +
-                       " selected file(s) were outside the project root and not "
-                       "added; external sources need an explicit external entry";
-    } else if (unsupported > 0) {
-        editor.error = std::to_string(unsupported) +
-                       " selected file(s) have an extension this target does not "
-                       "accept as a source";
-    }
-    project_editor_jump_to(1);
+    project_editor_stage_sources(project_editor_plan_files(files), false);
 }
 
 void DebuggerSurface::Impl::project_editor_add_folder() {
@@ -6597,16 +6735,22 @@ void DebuggerSurface::Impl::project_editor_add_folder() {
         }
         return;
     }
-    int added = 0;
-    int outside = 0;
-    int unsupported = 0;
-    std::vector<int> added_indices;
+    std::vector<std::string> files;
     for (const std::string& unit : scan_project_sources(folder)) {
-        const std::string absolute =
-            project::resolve_relative_path(folder, unit);
-        std::string relative = relative_to_root(editor.location.root, absolute);
+        files.push_back(project::resolve_relative_path(folder, unit));
+    }
+    project_editor_stage_sources(project_editor_plan_files(files), true);
+}
+
+DebuggerSurface::Impl::PendingSourceAdd
+DebuggerSurface::Impl::project_editor_plan_files(
+    const std::vector<std::string>& files) const {
+    PendingSourceAdd plan;
+    for (const std::string& file : files) {
+        std::string relative =
+            relative_path_from_root(editor.location.root, file);
         if (relative.empty()) {
-            ++outside;
+            ++plan.unrepresentable;
             continue;
         }
         relative = project::normalize_relative_path(relative);
@@ -6615,48 +6759,274 @@ void DebuggerSurface::Impl::project_editor_add_folder() {
         }
         if (editor.has_catalog &&
             !editor.catalog.supports_source_extension(relative)) {
-            ++unsupported;
+            ++plan.unsupported;
             continue;
         }
-        if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
-                      relative) != editor.draft.sources.end()) {
+        const bool outside = relative_path_escapes_root(relative);
+        const bool covered =
+            !outside ||
+            external_entry_covers(editor.draft, editor.location.root, relative);
+        const bool listed =
+            std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
+                      relative) != editor.draft.sources.end();
+        if (listed) {
+            if (outside && !covered &&
+                std::find(plan.external_paths.begin(), plan.external_paths.end(),
+                          relative) == plan.external_paths.end()) {
+                // The source is already listed but its explicit entry is
+                // missing (a hand-edited or legacy document): stage the entry
+                // so the reason prompt can repair it without duplicating the
+                // source row.
+                plan.external_paths.push_back(relative);
+            } else {
+                ++plan.duplicate;
+            }
             continue;
         }
-        editor.draft.sources.push_back(relative);
-        added_indices.push_back(
-            static_cast<int>(editor.draft.sources.size()) - 1);
-        ++added;
+        plan.sources.push_back(relative);
+        if (outside && !covered &&
+            std::find(plan.external_paths.begin(), plan.external_paths.end(),
+                      relative) == plan.external_paths.end()) {
+            plan.external_paths.push_back(relative);
+        }
     }
-    if (added == 0) {
-        if (outside > 0) {
-            editor.error = "the selected folder is outside the project root; "
-                           "external sources need an explicit external entry";
-        } else if (unsupported > 0) {
-            editor.error = "the selected folder holds no source extensions this "
-                           "target accepts";
-        } else {
+    return plan;
+}
+
+void DebuggerSurface::Impl::project_editor_stage_sources(PendingSourceAdd plan,
+                                                         bool from_folder) {
+    plan.from_folder = from_folder;
+    if (plan.sources.empty() && plan.external_paths.empty()) {
+        if (plan.unrepresentable > 0) {
+            editor.error =
+                from_folder
+                    ? "the selected folder holds a file that cannot be referenced "
+                      "relative to the project root"
+                    : "the selected file cannot be referenced relative to the "
+                      "project root";
+        } else if (plan.unsupported > 0) {
+            editor.error =
+                from_folder
+                    ? "the selected folder holds no source extensions this target "
+                      "accepts"
+                    : "the selected file has an extension this target does not "
+                      "accept as a source";
+        } else if (from_folder) {
             editor.error = "the selected folder holds no new supported sources";
+        } else if (plan.duplicate > 0) {
+            editor.error = "the selected source is already listed";
         }
         recompute_layout();
         return;
     }
-    editor.source_selected.clear();
-    for (int index : added_indices) {
-        editor.source_selected.insert(index);
+    if (!plan.external_paths.empty()) {
+        editor.external_prompt = ExternalPromptState{};
+        editor.external_prompt.open = true;
+        editor.external_prompt.kind = ExternalPromptState::Kind::AddReason;
+        editor.external_prompt.pending = std::move(plan);
+        recompute_layout();
+        return;
     }
-    editor.source_cursor = added_indices.back();
+    project_editor_apply_pending_sources(plan, "");
+}
+
+void DebuggerSurface::Impl::project_editor_apply_pending_sources(
+    const PendingSourceAdd& plan, const std::string& reason) {
+    std::vector<int> added_indices;
+    int added_sources = 0;
+    int added_entries = 0;
+    for (const std::string& path : plan.sources) {
+        if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
+                      path) != editor.draft.sources.end()) {
+            continue;
+        }
+        editor.draft.sources.push_back(path);
+        added_indices.push_back(
+            static_cast<int>(editor.draft.sources.size()) - 1);
+        ++added_sources;
+    }
+    for (const std::string& path : plan.external_paths) {
+        bool known = false;
+        for (const project::ExternalEntry& entry : editor.draft.external) {
+            if (!project::is_absolute_path(entry.path) &&
+                project::normalize_relative_path(entry.path) == path) {
+                known = true;
+                break;
+            }
+        }
+        if (known) {
+            continue;
+        }
+        editor.draft.external.push_back(project::ExternalEntry{path, reason});
+        ++added_entries;
+    }
+    if (added_sources == 0 && added_entries == 0) {
+        if (plan.unrepresentable > 0) {
+            editor.error =
+                plan.from_folder
+                    ? "the selected folder holds a file that cannot be referenced "
+                      "relative to the project root"
+                    : "the selected file cannot be referenced relative to the "
+                      "project root";
+        } else if (plan.unsupported > 0) {
+            editor.error =
+                plan.from_folder
+                    ? "the selected folder holds no source extensions this target "
+                      "accepts"
+                    : "the selected file has an extension this target does not "
+                      "accept as a source";
+        } else if (plan.from_folder) {
+            editor.error = "the selected folder holds no new supported sources";
+        } else {
+            editor.error = "the selected source is already listed";
+        }
+        recompute_layout();
+        return;
+    }
+    if (added_sources > 0) {
+        editor.source_selected.clear();
+        for (int index : added_indices) {
+            editor.source_selected.insert(index);
+        }
+        editor.source_cursor = added_indices.back();
+    }
+    if (added_entries > 0) {
+        editor.external_cursor =
+            static_cast<int>(editor.draft.external.size()) - 1;
+    }
     (void)project_editor_validate();
-    if (outside > 0) {
-        editor.error = std::to_string(outside) +
-                       " file(s) in the selected folder were outside the project "
-                       "root and not added; external sources need an explicit "
-                       "external entry";
-    } else if (unsupported > 0) {
-        editor.error = std::to_string(unsupported) +
-                       " file(s) in the selected folder have an extension this "
-                       "target does not accept as a source";
+    std::string notice;
+    if (plan.unsupported > 0) {
+        notice = std::to_string(plan.unsupported) +
+                 (plan.from_folder
+                      ? " file(s) in the selected folder have an extension this "
+                        "target does not accept as a source"
+                      : " selected file(s) have an extension this target does "
+                        "not accept as a source");
+    }
+    if (plan.unrepresentable > 0) {
+        if (!notice.empty()) {
+            notice += "; ";
+        }
+        notice += std::to_string(plan.unrepresentable) +
+                  (plan.from_folder
+                       ? " file(s) in the selected folder cannot be referenced "
+                         "relative to the project root"
+                       : " selected file(s) cannot be referenced relative to the "
+                         "project root");
+    }
+    if (!notice.empty()) {
+        editor.error = notice;
     }
     project_editor_jump_to(1);
+}
+
+void DebuggerSurface::Impl::project_editor_select_external(int index) {
+    if (index < 0 ||
+        index >= static_cast<int>(editor.draft.external.size())) {
+        return;
+    }
+    editor.external_cursor = index;
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_begin_external_prompt(
+    ExternalPromptState::Kind kind, int entry) {
+    if (kind != ExternalPromptState::Kind::AddReason &&
+        (entry < 0 ||
+         entry >= static_cast<int>(editor.draft.external.size()))) {
+        return;
+    }
+    editor.external_prompt = ExternalPromptState{};
+    editor.external_prompt.open = true;
+    editor.external_prompt.kind = kind;
+    editor.external_prompt.entry = entry;
+    if (kind == ExternalPromptState::Kind::EditPath) {
+        editor.external_prompt.buffer =
+            editor.draft.external[static_cast<std::size_t>(entry)].path;
+    } else if (kind == ExternalPromptState::Kind::EditReason) {
+        editor.external_prompt.buffer =
+            editor.draft.external[static_cast<std::size_t>(entry)].reason;
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_cancel_external_prompt() {
+    editor.external_prompt = ExternalPromptState{};
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_confirm_external_prompt() {
+    if (!editor.external_prompt.open) {
+        return;
+    }
+    const std::string value = trim_text(editor.external_prompt.buffer);
+    if (editor.external_prompt.kind ==
+        ExternalPromptState::Kind::AddReason) {
+        if (value.empty()) {
+            editor.external_prompt.error =
+                "a non-empty reason is required for external sources";
+            recompute_layout();
+            return;
+        }
+        const PendingSourceAdd plan = editor.external_prompt.pending;
+        editor.external_prompt = ExternalPromptState{};
+        project_editor_apply_pending_sources(plan, value);
+        return;
+    }
+    const int entry = editor.external_prompt.entry;
+    if (entry < 0 ||
+        entry >= static_cast<int>(editor.draft.external.size())) {
+        editor.external_prompt = ExternalPromptState{};
+        recompute_layout();
+        return;
+    }
+    if (editor.external_prompt.kind ==
+        ExternalPromptState::Kind::EditPath) {
+        const std::string path =
+            project::is_absolute_path(value)
+                ? value
+                : project::normalize_relative_path(value);
+        if (path.empty()) {
+            editor.external_prompt.error =
+                "an external path is required (not the project root)";
+            recompute_layout();
+            return;
+        }
+        editor.draft.external[static_cast<std::size_t>(entry)].path = path;
+    } else {
+        if (value.empty()) {
+            editor.external_prompt.error =
+                "a non-empty reason is required for external sources";
+            recompute_layout();
+            return;
+        }
+        editor.draft.external[static_cast<std::size_t>(entry)].reason = value;
+    }
+    editor.external_prompt = ExternalPromptState{};
+    editor.external_cursor = entry;
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_remove_external() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    const int index = editor.external_cursor;
+    if (index < 0 ||
+        index >= static_cast<int>(editor.draft.external.size())) {
+        return;
+    }
+    editor.draft.external.erase(editor.draft.external.begin() + index);
+    if (editor.draft.external.empty()) {
+        editor.external_cursor = -1;
+    } else {
+        editor.external_cursor = std::min(
+            index, static_cast<int>(editor.draft.external.size()) - 1);
+    }
+    (void)project_editor_validate();
+    recompute_layout();
 }
 
 void DebuggerSurface::Impl::project_editor_remove_selected_sources() {
@@ -7606,6 +7976,9 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         layout.project_editor_remove = Rect{};
         layout.project_editor_move_up = Rect{};
         layout.project_editor_move_down = Rect{};
+        layout.project_editor_edit_external_path = Rect{};
+        layout.project_editor_edit_external_reason = Rect{};
+        layout.project_editor_remove_external = Rect{};
         layout.project_editor_add_object = Rect{};
         layout.project_editor_move_object_up = Rect{};
         layout.project_editor_move_object_down = Rect{};
@@ -7622,6 +7995,8 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         layout.project_editor_copy_map = Rect{};
         layout.project_editor_source_row_count = 0;
         layout.project_editor_source_first = 0;
+        layout.project_editor_external_row_count = 0;
+        layout.project_editor_external_row_first = 0;
         layout.project_editor_object_row_count = 0;
         layout.project_editor_object_first = 0;
         layout.project_editor_library_items.clear();
@@ -7701,7 +8076,58 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
             }
         }
     }
-    y = sources_top + 84 + static_cast<int>(editor.draft.sources.size()) * 26 + 36;
+    if (editor.draft.external.empty()) {
+        y = sources_top + 84 +
+            static_cast<int>(editor.draft.sources.size()) * 26 + 36;
+    } else {
+        const int external_count =
+            static_cast<int>(editor.draft.external.size());
+        const int external_top =
+            sources_top + 84 +
+            static_cast<int>(editor.draft.sources.size()) * 26 + 36;
+        const int external_row_start = external_top + 24;
+        int first = external_count;
+        for (int index = 0; index < external_count; ++index) {
+            const int row_y = external_row_start + index * 24;
+            if (fully_visible(row_y, 22)) {
+                first = index;
+                break;
+            }
+        }
+        if (first < external_count) {
+            const int max_rows =
+                static_cast<int>(layout.project_editor_external_rows.size());
+            int written = 0;
+            for (int index = first;
+                 index < external_count && written < max_rows; ++index) {
+                const int row_y = external_row_start + index * 24;
+                if (!fully_visible(row_y, 22)) {
+                    break;
+                }
+                if (assign) {
+                    layout.project_editor_external_rows[static_cast<std::size_t>(
+                        written)] =
+                        Rect{card_left, content_top + row_y - scroll, card_inner,
+                             22};
+                }
+                ++written;
+            }
+            if (assign) {
+                layout.project_editor_external_row_first = first;
+                layout.project_editor_external_row_count = written;
+            }
+        }
+        const int external_buttons_y =
+            external_row_start + external_count * 24 + 8;
+        int bx = card_left;
+        bx += button(layout.project_editor_edit_external_path, bx,
+                     external_buttons_y, "EDIT PATH") + 8;
+        bx += button(layout.project_editor_edit_external_reason, bx,
+                     external_buttons_y, "EDIT REASON") + 8;
+        button(layout.project_editor_remove_external, bx, external_buttons_y,
+               "REMOVE ENTRY");
+        y = external_buttons_y + 26 + 14;
+    }
 
     // ---- Card 3: RUNTIME & LIBRARIES --------------------------------------
     editor_anchor_offsets[2] = y;
@@ -8776,6 +9202,55 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                         ui::theme::kDim, FontRole::MonoSmall);
         }
     }
+    if (!editor.draft.external.empty()) {
+        const int source_count = static_cast<int>(editor.draft.sources.size());
+        const int external_count =
+            static_cast<int>(editor.draft.external.size());
+        const int external_top =
+            card_top_screen(1) + 84 + source_count * 26 + 36;
+        if (external_top >= content.y &&
+            external_top + 18 <= content.y + content.height) {
+            canvas.text(card_left, external_top + 2,
+                        "EXTERNAL SOURCES - " +
+                            std::to_string(external_count) +
+                            (external_count == 1 ? " entry" : " entries"),
+                        ui::theme::kAccent, FontRole::MonoSmall);
+        }
+        for (int row = 0; row < layout.project_editor_external_row_count;
+             ++row) {
+            const Rect rect = layout
+                                  .project_editor_external_rows
+                                      [static_cast<std::size_t>(row)];
+            if (rect.empty()) {
+                continue;
+            }
+            const int index =
+                layout.project_editor_external_row_first + row;
+            if (index < 0 ||
+                index >= static_cast<int>(editor.draft.external.size())) {
+                continue;
+            }
+            const project::ExternalEntry& entry =
+                editor.draft.external[static_cast<std::size_t>(index)];
+            if (editor.external_cursor == index) {
+                canvas.fill(rect, ui::theme::kPanelAlt);
+                canvas.frame(rect, ui::theme::kAccent);
+            }
+            canvas.text(rect.x + 8, rect.y + 4,
+                        clip(entry.path, 280, FontRole::MonoSmall),
+                        ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(rect.x + 300, rect.y + 4,
+                        clip(entry.reason, rect.width - 310,
+                             FontRole::MonoSmall),
+                        ui::theme::kStats, FontRole::MonoSmall);
+        }
+        draw_chooser_button(canvas, layout.project_editor_edit_external_path,
+                            "EDIT PATH", false);
+        draw_chooser_button(canvas, layout.project_editor_edit_external_reason,
+                            "EDIT REASON", false);
+        draw_chooser_button(canvas, layout.project_editor_remove_external,
+                            "REMOVE ENTRY", false);
+    }
 
     // ---- RUNTIME & LIBRARIES card -----------------------------------------
     draw_card_heading(
@@ -9367,6 +9842,83 @@ void DebuggerSurface::Impl::draw_project_editor_external(Canvas& canvas) {
                         editor.external_focus == 1);
 }
 
+void DebuggerSurface::Impl::draw_project_editor_external_prompt(
+    Canvas& canvas) {
+    if (!editor.external_prompt.open) {
+        return;
+    }
+    const Rect card = layout.project_editor_external_prompt_panel;
+    const ExternalPromptState& prompt = editor.external_prompt;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 24;
+    std::string title;
+    std::string hint;
+    if (prompt.kind == ExternalPromptState::Kind::AddReason) {
+        title = "EXTERNAL SOURCE REASON";
+        hint = "One or more selected files are outside the project root. "
+               "This reason is required and is saved with each new external "
+               "entry.";
+    } else if (prompt.kind == ExternalPromptState::Kind::EditPath) {
+        title = "EDIT EXTERNAL PATH";
+        hint = "The path may be project-relative with leading .. or an absolute "
+               "path; the saved document is validated before it is written.";
+    } else {
+        title = "EDIT EXTERNAL REASON";
+        hint = "The reason is required and explains why this path lives outside "
+               "the project root.";
+    }
+    canvas.text(left, card.y + 18, title, ui::theme::kText, FontRole::UiBold);
+    canvas.text(left, card.y + 46, clip(hint, card.width - 48, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    if (prompt.kind == ExternalPromptState::Kind::AddReason &&
+        !prompt.pending.external_paths.empty()) {
+        std::string files = std::to_string(prompt.pending.external_paths.size()) +
+                            " outside file(s): " +
+                            prompt.pending.external_paths.front();
+        if (prompt.pending.external_paths.size() > 1) {
+            files += " (+" +
+                     std::to_string(prompt.pending.external_paths.size() - 1) +
+                     " more)";
+        }
+        canvas.text(left, card.y + 66,
+                    clip(files, card.width - 48, FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+    } else if (prompt.entry >= 0 &&
+               prompt.entry < static_cast<int>(editor.draft.external.size())) {
+        const project::ExternalEntry& entry =
+            editor.draft.external[static_cast<std::size_t>(prompt.entry)];
+        canvas.text(left, card.y + 66,
+                    clip("entry: " + entry.path + "   " + entry.reason,
+                         card.width - 48, FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+    }
+    const Rect field = layout.project_editor_external_prompt_field;
+    canvas.fill(field, ui::theme::kPanelAlt);
+    canvas.frame(field, ui::theme::kAccent);
+    const std::string value =
+        prompt.buffer.empty()
+            ? std::string(prompt.kind == ExternalPromptState::Kind::EditPath
+                              ? "(required external path)"
+                              : "(required reason)")
+            : prompt.buffer + "_";
+    canvas.text(field.x + 8, field.y + 6,
+                clip(value, field.width - 16, FontRole::MonoSmall),
+                prompt.buffer.empty() ? ui::theme::kDim : ui::theme::kText,
+                FontRole::MonoSmall);
+    if (!prompt.error.empty()) {
+        canvas.text(left, field.y + field.height + 12,
+                    clip(prompt.error, card.width - 48, FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    }
+    const bool add = prompt.kind == ExternalPromptState::Kind::AddReason;
+    draw_chooser_button(canvas, layout.project_editor_external_prompt_confirm,
+                        add ? "ADD" : "APPLY", true);
+    draw_chooser_button(canvas, layout.project_editor_external_prompt_cancel,
+                        "CANCEL", false);
+}
+
 void DebuggerSurface::Impl::draw_project_editor_log(Canvas& canvas) {
     if (!editor.build_log_open) {
         return;
@@ -9737,6 +10289,18 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         }
         return;
     }
+    if (editor.external_prompt.open) {
+        if (layout.project_editor_external_prompt_confirm.contains(event.x,
+                                                                   event.y)) {
+            project_editor_confirm_external_prompt();
+            return;
+        }
+        if (layout.project_editor_external_prompt_cancel.contains(event.x,
+                                                                  event.y)) {
+            project_editor_cancel_external_prompt();
+        }
+        return;
+    }
     if (editor.confirm) {
         // A window-close request raised this card: the decision also answers the
         // window close, so DISCARD/SAVE asks the event loop to quit.
@@ -9905,6 +10469,28 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             project_editor_toggle_source(layout.project_editor_source_first + row);
             return;
         }
+    }
+    for (int row = 0; row < layout.project_editor_external_row_count; ++row) {
+        if (layout.project_editor_external_rows[static_cast<std::size_t>(row)]
+                .contains(event.x, event.y)) {
+            project_editor_select_external(
+                layout.project_editor_external_row_first + row);
+            return;
+        }
+    }
+    if (layout.project_editor_edit_external_path.contains(event.x, event.y)) {
+        project_editor_begin_external_prompt(
+            ExternalPromptState::Kind::EditPath, editor.external_cursor);
+        return;
+    }
+    if (layout.project_editor_edit_external_reason.contains(event.x, event.y)) {
+        project_editor_begin_external_prompt(
+            ExternalPromptState::Kind::EditReason, editor.external_cursor);
+        return;
+    }
+    if (layout.project_editor_remove_external.contains(event.x, event.y)) {
+        project_editor_remove_external();
+        return;
     }
 
     // Runtime & Libraries card: catalog group items, then custom objects.
@@ -10151,6 +10737,29 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
             editor.build_log_scroll = max_scroll;
             recompute_layout();
             return true;
+        }
+        return true;
+    }
+    if (editor.external_prompt.open) {
+        if (event.key == platform::key::Escape) {
+            project_editor_cancel_external_prompt();
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            project_editor_confirm_external_prompt();
+            return true;
+        }
+        if (event.key == platform::key::Backspace) {
+            if (!editor.external_prompt.buffer.empty()) {
+                editor.external_prompt.buffer.pop_back();
+                recompute_layout();
+            }
+            return true;
+        }
+        const int character = event_character(event);
+        if (character >= 32 && character < 127) {
+            editor.external_prompt.buffer.push_back(static_cast<char>(character));
+            recompute_layout();
         }
         return true;
     }
@@ -11405,6 +12014,7 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
         draw_project_editor(canvas);
         draw_project_editor_confirm(canvas);
         draw_project_editor_external(canvas);
+        draw_project_editor_external_prompt(canvas);
         draw_project_editor_log(canvas);
         draw_project_editor_save_as(canvas);
         draw_project_editor_full_map(canvas);
@@ -13019,11 +13629,22 @@ void DebuggerSurface::Impl::apply_presentation_settings() {
         }
         return fallback;
     };
+    const auto flag = [&live](const char* id, bool fallback) {
+        const auto found = live.values.find(id);
+        if (found == live.values.end()) {
+            return fallback;
+        }
+        if (const auto* value = std::get_if<bool>(&found->second)) {
+            return *value;
+        }
+        return fallback;
+    };
     com_scrollback_limit = std::max(0, integer("ui.com_scrollback", 5000));
     com_input_cap = std::max(0, integer("ui.com_input_cap", 4096));
     video_popout_width = std::max(160, integer("ui.video_popout_width", 640));
     video_popout_height = std::max(120, integer("ui.video_popout_height", 480));
     video_fit = text("ui.video_fit", "fit") != "one-to-one";
+    auto_continue = flag("ui.auto_continue", true);
     // Two independent presentation scales: `ui.font_scale` is the debugger's own
     // text (the surface and its panels), `ui.display_font_scale` is the guest
     // DISPLAY grid. The Canvas clamps to the same 50-200 range the descriptors
@@ -14645,6 +15266,23 @@ std::vector<int> DebuggerSurface::project_editor_selected_sources() const {
                             impl_->editor.source_selected.end());
 }
 
+std::vector<std::string>
+DebuggerSurface::project_editor_external_source_rows() const {
+    return impl_->editor_external_source_rows();
+}
+
+int DebuggerSurface::project_editor_external_source_count() const {
+    return static_cast<int>(impl_->editor.draft.external.size());
+}
+
+bool DebuggerSurface::project_editor_external_prompt_visible() const {
+    return impl_->editor.external_prompt.open;
+}
+
+std::string DebuggerSurface::project_editor_external_prompt_error() const {
+    return impl_->editor.external_prompt.error;
+}
+
 std::vector<std::string> DebuggerSurface::project_editor_library_rows() const {
     return impl_->editor_library_rows();
 }
@@ -14874,6 +15512,13 @@ void DebuggerSurface::tick() {
     // That is the documented split the startup chooser uses to tell the
     // interactive application from a golden capture.
     impl_->interactive = true;
+    // One-shot startup trigger: consume the latch on the first interactive tick
+    // even when this is not a Home start (direct load, editor, wizard), or when
+    // the setting is off or no compatible recent exists. No later tick -- in
+    // particular returning to Home after a program was loaded and unloaded --
+    // may auto-continue.
+    const bool startup_tick = !impl_->auto_continue_attempted;
+    impl_->auto_continue_attempted = true;
     if (impl_->editor.open) {
         return;
     }
@@ -14885,6 +15530,9 @@ void DebuggerSurface::tick() {
         // time Home is on screen so an action or another window's change shows
         // up, keeping the selected row by identity.
         impl_->refresh_home();
+        if (startup_tick) {
+            impl_->maybe_auto_continue_home();
+        }
         return;
     }
     if (impl_->video_tab && impl_->session->video() != nullptr &&

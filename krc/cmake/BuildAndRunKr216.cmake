@@ -4,12 +4,15 @@
 # The pipeline is the one LinkKr216Display.cmake uses for a link-only row: krc -c
 # for every runtime source and the program, krld --entry=_start to link, and the
 # emulator to run. The runtime set is fixed because the C library calls the display
-# wrappers and the C wrappers call the SYS trampolines, so the link needs all five
-# files whether or not the fixture itself displays anything.
+# wrappers and the C wrappers call the SYS trampolines, so the link needs crt0,
+# syscalls, eh, libc, display and the selected printf source whether or not the
+# fixture itself displays anything.
 #
 # Required: KRC, KRLD, VM, SOURCE, WORK, EXPECT_EXIT
 # Optional: RUNTIME (directory; defaults to the tree's targets/kr216/runtime),
 #           INCLUDE (include directory added to the program compile),
+#           PRINTF_VARIANT (standard, the default full formatter; or minimal,
+#           the %d/%i/%u/%x/%X/%s/%c/%% subset),
 #           EXTRA (further sources compiled and linked),
 #           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
 #           OFF for the explicit no-GC control),
@@ -55,6 +58,20 @@ foreach(name crt0.s syscalls.s eh.s libc.c display.c)
     kr216_compile("${RUNTIME}/${name}" "${WORK}/${name}.kro")
     list(APPEND objects "${WORK}/${name}.kro")
 endforeach()
+set(printf_variant "standard")
+if(DEFINED PRINTF_VARIANT AND NOT PRINTF_VARIANT STREQUAL "")
+    set(printf_variant "${PRINTF_VARIANT}")
+endif()
+if(printf_variant STREQUAL "standard")
+    set(printf_source "printf_standard.c")
+elseif(printf_variant STREQUAL "minimal")
+    set(printf_source "printf_minimal.c")
+else()
+    message(FATAL_ERROR
+        "PRINTF_VARIANT must be 'standard' or 'minimal', got '${printf_variant}'")
+endif()
+kr216_compile("${RUNTIME}/${printf_source}" "${WORK}/${printf_source}.kro")
+list(APPEND objects "${WORK}/${printf_source}.kro")
 kr216_compile("${SOURCE}" "${WORK}/program.kro")
 list(APPEND objects "${WORK}/program.kro")
 

@@ -166,6 +166,47 @@ struct Fixture {
     }
 };
 
+std::string overlay_text(std::string_view target, std::string_view members = {}) {
+    std::string json =
+        R"json({"format":"krdbg-target-catalog-overlay","version":1,"target":")json";
+    json += target;
+    json += "\"";
+    if (!members.empty()) {
+        json += ",";
+        json += members;
+    }
+    json += "}";
+    return json;
+}
+
+// Loads the fixture's base catalog with the user/project overlay text written
+// to the fixture's conventional layer locations.
+tc::TargetCatalogLayeredLoadResult load_fixture_layers(
+    Fixture& fixture, std::string_view user_overlay = {},
+    std::string_view project_overlay = {}) {
+    tc::TargetCatalogLayerPaths layers;
+    layers.toolchain = fixture.write_catalog(fixture.catalog_json());
+    if (!user_overlay.empty()) {
+        fixture.temp.write("user/overlay.json", user_overlay);
+        layers.user.file =
+            (fixture.temp.path / "user" / "overlay.json").generic_string();
+    }
+    if (!project_overlay.empty()) {
+        fixture.temp.write("project/.krdbg/targets/kr232/overlay.json",
+                           project_overlay);
+        layers.project = tc::target_catalog_project_overlay_layer(
+            (fixture.temp.path / "project").generic_string(), "kr232");
+    }
+    return tc::load_target_catalog_layers(layers);
+}
+
+std::string layer_asset(const std::filesystem::path& root,
+                        std::string_view relative) {
+    return (root / std::filesystem::path(std::string(relative)))
+        .lexically_normal()
+        .generic_string();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -345,6 +386,8 @@ KRDBG_TEST(target_catalog_kr232_mirrors_runtime_kernel_and_regions) {
 }
 
 KRDBG_TEST(target_catalog_kr32_and_kr216_carry_their_runtime_and_memory) {
+    // Owner decision G-263(b): KR32 OS/BIOS loading is retired; the shipped
+    // catalog deliberately declares no boot group.
     const tc::TargetCatalogLoadResult kr32 = load_shipped("kr32");
     CHECK(kr32.ok);
     CHECK(!kr32.catalog.has_boot_groups());
@@ -369,6 +412,8 @@ KRDBG_TEST(target_catalog_kr32_and_kr216_carry_their_runtime_and_memory) {
         }
     }
 
+    // Owner decision G-263(c): KR216 has no kernel/privilege split, so it
+    // deliberately declares no boot group.
     const tc::TargetCatalogLoadResult kr216 = load_shipped("kr216");
     CHECK(kr216.ok);
     CHECK(!kr216.catalog.has_boot_groups());
@@ -392,6 +437,59 @@ KRDBG_TEST(target_catalog_kr32_and_kr216_carry_their_runtime_and_memory) {
         CHECK_EQ(kr216_runtime->default_item()->units.size(),
                  static_cast<std::size_t>(5));
     }
+    // The KR216-only required printf group: Standard is the default full
+    // formatter; Minimal is the compact literal-fallback subset.
+    const tc::TargetCatalogGroup* kr216_printf =
+        kr216.catalog.find_group("printf");
+    CHECK(kr216_printf != nullptr);
+    if (kr216_printf != nullptr) {
+        CHECK(kr216_printf->required);
+        CHECK(kr216_printf->selection == tc::TargetCatalogSelection::One);
+        CHECK(!kr216_printf->allow_none);
+        CHECK_EQ(kr216_printf->items.size(), static_cast<std::size_t>(2));
+        const tc::TargetCatalogItem* standard =
+            kr216_printf->default_item();
+        CHECK(standard != nullptr);
+        if (standard != nullptr) {
+            CHECK_EQ(standard->id, std::string("printf-standard"));
+            CHECK(standard->is_default);
+            CHECK_EQ(standard->units.size(), static_cast<std::size_t>(1));
+            if (!standard->units.empty()) {
+                CHECK_EQ(standard->units.front().path,
+                         std::string("runtime/printf_standard.c"));
+                CHECK_EQ(standard->units.front().kind,
+                         tc::TargetCatalogUnitKind::Source);
+                CHECK(std::filesystem::is_regular_file(
+                    kr216.catalog.asset_path(standard->units.front())));
+            }
+        }
+        const tc::TargetCatalogItem* minimal =
+            kr216_printf->find_item("printf-minimal");
+        CHECK(minimal != nullptr);
+        if (minimal != nullptr) {
+            CHECK(!minimal->is_default);
+            CHECK_EQ(minimal->units.size(), static_cast<std::size_t>(1));
+            if (!minimal->units.empty()) {
+                CHECK_EQ(minimal->units.front().path,
+                         std::string("runtime/printf_minimal.c"));
+                CHECK_EQ(minimal->units.front().kind,
+                         tc::TargetCatalogUnitKind::Source);
+                CHECK(std::filesystem::is_regular_file(
+                    kr216.catalog.asset_path(minimal->units.front())));
+            }
+        }
+        CHECK_EQ(kr216_printf->default_items().size(),
+                 static_cast<std::size_t>(1));
+    }
+    pm::Project defaulted;
+    defaulted.target = "kr216";
+    const pm::Diagnostics diagnostics =
+        pm::apply_catalog_defaults(defaulted, kr216.catalog);
+    CHECK(!diagnostics.has_errors());
+    CHECK_EQ(defaulted.selections.single("runtime"),
+             std::string("standard"));
+    CHECK_EQ(defaulted.selections.single("printf"),
+             std::string("printf-standard"));
 }
 
 // ---------------------------------------------------------------------------
@@ -848,4 +946,543 @@ KRDBG_TEST(target_catalog_diagnostics_name_the_catalog_path_and_field) {
              std::string_view("missing_asset"));
     CHECK_EQ(tc::target_catalog_code_name(tc::TargetCatalogCode::Overlap),
              std::string_view("overlap"));
+}
+
+// ---------------------------------------------------------------------------
+// User/project catalog overlays
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(target_catalog_overlay_merges_by_id_adds_items_groups_and_regions) {
+    Fixture fixture;
+    fixture.temp.write("user/runtime/user.c", "int user_runtime;\n");
+    fixture.temp.write("user/runtime/pstd.c", "int pstandard;\n");
+    fixture.temp.write("user/runtime/pmin.c", "int pminimal;\n");
+    fixture.temp.write("user/extra/mylib.c", "int mylib;\n");
+    fixture.temp.write("user/examples/added.c",
+                       "int main(void) { return 0; }\n");
+    const std::string overlay = overlay_text("kr232", R"json("groups":[
+        {"id":"runtime","items":[
+          {"id":"standard","description":"user standard override"},
+          {"id":"userrt","label":"User runtime","description":"added by user",
+           "units":[{"path":"runtime/user.c","kind":"source"}]}
+        ]},
+        {"id":"printf","label":"Printf","section":"libraries","selection":"one","required":true,
+         "items":[
+           {"id":"pstandard","label":"Standard printf","default":true,
+            "units":[{"path":"runtime/pstd.c","kind":"source"}]},
+           {"id":"pminimal","label":"Minimal printf",
+            "units":[{"path":"runtime/pmin.c","kind":"source"}]}
+         ]},
+        {"id":"libraries","items":[
+          {"id":"mylib","label":"My library","units":[{"path":"extra/mylib.c","kind":"source"}]}
+        ]}
+      ],
+      "memory":{"regions":[
+        {"id":"scratch","label":"Scratch","start":"0x10000000","size":"0x00100000","kind":"ram"}
+      ]},
+      "examples":[
+        {"label":"Added","path":"examples/added.c","description":"added example"}
+      ])json");
+    const tc::TargetCatalogLayeredLoadResult loaded =
+        load_fixture_layers(fixture, overlay);
+    CHECK(loaded.ok);
+    CHECK_EQ(loaded.diagnostics.error_count(), static_cast<std::size_t>(0));
+    CHECK_EQ(loaded.layers.size(), static_cast<std::size_t>(2));
+    if (loaded.layers.size() == 2) {
+        CHECK(loaded.layers[0].kind == tc::TargetCatalogLayerKind::Toolchain);
+        CHECK(loaded.layers[1].kind == tc::TargetCatalogLayerKind::User);
+        CHECK_EQ(loaded.layers[1].file,
+                 (fixture.temp.path / "user" / "overlay.json")
+                     .lexically_normal()
+                     .generic_string());
+        CHECK_EQ(loaded.layers[1].asset_root,
+                 (fixture.temp.path / "user")
+                     .lexically_normal()
+                     .generic_string());
+    }
+    const tc::TargetCatalog& catalog = loaded.catalog;
+
+    const tc::TargetCatalogGroup* runtime = catalog.find_group("runtime");
+    CHECK(runtime != nullptr);
+    if (runtime != nullptr) {
+        CHECK_EQ(runtime->items.size(), static_cast<std::size_t>(3));
+        const tc::TargetCatalogItem* standard = runtime->find_item("standard");
+        CHECK(standard != nullptr);
+        if (standard != nullptr) {
+            CHECK_EQ(standard->label, std::string("Standard"));
+            CHECK_EQ(standard->description,
+                     std::string("user standard override"));
+            CHECK_EQ(standard->units.size(), static_cast<std::size_t>(1));
+            if (!standard->units.empty()) {
+                CHECK_EQ(standard->units.front().path,
+                         std::string("runtime/std.c"));
+                CHECK_EQ(catalog.asset_path(standard->units.front()),
+                         layer_asset(fixture.temp.path, "runtime/std.c"));
+            }
+        }
+        CHECK(runtime->items[1].id == "full");
+        const tc::TargetCatalogItem* userrt = runtime->find_item("userrt");
+        CHECK(userrt != nullptr);
+        if (userrt != nullptr && !userrt->units.empty()) {
+            CHECK_EQ(catalog.asset_path(userrt->units.front()),
+                     layer_asset(fixture.temp.path, "user/runtime/user.c"));
+        }
+    }
+
+    const tc::TargetCatalogGroup* printf_group = catalog.find_group("printf");
+    CHECK(printf_group != nullptr);
+    CHECK_EQ(catalog.groups.size(), static_cast<std::size_t>(4));
+    if (!catalog.groups.empty()) {
+        CHECK_EQ(catalog.groups.back().id, std::string("printf"));
+    }
+    if (printf_group != nullptr) {
+        CHECK(printf_group->required);
+        CHECK(printf_group->selection == tc::TargetCatalogSelection::One);
+        const tc::TargetCatalogItem* pstandard = printf_group->default_item();
+        CHECK(pstandard != nullptr);
+        if (pstandard != nullptr) {
+            CHECK_EQ(pstandard->id, std::string("pstandard"));
+        }
+        const tc::TargetCatalogItem* pminimal =
+            printf_group->find_item("pminimal");
+        CHECK(pminimal != nullptr);
+        if (pminimal != nullptr && !pminimal->units.empty()) {
+            CHECK_EQ(catalog.asset_path(pminimal->units.front()),
+                     layer_asset(fixture.temp.path, "user/runtime/pmin.c"));
+        }
+    }
+
+    const tc::TargetCatalogGroup* libraries = catalog.find_group("libraries");
+    CHECK(libraries != nullptr);
+    if (libraries != nullptr) {
+        CHECK_EQ(libraries->items.size(), static_cast<std::size_t>(3));
+        CHECK(libraries->items[2].id == "mylib");
+        CHECK(!libraries->items[2].is_default);
+        if (!libraries->items[2].units.empty()) {
+            CHECK_EQ(catalog.asset_path(libraries->items[2].units.front()),
+                     layer_asset(fixture.temp.path, "user/extra/mylib.c"));
+        }
+    }
+
+    CHECK_EQ(catalog.memory_regions.size(), static_cast<std::size_t>(3));
+    if (catalog.memory_regions.size() == 3) {
+        CHECK_EQ(catalog.memory_regions[2].id, std::string("scratch"));
+        CHECK_EQ(catalog.memory_regions[2].start,
+                 static_cast<std::uint64_t>(0x10000000));
+    }
+    CHECK_EQ(catalog.examples.size(), static_cast<std::size_t>(2));
+    if (catalog.examples.size() == 2) {
+        CHECK_EQ(catalog.examples[1].label, std::string("Added"));
+        CHECK_EQ(catalog.asset_path(catalog.examples[1]),
+                 layer_asset(fixture.temp.path, "user/examples/added.c"));
+    }
+}
+
+KRDBG_TEST(target_catalog_overlay_precedence_project_over_user_over_toolchain) {
+    Fixture fixture;
+    fixture.temp.write("user/runtime/shared.c", "int shared_user;\n");
+    fixture.temp.write("project/src/proj.c", "int proj;\n");
+    const std::string user = overlay_text("kr232", R"json("groups":[
+        {"id":"runtime","items":[
+          {"id":"standard","description":"user desc"},
+          {"id":"shared","label":"User shared","units":[{"path":"runtime/shared.c","kind":"source"}]}
+        ]}])json");
+    const std::string project = overlay_text("kr232", R"json("groups":[
+        {"id":"runtime","items":[
+          {"id":"standard","description":"project desc"},
+          {"id":"shared","label":"Project shared"}
+        ]},
+        {"id":"libraries","items":[
+          {"id":"projlib","label":"Project lib","units":[{"path":"src/proj.c","kind":"source"}]}
+        ]}])json");
+    const tc::TargetCatalogLayeredLoadResult loaded =
+        load_fixture_layers(fixture, user, project);
+    CHECK(loaded.ok);
+    CHECK_EQ(loaded.layers.size(), static_cast<std::size_t>(3));
+    if (loaded.layers.size() == 3) {
+        CHECK(loaded.layers[0].kind == tc::TargetCatalogLayerKind::Toolchain);
+        CHECK(loaded.layers[1].kind == tc::TargetCatalogLayerKind::User);
+        CHECK(loaded.layers[2].kind == tc::TargetCatalogLayerKind::Project);
+        CHECK_EQ(loaded.layers[2].asset_root,
+                 (fixture.temp.path / "project")
+                     .lexically_normal()
+                     .generic_string());
+    }
+    const tc::TargetCatalog& catalog = loaded.catalog;
+    const tc::TargetCatalogItem* standard =
+        catalog.find_item("runtime", "standard");
+    CHECK(standard != nullptr);
+    if (standard != nullptr) {
+        CHECK_EQ(standard->description, std::string("project desc"));
+        CHECK_EQ(standard->label, std::string("Standard"));
+    }
+    const tc::TargetCatalogItem* shared =
+        catalog.find_item("runtime", "shared");
+    CHECK(shared != nullptr);
+    if (shared != nullptr) {
+        CHECK_EQ(shared->label, std::string("Project shared"));
+        CHECK_EQ(shared->units.size(), static_cast<std::size_t>(1));
+        if (!shared->units.empty()) {
+            CHECK_EQ(shared->units.front().path,
+                     std::string("runtime/shared.c"));
+            // The project patch changed only the label; the unit still comes
+            // from the user layer and resolves under the user root.
+            CHECK_EQ(catalog.asset_path(shared->units.front()),
+                     layer_asset(fixture.temp.path, "user/runtime/shared.c"));
+        }
+    }
+    const tc::TargetCatalogItem* projlib =
+        catalog.find_item("libraries", "projlib");
+    CHECK(projlib != nullptr);
+    if (projlib != nullptr && !projlib->units.empty()) {
+        CHECK_EQ(catalog.asset_path(projlib->units.front()),
+                 layer_asset(fixture.temp.path, "project/src/proj.c"));
+    }
+}
+
+KRDBG_TEST(target_catalog_overlay_assets_resolve_inside_their_layer_root) {
+    Fixture fixture;
+    fixture.temp.write("user/runtime/inner.c", "int inner;\n");
+    fixture.temp.write("project/src/extra.c", "int extra;\n");
+    const std::string user = overlay_text("kr232",
+        R"json("groups":[{"id":"libraries","items":[{"id":"innerlib","label":"Inner","units":[{"path":"runtime/inner.c","kind":"source"}]}]}])json");
+    const std::string project = overlay_text("kr232",
+        R"json("groups":[{"id":"libraries","items":[{"id":"extralib","label":"Extra","units":[{"path":"src/extra.c","kind":"source"}]}]}])json");
+    const tc::TargetCatalogLayeredLoadResult loaded =
+        load_fixture_layers(fixture, user, project);
+    CHECK(loaded.ok);
+    const tc::TargetCatalogItem* inner =
+        loaded.catalog.find_item("libraries", "innerlib");
+    const tc::TargetCatalogItem* extra =
+        loaded.catalog.find_item("libraries", "extralib");
+    CHECK(inner != nullptr);
+    CHECK(extra != nullptr);
+    if (inner != nullptr && !inner->units.empty()) {
+        CHECK_EQ(inner->units.front().asset_root,
+                 (fixture.temp.path / "user")
+                     .lexically_normal()
+                     .generic_string());
+        CHECK_EQ(loaded.catalog.asset_path(inner->units.front()),
+                 layer_asset(fixture.temp.path, "user/runtime/inner.c"));
+    }
+    if (extra != nullptr && !extra->units.empty()) {
+        CHECK_EQ(extra->units.front().asset_root,
+                 (fixture.temp.path / "project")
+                     .lexically_normal()
+                     .generic_string());
+        CHECK_EQ(loaded.catalog.asset_path(extra->units.front()),
+                 layer_asset(fixture.temp.path, "project/src/extra.c"));
+    }
+}
+
+KRDBG_TEST(target_catalog_overlay_validation_runs_after_all_layers) {
+    Fixture fixture;
+    fixture.temp.write("user/runtime/u.c", "int u;\n");
+    fixture.temp.write("project/src/p.c", "int p;\n");
+    const std::string user = overlay_text("kr232", R"json("groups":[
+        {"id":"libraries","items":[
+          {"id":"userlib","label":"User lib","requires":["projlib"],
+           "units":[{"path":"runtime/u.c","kind":"source"}]}
+        ]}])json");
+    const std::string project = overlay_text("kr232", R"json("groups":[
+        {"id":"libraries","items":[
+          {"id":"projlib","label":"Project lib","units":[{"path":"src/p.c","kind":"source"}]}
+        ]}])json");
+    const tc::TargetCatalogLayeredLoadResult ok =
+        load_fixture_layers(fixture, user, project);
+    CHECK(ok.ok);
+    const tc::TargetCatalogItem* userlib =
+        ok.catalog.find_item("libraries", "userlib");
+    CHECK(userlib != nullptr);
+    if (userlib != nullptr) {
+        CHECK(userlib->requires_items ==
+              std::vector<std::string>({"projlib"}));
+        if (!userlib->units.empty()) {
+            CHECK_EQ(ok.catalog.asset_path(userlib->units.front()),
+                     layer_asset(fixture.temp.path, "user/runtime/u.c"));
+        }
+    }
+
+    // Without the project layer the user layer's reference is dangling; the
+    // final validation attributes it to the user overlay file.
+    Fixture missing_project;
+    missing_project.temp.write("user/runtime/u.c", "int u;\n");
+    const tc::TargetCatalogLayeredLoadResult bad =
+        load_fixture_layers(missing_project, user);
+    CHECK(!bad.ok);
+    CHECK(bad.diagnostics.contains(tc::TargetCatalogCode::UnknownReference));
+    CHECK(bad.catalog.groups.empty());
+    CHECK(bad.layers.empty());
+    bool attributed = false;
+    for (const tc::TargetCatalogDiagnostic& diagnostic :
+         bad.diagnostics.items) {
+        if (diagnostic.code != tc::TargetCatalogCode::UnknownReference) {
+            continue;
+        }
+        CHECK_EQ(diagnostic.file,
+                 (missing_project.temp.path / "user" / "overlay.json")
+                     .lexically_normal()
+                     .generic_string());
+        CHECK(tc::format_catalog_diagnostic(diagnostic).find("user") !=
+              std::string::npos);
+        attributed = true;
+    }
+    CHECK(attributed);
+}
+
+KRDBG_TEST(target_catalog_overlay_rejects_target_and_group_identity_changes) {
+    Fixture fixture;
+    const std::string base_file = fixture.write_catalog(fixture.catalog_json());
+    fixture.temp.write("user/overlay.json", overlay_text("kr32"));
+    tc::TargetCatalogLayerPaths layers;
+    layers.toolchain = base_file;
+    layers.user.file =
+        (fixture.temp.path / "user" / "overlay.json").generic_string();
+    const tc::TargetCatalogLayeredLoadResult mismatch =
+        tc::load_target_catalog_layers(layers);
+    CHECK(!mismatch.ok);
+    CHECK(mismatch.diagnostics.contains(tc::TargetCatalogCode::TargetMismatch));
+
+    Fixture section_fixture;
+    const tc::TargetCatalogLayeredLoadResult section =
+        load_fixture_layers(section_fixture,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","section":"boot"}])json"));
+    CHECK(!section.ok);
+    CHECK(section.diagnostics.contains(tc::TargetCatalogCode::Conflict));
+
+    Fixture selection_fixture;
+    const tc::TargetCatalogLayeredLoadResult selection =
+        load_fixture_layers(selection_fixture,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","selection":"many"}])json"));
+    CHECK(!selection.ok);
+    CHECK(selection.diagnostics.contains(tc::TargetCatalogCode::Conflict));
+
+    Fixture label_fixture;
+    const tc::TargetCatalogLayeredLoadResult empty_label =
+        load_fixture_layers(label_fixture,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","label":""}])json"));
+    CHECK(!empty_label.ok);
+    CHECK(empty_label.diagnostics.contains(
+        tc::TargetCatalogCode::InvalidValue));
+}
+
+KRDBG_TEST(target_catalog_overlay_revalidates_defaults_duplicates_and_refs) {
+    Fixture defaults;
+    const tc::TargetCatalogLayeredLoadResult two_defaults =
+        load_fixture_layers(defaults,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","items":[{"id":"full","default":true}]}])json"));
+    CHECK(!two_defaults.ok);
+    CHECK(two_defaults.diagnostics.contains(
+        tc::TargetCatalogCode::InvalidValue));
+    bool default_message = false;
+    for (const tc::TargetCatalogDiagnostic& diagnostic :
+         two_defaults.diagnostics.items) {
+        if (diagnostic.message.find("at most one item as default") !=
+            std::string::npos) {
+            default_message = true;
+        }
+    }
+    CHECK(default_message);
+
+    Fixture group_conflict;
+    const tc::TargetCatalogLayeredLoadResult bad_group =
+        load_fixture_layers(group_conflict,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","required":true,"allow_none":true}])json"));
+    CHECK(!bad_group.ok);
+    CHECK(bad_group.diagnostics.contains(tc::TargetCatalogCode::Conflict));
+
+    Fixture duplicate;
+    duplicate.temp.write("user/runtime/std.c", "int dup;\n");
+    const tc::TargetCatalogLayeredLoadResult dup =
+        load_fixture_layers(duplicate,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","items":[{"id":"x","label":"X","units":[{"path":"runtime/std.c","kind":"source"}]}]}])json"));
+    CHECK(!dup.ok);
+    CHECK(dup.diagnostics.contains(tc::TargetCatalogCode::DuplicateItem));
+
+    Fixture reference;
+    reference.temp.write("user/extras/x.c", "int x;\n");
+    const tc::TargetCatalogLayeredLoadResult dangling =
+        load_fixture_layers(reference,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"libraries","items":[{"id":"newlib","label":"New","requires":["ghost"],"units":[{"path":"extras/x.c","kind":"source"}]}]}])json"));
+    CHECK(!dangling.ok);
+    CHECK(dangling.diagnostics.contains(
+        tc::TargetCatalogCode::UnknownReference));
+
+    Fixture duplicate_group;
+    const tc::TargetCatalogLayeredLoadResult dup_group =
+        load_fixture_layers(duplicate_group,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime"},{"id":"runtime","required":false}])json"));
+    CHECK(!dup_group.ok);
+    CHECK(dup_group.diagnostics.contains(
+        tc::TargetCatalogCode::DuplicateGroup));
+
+    Fixture duplicate_item;
+    duplicate_item.temp.write("user/runtime/std.c", "int dup;\n");
+    const tc::TargetCatalogLayeredLoadResult dup_item =
+        load_fixture_layers(duplicate_item,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"runtime","items":[{"id":"standard","description":"one"},{"id":"standard","description":"two"}]}])json"));
+    CHECK(!dup_item.ok);
+    CHECK(dup_item.diagnostics.contains(
+        tc::TargetCatalogCode::DuplicateItem));
+}
+
+KRDBG_TEST(target_catalog_overlay_rejects_overlaps_and_asset_escapes) {
+    Fixture overlap;
+    const tc::TargetCatalogLayeredLoadResult overlapped =
+        load_fixture_layers(overlap,
+                            overlay_text("kr232",
+                                         R"json("memory":{"regions":[{"id":"kernel2","label":"Kernel 2","start":"0x04000000","size":"0x00100000","kind":"kernel"}]})json"));
+    CHECK(!overlapped.ok);
+    CHECK(overlapped.diagnostics.contains(tc::TargetCatalogCode::Overlap));
+
+    Fixture escape;
+    escape.temp.write("escape.c", "int escape;\n");
+    const tc::TargetCatalogLayeredLoadResult escaped =
+        load_fixture_layers(escape,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"libraries","items":[{"id":"evil","label":"Evil","units":[{"path":"../escape.c","kind":"source"}]}]}])json"));
+    CHECK(!escaped.ok);
+    CHECK(escaped.diagnostics.contains(
+        tc::TargetCatalogCode::PathEscapesCatalog));
+
+    Fixture absolute;
+    const tc::TargetCatalogLayeredLoadResult absolute_path =
+        load_fixture_layers(absolute,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"libraries","items":[{"id":"abs","label":"Abs","units":[{"path":"C:/abs.c","kind":"source"}]}]}])json"));
+    CHECK(!absolute_path.ok);
+    CHECK(absolute_path.diagnostics.contains(
+        tc::TargetCatalogCode::AbsolutePath));
+
+    Fixture missing;
+    const tc::TargetCatalogLayeredLoadResult missing_asset =
+        load_fixture_layers(missing,
+                            overlay_text("kr232",
+                                         R"json("groups":[{"id":"libraries","items":[{"id":"gone","label":"Gone","units":[{"path":"runtime/nope.c","kind":"source"}]}]}])json"));
+    CHECK(!missing_asset.ok);
+    CHECK(missing_asset.diagnostics.contains(
+        tc::TargetCatalogCode::MissingAsset));
+}
+
+KRDBG_TEST(target_catalog_overlay_format_errors_and_apply_is_atomic) {
+    Fixture fixture;
+    const tc::TargetCatalogLoadResult base = fixture.load();
+    CHECK(base.ok);
+    const std::string overlay_file =
+        (fixture.temp.path / "overlay.json").lexically_normal().generic_string();
+    const std::string root = fixture.temp.path.lexically_normal().generic_string();
+
+    tc::TargetCatalogDiagnostics format_diagnostics;
+    tc::TargetCatalog format_result;
+    CHECK(!tc::apply_target_catalog_overlay(
+        base.catalog,
+        R"json({"format":"krdbg-target-catalog","version":1,"target":"kr232"})json",
+        overlay_file, root, format_result, format_diagnostics));
+    CHECK(format_diagnostics.contains(
+        tc::TargetCatalogCode::UnsupportedFormat));
+
+    tc::TargetCatalogDiagnostics version_diagnostics;
+    tc::TargetCatalog version_result;
+    CHECK(!tc::apply_target_catalog_overlay(
+        base.catalog,
+        R"json({"format":"krdbg-target-catalog-overlay","version":2,"target":"kr232"})json",
+        overlay_file, root, version_result, version_diagnostics));
+    CHECK(version_diagnostics.contains(
+        tc::TargetCatalogCode::UnsupportedVersion));
+
+    tc::TargetCatalogDiagnostics unknown_diagnostics;
+    tc::TargetCatalog unknown_result;
+    CHECK(!tc::apply_target_catalog_overlay(
+        base.catalog, overlay_text("kr232", R"json("mystery":1)json"),
+        overlay_file, root, unknown_result, unknown_diagnostics));
+    CHECK(unknown_diagnostics.contains(tc::TargetCatalogCode::UnknownField));
+
+    tc::TargetCatalogDiagnostics json_diagnostics;
+    tc::TargetCatalog json_result;
+    CHECK(!tc::apply_target_catalog_overlay(
+        base.catalog, "{not json", overlay_file, root, json_result,
+        json_diagnostics));
+    CHECK(json_diagnostics.contains(tc::TargetCatalogCode::JsonInvalid));
+    CHECK(!json_diagnostics.items.empty());
+    if (!json_diagnostics.items.empty()) {
+        CHECK_EQ(json_diagnostics.items.front().file, overlay_file);
+        CHECK(tc::format_catalog_diagnostic(json_diagnostics.items.front())
+                  .find("overlay.json") != std::string::npos);
+    }
+
+    // A failing overlays leaves the caller's output model untouched.
+    tc::TargetCatalog sentinel;
+    sentinel.target = "sentinel";
+    tc::TargetCatalogDiagnostics mismatch_diagnostics;
+    CHECK(!tc::apply_target_catalog_overlay(
+        base.catalog, overlay_text("kr32"), overlay_file, root, sentinel,
+        mismatch_diagnostics));
+    CHECK(mismatch_diagnostics.contains(
+        tc::TargetCatalogCode::TargetMismatch));
+    CHECK_EQ(sentinel.target, std::string("sentinel"));
+
+    tc::TargetCatalog merged;
+    tc::TargetCatalogDiagnostics ok_diagnostics;
+    CHECK(tc::apply_target_catalog_overlay(
+        base.catalog,
+        overlay_text("kr232",
+                     R"json("groups":[{"id":"runtime","items":[{"id":"standard","description":"direct"}]}])json"),
+        overlay_file, root, merged, ok_diagnostics));
+    CHECK(!ok_diagnostics.has_errors());
+    const tc::TargetCatalogItem* standard =
+        merged.find_item("runtime", "standard");
+    CHECK(standard != nullptr);
+    if (standard != nullptr) {
+        CHECK_EQ(standard->description, std::string("direct"));
+    }
+}
+
+KRDBG_TEST(target_catalog_layers_skip_missing_overlays_and_helpers_are_conventional) {
+    Fixture fixture;
+    const std::string base_file = fixture.write_catalog(fixture.catalog_json());
+    tc::TargetCatalogLayerPaths layers;
+    layers.toolchain = base_file;
+    layers.user.file =
+        (fixture.temp.path / "no-such-user-overlay.json").generic_string();
+    layers.project.file =
+        (fixture.temp.path / "no-such-project" / "overlay.json").generic_string();
+    const tc::TargetCatalogLayeredLoadResult loaded =
+        tc::load_target_catalog_layers(layers);
+    CHECK(loaded.ok);
+    CHECK_EQ(loaded.layers.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(loaded.diagnostics.error_count(), static_cast<std::size_t>(0));
+    CHECK(loaded.catalog.find_group("runtime") != nullptr);
+    if (loaded.layers.size() == 1) {
+        CHECK(loaded.layers[0].kind == tc::TargetCatalogLayerKind::Toolchain);
+        CHECK_EQ(loaded.layers[0].asset_root,
+                 fixture.temp.path.lexically_normal().generic_string());
+    }
+
+    CHECK_EQ(tc::target_catalog_project_overlay_path("C:/work/app", "kr216"),
+             std::string("C:/work/app/.krdbg/targets/kr216/overlay.json"));
+    CHECK_EQ(tc::target_catalog_user_overlay_path("C:/config/krdbg", "kr32"),
+             std::string("C:/config/krdbg/targets/kr32/overlay.json"));
+    CHECK(tc::target_catalog_project_overlay_path("", "kr32").empty());
+    CHECK(tc::target_catalog_user_overlay_path("C:/config/krdbg", "kr64")
+              .empty());
+
+    const tc::TargetCatalogOverlayLayer user_layer =
+        tc::target_catalog_user_overlay_layer("C:/config/krdbg", "kr232");
+    CHECK_EQ(user_layer.file,
+             std::string("C:/config/krdbg/targets/kr232/overlay.json"));
+    CHECK(user_layer.asset_root.empty());
+    const tc::TargetCatalogOverlayLayer project_layer =
+        tc::target_catalog_project_overlay_layer("C:/work/app", "kr232");
+    CHECK_EQ(project_layer.file,
+             std::string("C:/work/app/.krdbg/targets/kr232/overlay.json"));
+    CHECK_EQ(project_layer.asset_root, std::string("C:/work/app"));
 }

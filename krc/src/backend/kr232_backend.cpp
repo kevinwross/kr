@@ -3694,14 +3694,21 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         }
     }
     if (!module_.globals().empty()) {
-        out << ".data\n";
         for (const auto& global : module_.globals()) {
             if (global->external) {
                 continue;
             }
+            const char* section_directive = ".data";
+            if (global->section == ir::GlobalSection::InitArray) {
+                section_directive = ".init_array";
+            } else if (global->section == ir::GlobalSection::FiniArray) {
+                section_directive = ".fini_array";
+            }
+            out << section_directive << "\n";
             const ir::TypePtr global_type =
                 global->element_type ? global->element_type : global->type;
-            if (!global->name.empty() && global->name.front() != '.') {
+            if (global->section == ir::GlobalSection::Default &&
+                !global->name.empty() && global->name.front() != '.') {
                 if (global->weak) {
                     out << ".weak " << global->name << "\n";
                 } else if (!global->internal) {

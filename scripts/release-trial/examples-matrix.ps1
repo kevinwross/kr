@@ -36,7 +36,7 @@ Set-Location $root
 $krc = Join-Path $root 'bin\krc.exe'
 $krld = Join-Path $root 'bin\krld.exe'
 $sys = Join-Path $root 'share\krc\sysroot'
-$rt216 = @('crt0.kro', 'syscalls.kro', 'eh.kro', 'libc.kro', 'display.kro') |
+$rt216 = @('crt0.kro', 'syscalls.kro', 'eh.kro', 'libc.kro', 'display.kro', 'printf_standard.kro') |
     ForEach-Object { Join-Path $sys "kr216\lib\prebuilt\$_" }
 $pre232 = Join-Path $sys 'kr232\lib\debug-runtime\prebuilt'
 $far232 = Get-ChildItem (Join-Path $sys 'kr232\lib\debug-runtime\far\*.kro') | ForEach-Object FullName
