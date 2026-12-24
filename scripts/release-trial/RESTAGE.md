@@ -1,7 +1,11 @@
 # Trial restage runbook (`C:\kr`)
 
 Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
-`build/release-trial/` (ignored build output). Status 2026-12-17 (P1/P2 final):
+`build/release-trial/` (ignored build output). Status 2026-12-23: final gap batch
+**restaged at `455483d`** from the verified archive (SHA-256
+`ff3a5db625f693c56ea38656b3acb2d59c50165ae9c7b531794c230ec5c43bd9`; see the
+final section; `C:\kr` was absent on that date so no backup was needed). The
+2026-12-17 P1/P2 record follows:
 **restaged at `df47be8` from the normalized LF archive** (clean final tip; P1/P2
 Windows gate at `b149b12`, 1720/1720; `8978302` is the docs-only gate record;
 `df47be8` is the Linux-only `-Werror` fix that default-initializes two new
@@ -376,3 +380,36 @@ probes; `C:\kr` is fully canonical LF outside binaries and generated
 `C:\kr` is replaced wholesale. Keep the backup until the restaged tree passes
 the matrix, KDBG audit, SDK probe and DAP probe; then remove the backup. The
 repository and the release archive are untouched by the staging script.
+
+## Final gap-batch restage — 2026-12-23 (`455483d`)
+
+- **Tip / payload:** clean `455483d99bc7471efdb9286c7f2c3c18c4041435`; x64 clean
+  gate PASS (Windows Debug/Release 1796/1796; Linux gcc-debug, clang-debug,
+  gcc-release 1797/1797; sanitize 1795/1795; canonical Windows+Linux refreshed at
+  `455483d`, 91 sysroot files). ARM64 at the same tip: BitWhiz gcc-debug and
+  BitSplit gcc-release both 1794/1794.
+- **Archive:** `build/releases/kr-0.2.0-windows-x64.zip` — 218 entries,
+  15,957,570 bytes, SHA-256
+  `ff3a5db625f693c56ea38656b3acb2d59c50165ae9c7b531794c230ec5c43bd9`,
+  with matching `build/releases/SHA256SUMS`; `verify-release.ps1 -Keep` PASS
+  (two byte-identical builds, LF text assets, canonical `bin/` unchanged).
+  Log: `build/release-trial/verify-release-455483d.log` (the first attempt hit
+  a transient file lock while packing the second build; retry PASS, failed log
+  retained as `...-attempt1.log`).
+- **Stage:** `C:\kr` was absent, so no backup; staged from
+  `build/release-verify/unpack/kr-0.2.0-windows-x64` with
+  `stage.ps1 -Revision 455483d -Force` (`stage-455483d.log`). krc reports
+  `455483d`; catalogs are at `C:\kr\share\krc\targets\{kr32,kr216,kr232}`;
+  580 files (164 generated `examples/build/*`, 416 shipped/static).
+- **Probes against `C:\kr`:** examples matrix 18 examples x 3 targets PASS and
+  all three games' regexes true; KDBG audit 57 images / 331 sources / 0
+  missing / 0 outside / 0 failed / 1 no-KDBG (`bios.kr32`); SDK probe PASS;
+  DAP probe 23 checks / 14 requests; `check-tree-lf` 360 text files canonical
+  LF; catalog single-source builds on all three targets PASS (kr32/kr216
+  standard runtimes; kr232 catalog-derived `standard` -> `full` fallback).
+  Evidence: `build/release-trial/examples-matrix-455483d.md`,
+  `kdbg-audit-455483d.md`, `sdk-probe-455483d.log`,
+  `dap-probe-455483d.log`, `check-tree-lf-455483d.log`,
+  `catalog-single-source-455483d.log`, `recut-455483d.md`.
+- **Residual:** G-255 stays partially fixed on multiple-inheritance adjustments
+  only (owner decision: do not implement multiple inheritance); G-264 is fixed.
