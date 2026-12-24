@@ -1,0 +1,36 @@
+{
+  "format": "krproj",
+  "version": 2,
+  "target": "kr232",
+  "name": "krwintest",
+  "description": "Testing krwin",
+  "build_root": ".krdbg/build",
+  "sources": [
+    "krwintest.cpp"
+  ],
+  "optimization": "-O2",
+  "listings": false,
+  "selections": {
+    "runtime": "user",
+    "libraries": [
+      "cons",
+      "display",
+      "fb",
+      "gfx",
+      "input",
+      "syscall6"
+    ],
+    "kernel": null
+  },
+  "output": "",
+  "entry": "",
+  "base": "",
+  "far_calls": false,
+  "include_paths": [
+    "krc\\sysroot\\include\\krc"
+  ],
+  "defines": [],
+  "custom_objects": [],
+  "external": [],
+  "build": null
+}
