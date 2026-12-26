@@ -3046,6 +3046,19 @@ int run(std::span<const std::string_view> arguments) {
     // workspace fallback needs the project root when one is being opened.
     std::string settings_workspace =
         options.source_root_set ? options.source_root : std::string{};
+    // Interactive startup without a project or explicit workspace still needs a
+    // writable last-resort settings location when the user profile is blocked
+    // (for example a restricted terminal); use the current directory's
+    // .krdbg/user-settings.json in that case. Headless/DAP runs and explicitly
+    // configured workspaces keep the documented resolver chain unchanged.
+    if (settings_workspace.empty() && options.project_path.empty() &&
+        !options.headless && !options.dap) {
+        std::error_code cwd_code;
+        const auto cwd = std::filesystem::current_path(cwd_code);
+        if (!cwd_code) {
+            settings_workspace = cwd.generic_string();
+        }
+    }
     std::optional<krdbg::settings_json::SettingsLocation> settings_location;
     if (!options.project_path.empty()) {
         // Read without a catalog first: v1 documents are recognizable that way,
@@ -3160,9 +3173,10 @@ int run(std::span<const std::string_view> arguments) {
     if (options.build_target_set && !options.lock_target) {
         host.set_startup_target(options.build_target);
     }
-    // The workspace is a settings-fallback candidate only when the user
-    // configured it explicitly (--source-root or --project): the default current
-    // directory is not a place to write user state.
+    // The workspace is a settings-fallback candidate when the user configured it
+    // explicitly (--source-root or --project), or, for interactive no-project
+    // startup, the current directory as a last resort when the profile paths
+    // cannot be written. Headless/DAP and explicit-workspace runs are unchanged.
     // A named project already resolved it above (before catalog validation);
     // this is the non-project path.
     if (!settings_location.has_value()) {

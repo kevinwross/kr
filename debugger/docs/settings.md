@@ -16,7 +16,7 @@ own conventions. `PLAN.md` §4.10 is the design of record.
 | `$XDG_CONFIG_HOME/krdbg/settings.json` or `~/.config/krdbg/settings.json` (Linux/macOS) | krdbg | The same primary user document. |
 | `%LOCALAPPDATA%\krdbg\settings.json` (Windows) | krdbg | The local-state fallback used when the primary user path cannot be written. |
 | `$XDG_STATE_HOME/krdbg/settings.json` or `~/.local/state/krdbg/settings.json` (Linux/macOS) | krdbg | The same local-state fallback. |
-| `<workspace>/.krdbg/user-settings.json` | krdbg | The workspace fallback, used only when the workspace was configured explicitly (`--source-root` or `--project`) and the user paths cannot be written. |
+| `<workspace>/.krdbg/user-settings.json` | krdbg | The workspace fallback, used when the workspace was configured explicitly (`--source-root` or `--project`), or as the last-resort fallback for interactive no-project startup (`kr232 dbg`) when the user paths cannot be written. |
 | `<project>/.krdbg/settings.json` | the checkout | A project document: overrides that apply to this checkout. Read-only to the debugger; never written, and never used as a settings fallback. |
 
 The user document's location is resolved deterministically, highest precedence
@@ -28,8 +28,9 @@ first:
    `~/.config`);
 4. the local-state fallback (`%LOCALAPPDATA%` / `$XDG_STATE_HOME` /
    `~/.local/state`);
-5. `<workspace>/.krdbg/user-settings.json`, only for an explicitly configured
-   workspace.
+5. `<workspace>/.krdbg/user-settings.json`, for an explicitly configured
+   workspace; interactive no-project startup uses the current directory as its
+   last-resort workspace when the profile paths are not writable.
 
 An explicit path is used exactly as given: a failure to write it is reported and
 is never silently redirected to another file. For the user paths, the highest
