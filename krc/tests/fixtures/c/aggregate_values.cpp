@@ -89,5 +89,17 @@ int main() {
         return 8;
     }
 
+    // Braced assignment initialises a temporary and assigns it: scalars,
+    // nested aggregates and a struct member target.
+    Large assigned;
+    assigned = {10, 20, 30, 40, 50};
+    if (sum(assigned) != 150) {
+        return 9;
+    }
+    holder = {{1, 2, 3, 4, 5}, 3};
+    if (sum(holder.value) != 15 || holder.factor != 3) {
+        return 10;
+    }
+
     return 42;
 }

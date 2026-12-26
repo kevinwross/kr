@@ -7981,3 +7981,52 @@ int main() { return touch(); }
         CHECK(text.find("static.cleanup.fn") != std::string::npos);
     }
 }
+
+TEST_CASE("C++ aggregate assignment accepts a braced initializer list") {
+    const auto generated = generate_cxx(R"SRC(
+struct Cursor { unsigned row; unsigned col; unsigned visible; };
+int probe(void) {
+    Cursor cursor = {1, 2, 3};
+    cursor = {4, 5, 6};
+    return (int)(cursor.row + cursor.col + cursor.visible);
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("C++ nested aggregate assignment accepts a braced initializer list") {
+    const auto generated = generate_cxx(R"SRC(
+struct Pair { int x; int y; };
+struct Box { Pair pair; int values[3]; };
+int probe() {
+    Box box = {{1, 2}, {3, 4, 5}};
+    box = {{6, 7}, {8, 9, 10}};
+    int scalar = 0;
+    scalar = {11};
+    return box.pair.x + box.pair.y + box.values[2] + scalar;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item& operator=(const Item& other) { value = other.value + 1; return *this; }
+};
+int probe() {
+    Item item;
+    item.value = 3;
+    item = {7};
+    return item.value;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}

@@ -2694,6 +2694,27 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
     if (!address.value) {
         return {};
     }
+    // `object = { ... }` is list-initialisation of a temporary followed by
+    // assignment. A record temporary keeps the class assignment-operator rules
+    // in emit_copy_assign; a scalar/pointer initializer writes the target
+    // directly. Without this path the braced list reached emit_lvalue (which
+    // has no address) and emit_expression (which has no InitializerList kind).
+    if (expression.text == "=" &&
+        expression.children[1]->kind ==
+            frontend::AstKind::InitializerList &&
+        address.type && !address.bit_field && !address.is_atomic) {
+        if (address.type->kind == ir::TypeKind::Struct ||
+            address.type->kind == ir::TypeKind::Union) {
+            auto* storage =
+                builder_.create_alloca(address.type, 0, "assign.init");
+            emit_initializer(*expression.children[1], storage, address.type);
+            emit_copy_assign(address.value, storage, address.type, 2,
+                             expression.location);
+            return {address.value, address.type};
+        }
+        emit_initializer(*expression.children[1], address.value, address.type);
+        return {address.value, address.type};
+    }
     if (address.type && address.type->kind == ir::TypeKind::Struct &&
         expression.text != "=") {
         const auto record = ir_records_.find(address.type);
