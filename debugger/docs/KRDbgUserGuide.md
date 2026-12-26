@@ -259,18 +259,23 @@ loads (`krdbg_demo --project vm/kr232/examples/stng --target kr232 --headless --
 rejects those flags and loads only its VM's images. See [projects.md](projects.md) and
 [docs/project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
 
-In the editor's **SOURCES** card, ADD FILES accepts files outside the project
-root: it opens an **EXTERNAL SOURCE REASON** prompt and requires a non-empty
-reason before anything is added. Confirming adds each file as a project-relative
-`..` source and saves its explicit `{path, reason}` `external` entry; an empty
-or whitespace-only reason keeps the prompt open, and CANCEL or Escape discards
-the pending selection. Selecting an outside folder with ADD FOLDER uses the same
-prompt for its supported files. Once entries exist, the card shows an **EXTERNAL
-SOURCES** block listing path and reason; select a row and use **EDIT PATH**,
-**EDIT REASON** or **REMOVE ENTRY**. Empty reasons and invalid paths are
-validated; a source that escapes the root without a covering entry (for example
-after REMOVE ENTRY) blocks SAVE until fixed. The New Project wizard still adds
-only files inside its project folder.
+ADD FILES, ADD FOLDER and ADD OBJECT accept files outside the project root.
+There is no reason prompt: an outside file is added immediately as a
+project-relative `../...` path with a generated `{path, reason}` entry in the
+document's `external` list (`Selected from outside the project folder`). A file
+on another Windows drive, where no relative path exists, is stored as a
+normalized absolute path with an absolute external entry. An existing covering
+entry is reused; duplicate files and entries are not added. The same automatic
+entry is created when an INCLUDES path outside the root is committed. Once
+entries exist, the editor shows an **EXTERNAL SOURCES** block listing each path
+and reason; select a row and use **EDIT PATH**, **EDIT REASON** or **REMOVE
+ENTRY**. Reasons and paths are editable and validated; an outside path without
+a covering entry (for example after REMOVE ENTRY) blocks SAVE until fixed.
+Entries are auto-created only by these add/edit actions; a hand-edited document
+with an uncovered outside path remains a validation error. The New Project
+wizard's ADD FILES also accepts outside files and writes their external entries
+when the project is created. File and folder pickers for project editing start
+in the project folder (the wizard's chosen folder during creation).
 
 Settings (gear): search/groups, `ADV`, badges `D`/`U`/`P`, `*` = reload needed, `SAVE:
 USER`/`PROJ`, `APPLY`, `APPLY & RELOAD`. User file `%APPDATA%\krdbg\settings.json`

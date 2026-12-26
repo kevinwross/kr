@@ -470,9 +470,10 @@ public:
         ++save_as_writes;
         return true;
     }
-    bool choose_folder_dialog(std::string& folder,
-                              std::string& error) override {
+    bool choose_folder_dialog(std::string& folder, std::string& error,
+                              std::string_view initial_directory = {}) override {
         ++choose_folder_calls;
+        choose_folder_directory = std::string(initial_directory);
         if (!choose_folder_ok) {
             error = choose_folder_error;
             return false;
@@ -480,9 +481,10 @@ public:
         folder = chosen_folder;
         return true;
     }
-    bool choose_source_file_dialog(std::string& file,
-                                   std::string& error) override {
+    bool choose_source_file_dialog(std::string& file, std::string& error,
+                                   std::string_view initial_directory = {}) override {
         ++choose_source_file_calls;
+        choose_source_file_directory = std::string(initial_directory);
         if (!choose_source_file_ok) {
             error = choose_source_file_error;
             return false;
@@ -491,8 +493,10 @@ public:
         return true;
     }
     bool choose_source_files_dialog(std::vector<std::string>& files,
-                                    std::string& error) override {
+                                    std::string& error,
+                                    std::string_view initial_directory = {}) override {
         ++choose_source_files_calls;
+        choose_source_files_directory = std::string(initial_directory);
         if (!choose_source_files_ok) {
             error = choose_source_files_error;
             return false;
@@ -909,6 +913,9 @@ public:
     mutable int target_catalog_calls = 0;
     bool target_locked_value = false;
     int choose_source_files_calls = 0;
+    std::string choose_source_files_directory;
+    std::string choose_source_file_directory;
+    std::string choose_folder_directory;
     bool choose_source_files_ok = false;
     std::string choose_source_files_error;
     std::vector<std::string> chosen_source_files;

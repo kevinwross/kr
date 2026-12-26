@@ -1062,6 +1062,78 @@ KRDBG_TEST(project_plan_passes_custom_objects_last_in_document_order) {
     }
 }
 
+KRDBG_TEST(project_plan_keeps_external_relative_inputs_portable_for_debug) {
+    TempDir temp;
+    const host::ToolchainPaths paths = flags_toolchain(temp);
+    const host::ProjectBuilder builder(paths);
+    pm::Project project = simple_project("kr232");
+    project.sources = {"main.c", "../shared/ext.c"};
+    project.include_paths = {"../shared/include"};
+    project.external = {
+        {"../shared/ext.c", "Selected from outside the project folder"},
+        {"../shared/include", "Selected from outside the project folder"}};
+    const pm::ProjectLocation location = fake_location(temp, "kr232");
+
+    host::ProjectBuildOptions options;
+    const host::ProjectBuildPlan plan =
+        builder.plan(project, location, options);
+    CHECK(plan.ok);
+    if (!plan.ok) {
+        return;
+    }
+    const host::ProjectCommand* external = nullptr;
+    for (const host::ProjectCommand* compile :
+         commands_of_kind(plan, "compile")) {
+        if (compile->unit == "../shared/ext.c") {
+            external = compile;
+            break;
+        }
+    }
+    CHECK(external != nullptr);
+    if (external != nullptr) {
+        const std::size_t flag = index_of(external->argv, "-c");
+        CHECK(flag != std::string::npos);
+        if (flag != std::string::npos && flag + 1 < external->argv.size()) {
+            CHECK_EQ(external->argv[flag + 1],
+                     std::string("../shared/ext.c"));
+        }
+        CHECK(has_token(external->argv, "-I../shared/include"));
+        CHECK(has_token(external->argv, "--record-absolute-paths"));
+    }
+    // An in-root unit keeps the absolute compiler input that --source-root
+    // rewrites to its project-relative debug name.
+    const host::ProjectCommand* root_unit = nullptr;
+    for (const host::ProjectCommand* compile :
+         commands_of_kind(plan, "compile")) {
+        if (compile->unit == "main.c") {
+            root_unit = compile;
+            break;
+        }
+    }
+    CHECK(root_unit != nullptr);
+    if (root_unit != nullptr) {
+        CHECK(has_token(root_unit->argv, temp.child("main.c")));
+        CHECK(!has_token(root_unit->argv, "../shared/ext.c"));
+    }
+    // An absolute include on another drive is preserved and the fallback flag
+    // lets krc record it rather than refusing an unmapped host path.
+    project.include_paths = {"D:/shared/include"};
+    project.external.push_back(
+        {"D:/shared/include", "Selected from outside the project folder"});
+    const host::ProjectBuildPlan absolute =
+        builder.plan(project, location, options);
+    CHECK(absolute.ok);
+    if (absolute.ok) {
+        bool include_seen = false;
+        for (const host::ProjectCommand* compile :
+             commands_of_kind(absolute, "compile")) {
+            include_seen =
+                include_seen || has_token(compile->argv, "-ID:/shared/include");
+        }
+        CHECK(include_seen);
+    }
+}
+
 KRDBG_TEST(project_plan_defaults_omitted_selections_from_the_catalog) {
     TempDir temp;
     const host::ToolchainPaths paths = flags_toolchain(temp);

@@ -528,14 +528,16 @@ public:
     // Add Folder selects a folder whose supported units are added. Path
     // conversion/validation stays in the surface.
     virtual bool choose_folder_dialog(std::string& /*folder*/,
-                                      std::string& error) {
+                                      std::string& error,
+                                      std::string_view /*initial_directory*/ = {}) {
         error = "project folders are not available in this host";
         return false;
     }
     // Legacy single-file source picker (kept for compatibility; the editor's
     // ADD FILES uses choose_source_files_dialog below).
-    virtual bool choose_source_file_dialog(std::string& /*file*/,
-                                           std::string& error) {
+    virtual bool choose_source_file_dialog(
+        std::string& /*file*/, std::string& error,
+        std::string_view /*initial_directory*/ = {}) {
         error = "project sources are not available in this host";
         return false;
     }
@@ -544,8 +546,9 @@ public:
     // target's source extensions (platform::open_files_dialog) and returns the
     // chosen absolute paths in picker order. A cancelled picker returns false
     // with an empty `error`; a failure leaves `files` untouched and fills it.
-    virtual bool choose_source_files_dialog(std::vector<std::string>& /*files*/,
-                                            std::string& error) {
+    virtual bool choose_source_files_dialog(
+        std::vector<std::string>& /*files*/, std::string& error,
+        std::string_view /*initial_directory*/ = {}) {
         error = "project sources are not available in this host";
         return false;
     }

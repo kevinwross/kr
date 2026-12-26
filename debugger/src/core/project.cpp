@@ -550,6 +550,15 @@ struct ExternalPaths {
         if (permissive) {
             return true;
         }
+        if (is_absolute_path(normalized)) {
+            const fs::path candidate = fs::path(normalized).lexically_normal();
+            for (const fs::path& entry : absolute) {
+                if (path_is_under(entry, candidate)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         if (has_root) {
             const fs::path candidate = absolute_lexical(root, normalized);
             for (const fs::path& entry : absolute) {
@@ -810,6 +819,32 @@ std::string relative_path_candidate(const std::string& raw,
 std::string check_path(const std::string& raw, const std::string& field,
                        bool allow_external, const ExternalPaths& external,
                        Diagnostics& diagnostics) {
+    if (is_absolute_path(raw)) {
+        if (!allow_external) {
+            diagnostics.add_error(DiagnosticCode::AbsolutePath, field,
+                                  "must be relative to the project root");
+            return {};
+        }
+        if (has_control_char(raw)) {
+            diagnostics.add_error(DiagnosticCode::InvalidPath, field,
+                                  "contains a control character");
+            return {};
+        }
+        const std::string absolute =
+            fs::path(raw).lexically_normal().generic_string();
+        if (!external.covers(absolute)) {
+            diagnostics.add_error(
+                DiagnosticCode::PathEscapesRoot, field,
+                "\"" + raw +
+                    "\" is an absolute path outside the project root; list it "
+                    "under \"external\" to allow it");
+            return {};
+        }
+        diagnostics.add_warning(DiagnosticCode::ExternalPathUsed, field,
+                                "external path \"" + raw +
+                                    "\" is outside the project root");
+        return absolute;
+    }
     const std::string normalized =
         relative_path_candidate(raw, field, diagnostics);
     if (normalized.empty()) {

@@ -141,16 +141,24 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   ADD FOLDER scans the project tree, REMOVE deletes selected rows, MOVE UP/DOWN
   reorder; missing files are flagged. Files inside the project root are added
   directly. A selected file outside the root (from ADD FILES or an outside ADD
-  FOLDER) opens a reason prompt: the reason is required and non-empty, and
-  confirming adds each selected source as a project-relative `..` path together
-  with its explicit `{path, reason}` entry in the document's `external` list.
-  Duplicate sources and existing covering entries are not added twice; cancel
-  discards the pending selection. Once entries exist, the Sources card shows an
-  **External Sources** block listing each entry's path and reason: select a row
-  for EDIT PATH, EDIT REASON and REMOVE ENTRY. Edits are validated before SAVE;
-  removing an entry leaves its outside source uncovered, so validation blocks
-  SAVE until the source is removed or the entry restored. Custom `.o`/`.kro`
-  objects are added, reordered and removed in the object list.
+  FOLDER) is added as a project-relative `../...` path together with an
+  automatically created `{path, reason}` entry in the document's `external`
+  list, using the generated reason `Selected from outside the project folder`.
+  No reason prompt is shown. A file on another Windows drive, where no relative
+  path exists, is stored as a normalized absolute path with an absolute
+  external entry. A typed INCLUDES path outside the root and an ADD OBJECT file
+  outside the root receive the same automatic entry. Duplicate sources and
+  existing covering entries are not added twice. Once entries exist, the
+  Sources card shows an **External Sources** block listing each entry's path and
+  reason: select a row for EDIT PATH, EDIT REASON and REMOVE ENTRY. Edits are
+  validated before SAVE; removing an entry leaves its outside path uncovered,
+  so validation blocks SAVE until the path is removed or the entry restored.
+  Auto-creation happens only on these UI add/edit actions; a hand-edited
+  document with an uncovered outside path remains a validation error. The New
+  Project wizard's ADD FILES also accepts outside files and records the
+  external entries when the project is created. Project-editor and wizard file
+  and folder pickers start in the project folder. Custom `.o`/`.kro` objects are
+  added, reordered and removed in the object list.
 - **Runtime & Libraries** shows the catalog's one-of runtime, many-of library
   groups (with labels and descriptions), and custom objects. Choices are by
   catalog id, never by compiler path.
@@ -244,7 +252,10 @@ and ADR 0086.
 
 `IHostServices` (see [`surface.h`](../include/krdbg/surface.h)) owns all I/O.
 The project-facing hooks are `target_catalog(target, catalog, error)`,
-`choose_source_files_dialog(files, error)`, `choose_folder_dialog`,
+`choose_source_files_dialog(files, error, initial_directory)`,
+`choose_folder_dialog(folder, error, initial_directory)` and
+`choose_source_file_dialog(file, error, initial_directory)` (the picker hooks
+receive the project folder as the initial directory),
 `open_project_dialog`, `open_project`, `open_project(root, target, error)` (a
 recents row's explicit profile), `open_multi_project`,
 `save_project`, `save_project_as`, `save_multi_project`,

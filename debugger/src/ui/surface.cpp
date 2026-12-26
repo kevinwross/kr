@@ -595,11 +595,35 @@ bool relative_path_escapes_root(std::string_view relative) {
            (relative.size() >= 3 && relative.substr(0, 3) == "../");
 }
 
+// The reason written for an external entry created automatically when the user
+// selects an out-of-root source/include/custom object. It is editable later in
+// the EXTERNAL SOURCES block, like any other entry.
+constexpr std::string_view kAutoExternalReason =
+    "Selected from outside the project folder";
+
+// The portable path stored for a selected file: project-relative (including
+// ../ when it leaves the root) where possible, otherwise the normalized
+// absolute path for another Windows drive.
+std::string portable_path_from_root(std::string_view root,
+                                    std::string_view absolute) {
+    if (!project::is_absolute_path(absolute)) {
+        return project::normalize_relative_path(absolute);
+    }
+    const std::string relative = relative_path_from_root(root, absolute);
+    if (!relative.empty()) {
+        return relative;
+    }
+    return project::resolve_relative_path(root, absolute);
+}
+
+bool path_is_external_candidate(std::string_view path) {
+    return project::is_absolute_path(path) || relative_path_escapes_root(path);
+}
+
 // The root-relative portable spelling of `absolute` when it stays under `root`;
 // empty when the path is outside the project. The editor uses
-// relative_path_from_root for external files, which must stay project-relative
-// (the document rejects absolute source paths) and be covered by an explicit
-// external entry.
+// portable_path_from_root for external selections, which stores ../ where
+// possible and an absolute path only when no relative spelling exists.
 std::string relative_to_root(std::string_view root,
                              std::string_view absolute) {
     const std::string relative = relative_path_from_root(root, absolute);
@@ -617,22 +641,41 @@ bool external_entry_covers(const project::Project& project, std::string_view roo
     if (relative.empty()) {
         return false;
     }
+    const bool path_absolute = project::is_absolute_path(relative);
+    const bool compare_absolute = path_absolute || !root.empty();
+    std::filesystem::path candidate;
+    if (compare_absolute) {
+        const std::string resolved =
+            path_absolute ? std::string(relative)
+                          : project::resolve_relative_path(root, relative);
+        candidate = std::filesystem::path(host_path(resolved)).lexically_normal();
+    }
     for (const project::ExternalEntry& entry : project.external) {
         if (entry.path.empty()) {
             continue;
         }
-        if (project::is_absolute_path(entry.path)) {
-            if (root.empty()) {
+        const bool entry_absolute = project::is_absolute_path(entry.path);
+        if (compare_absolute) {
+            if (entry_absolute && root.empty() && !path_absolute) {
                 continue;
             }
-            const std::filesystem::path base =
-                std::filesystem::path(host_path(entry.path)).lexically_normal();
-            const std::filesystem::path candidate =
-                std::filesystem::path(host_path(
-                    project::resolve_relative_path(root, relative)))
-                    .lexically_normal();
-            const std::filesystem::path nested =
-                candidate.lexically_relative(base);
+            std::filesystem::path base;
+            if (entry_absolute) {
+                base = std::filesystem::path(host_path(entry.path)).lexically_normal();
+            } else {
+                const std::string normalized =
+                    project::normalize_relative_path(entry.path);
+                if (normalized.empty()) {
+                    continue;
+                }
+                if (root.empty()) {
+                    continue;
+                }
+                base = std::filesystem::path(host_path(
+                           project::resolve_relative_path(root, normalized)))
+                           .lexically_normal();
+            }
+            const std::filesystem::path nested = candidate.lexically_relative(base);
             if (!nested.empty() && nested != "." &&
                 *nested.begin() != "..") {
                 return true;
@@ -655,6 +698,39 @@ bool external_entry_covers(const project::Project& project, std::string_view roo
         }
     }
     return false;
+}
+
+bool external_entry_matches_exact_path(const project::ExternalEntry& entry,
+                                       std::string_view path) {
+    if (entry.path.empty() || path.empty()) {
+        return false;
+    }
+    const bool entry_absolute = project::is_absolute_path(entry.path);
+    const bool path_absolute = project::is_absolute_path(path);
+    if (entry_absolute || path_absolute) {
+        if (!entry_absolute || !path_absolute) {
+            return false;
+        }
+        return std::filesystem::path(host_path(entry.path)).lexically_normal() ==
+               std::filesystem::path(host_path(path)).lexically_normal();
+    }
+    return project::normalize_relative_path(entry.path) ==
+           project::normalize_relative_path(path);
+}
+
+// Adds the explicit external entry for user-selected outside paths unless an
+// existing entry already covers the path. Hand-edited documents without an
+// entry are not repaired here: this runs only on the add/edit actions.
+void ensure_auto_external_entries(project::Project& draft, std::string_view root,
+                                  const std::vector<std::string>& paths) {
+    for (const std::string& path : paths) {
+        if (path.empty() || !path_is_external_candidate(path) ||
+            external_entry_covers(draft, root, path)) {
+            continue;
+        }
+        draft.external.push_back(
+            project::ExternalEntry{path, std::string(kAutoExternalReason)});
+    }
 }
 
 std::string trim_text(std::string_view text) {
@@ -1209,9 +1285,9 @@ struct DebuggerSurface::Impl {
         // (at most 14); the full-map modal always has every row.
         int section_rows = 0;
     };
-    // A staged ADD FILES / ADD FOLDER result. In-root files can be applied
-    // immediately; out-of-root files need a non-empty reason before both their
-    // `sources` path and their explicit `external` entry may be added.
+    // A staged ADD FILES / ADD FOLDER result. In-root files are applied
+    // immediately; out-of-root files get an explicit external entry with the
+    // generated reason automatically.
     struct PendingSourceAdd {
         std::vector<std::string> sources;
         std::vector<std::string> external_paths;
@@ -1220,9 +1296,9 @@ struct DebuggerSurface::Impl {
         int unrepresentable = 0;
         bool from_folder = false;
     };
-    // The one prompt used for both external-source workflows: asking for the
-    // required reason while adding, or editing one existing `external` entry's
-    // path/reason. `entry` is the draft.external index for edit kinds.
+    // The prompt for editing an existing `external` entry's path/reason.
+    // AddReason is retained as an unused UI state while external entries are
+    // now created automatically. `entry` is the draft.external index for edits.
     struct ExternalPromptState {
         enum class Kind { AddReason, EditPath, EditReason };
         bool open = false;
@@ -5683,6 +5759,7 @@ project::Project DebuggerSurface::Impl::wizard_project_model() const {
             model.sources.push_back(source.path);
         }
     }
+    ensure_auto_external_entries(model, wizard.root, model.sources);
     const std::string target = wizard_selected_target();
     model.target = target;
     if (!target.empty()) {
@@ -5755,7 +5832,7 @@ void DebuggerSurface::Impl::wizard_select_target(int index) {
 void DebuggerSurface::Impl::wizard_add_sources() {
     std::vector<std::string> files;
     std::string error;
-    if (!host->choose_source_files_dialog(files, error)) {
+    if (!host->choose_source_files_dialog(files, error, wizard.root)) {
         if (!error.empty()) {
             wizard.error = error;
             recompute_layout();
@@ -5763,17 +5840,11 @@ void DebuggerSurface::Impl::wizard_add_sources() {
         return;
     }
     int added = 0;
-    int outside = 0;
     int unsupported = 0;
     const CatalogEntry& target_entry =
         catalog_entry(wizard_selected_target());
     for (const std::string& file : files) {
-        std::string relative = relative_to_root(wizard.root, file);
-        if (relative.empty()) {
-            ++outside;
-            continue;
-        }
-        relative = project::normalize_relative_path(relative);
+        std::string relative = portable_path_from_root(wizard.root, file);
         if (relative.empty()) {
             continue;
         }
@@ -5797,10 +5868,7 @@ void DebuggerSurface::Impl::wizard_add_sources() {
         ++added;
     }
     if (added == 0) {
-        if (outside > 0) {
-            wizard.error = "files: the selected file is outside the project "
-                           "folder";
-        } else if (unsupported > 0) {
+        if (unsupported > 0) {
             wizard.error = "files: the selected file has an extension this "
                            "target does not accept as a source";
         } else {
@@ -5808,11 +5876,6 @@ void DebuggerSurface::Impl::wizard_add_sources() {
         }
     } else {
         wizard.error.clear();
-        if (outside > 0) {
-            wizard.error = std::to_string(outside) +
-                           " selected file(s) were outside the project folder "
-                           "and not added";
-        }
     }
     recompute_layout();
 }
@@ -6631,6 +6694,16 @@ void DebuggerSurface::Impl::project_editor_commit_edit() {
     editor.edit_field = -1;
     editor.edit_buffer.clear();
     editor_set_field(field, value);
+    if (field == static_cast<int>(EditorField::Includes)) {
+        for (const std::string& include : editor.draft.include_paths) {
+            const std::string path =
+                portable_path_from_root(editor.location.root, include);
+            if (path_is_external_candidate(path)) {
+                ensure_auto_external_entries(editor.draft, editor.location.root,
+                                             {path});
+            }
+        }
+    }
     (void)project_editor_validate();
     recompute_layout();
 }
@@ -6830,7 +6903,7 @@ void DebuggerSurface::Impl::project_editor_add_sources() {
     }
     std::vector<std::string> files;
     std::string error;
-    if (!host->choose_source_files_dialog(files, error)) {
+    if (!host->choose_source_files_dialog(files, error, editor.location.root)) {
         if (!error.empty()) {
             editor.error = error;
             recompute_layout();
@@ -6846,7 +6919,7 @@ void DebuggerSurface::Impl::project_editor_add_folder() {
     }
     std::string folder;
     std::string error;
-    if (!host->choose_folder_dialog(folder, error)) {
+    if (!host->choose_folder_dialog(folder, error, editor.location.root)) {
         if (!error.empty()) {
             editor.error = error;
             recompute_layout();
@@ -6866,12 +6939,11 @@ DebuggerSurface::Impl::project_editor_plan_files(
     PendingSourceAdd plan;
     for (const std::string& file : files) {
         std::string relative =
-            relative_path_from_root(editor.location.root, file);
+            portable_path_from_root(editor.location.root, file);
         if (relative.empty()) {
             ++plan.unrepresentable;
             continue;
         }
-        relative = project::normalize_relative_path(relative);
         if (relative.empty()) {
             continue;
         }
@@ -6880,7 +6952,7 @@ DebuggerSurface::Impl::project_editor_plan_files(
             ++plan.unsupported;
             continue;
         }
-        const bool outside = relative_path_escapes_root(relative);
+        const bool outside = path_is_external_candidate(relative);
         const bool covered =
             !outside ||
             external_entry_covers(editor.draft, editor.location.root, relative);
@@ -6937,15 +7009,7 @@ void DebuggerSurface::Impl::project_editor_stage_sources(PendingSourceAdd plan,
         recompute_layout();
         return;
     }
-    if (!plan.external_paths.empty()) {
-        editor.external_prompt = ExternalPromptState{};
-        editor.external_prompt.open = true;
-        editor.external_prompt.kind = ExternalPromptState::Kind::AddReason;
-        editor.external_prompt.pending = std::move(plan);
-        recompute_layout();
-        return;
-    }
-    project_editor_apply_pending_sources(plan, "");
+    project_editor_apply_pending_sources(plan, std::string(kAutoExternalReason));
 }
 
 void DebuggerSurface::Impl::project_editor_apply_pending_sources(
@@ -6966,8 +7030,7 @@ void DebuggerSurface::Impl::project_editor_apply_pending_sources(
     for (const std::string& path : plan.external_paths) {
         bool known = false;
         for (const project::ExternalEntry& entry : editor.draft.external) {
-            if (!project::is_absolute_path(entry.path) &&
-                project::normalize_relative_path(entry.path) == path) {
+            if (external_entry_matches_exact_path(entry, path)) {
                 known = true;
                 break;
             }
@@ -7292,22 +7355,14 @@ void DebuggerSurface::Impl::project_editor_add_object() {
     }
     std::string file;
     std::string error;
-    if (!host->choose_source_file_dialog(file, error)) {
+    if (!host->choose_source_file_dialog(file, error, editor.location.root)) {
         if (!error.empty()) {
             editor.error = error;
             recompute_layout();
         }
         return;
     }
-    std::string relative = relative_to_root(editor.location.root, file);
-    if (relative.empty()) {
-        editor.error = "\"" + host_path(file) +
-                       "\" is outside the project root; external custom objects "
-                       "need an explicit external entry";
-        recompute_layout();
-        return;
-    }
-    relative = project::normalize_relative_path(relative);
+    std::string relative = portable_path_from_root(editor.location.root, file);
     if (relative.empty()) {
         return;
     }
@@ -7317,6 +7372,13 @@ void DebuggerSurface::Impl::project_editor_add_object() {
         editor.error = "custom objects: \"" + relative + "\" is already listed";
         recompute_layout();
         return;
+    }
+    if (path_is_external_candidate(relative) &&
+        !external_entry_covers(editor.draft, editor.location.root, relative)) {
+        editor.draft.external.push_back(
+            project::ExternalEntry{relative, std::string(kAutoExternalReason)});
+        editor.external_cursor =
+            static_cast<int>(editor.draft.external.size()) - 1;
     }
     editor.draft.custom_objects.push_back(relative);
     editor.object_cursor =
@@ -7448,7 +7510,7 @@ void DebuggerSurface::Impl::project_editor_confirm_save_as() {
         project_editor_sync_multi();
         std::string root;
         std::string pick_error;
-        if (!host->choose_folder_dialog(root, pick_error)) {
+        if (!host->choose_folder_dialog(root, pick_error, editor.location.root)) {
             editor.save_as.open = false;
             if (!pick_error.empty()) {
                 editor.error = pick_error;
@@ -7540,7 +7602,7 @@ void DebuggerSurface::Impl::project_editor_confirm_save_as() {
     }
     std::string root;
     std::string pick_error;
-    if (!host->choose_folder_dialog(root, pick_error)) {
+    if (!host->choose_folder_dialog(root, pick_error, editor.location.root)) {
         editor.save_as.open = false;
         if (!pick_error.empty()) {
             editor.error = pick_error;
@@ -7657,7 +7719,7 @@ void DebuggerSurface::Impl::project_editor_confirm_save_as_multi() {
     }
     std::string root;
     std::string pick_error;
-    if (!host->choose_folder_dialog(root, pick_error)) {
+    if (!host->choose_folder_dialog(root, pick_error, editor.location.root)) {
         editor.save_as.open = false;
         if (!pick_error.empty()) {
             editor.error = pick_error;

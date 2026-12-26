@@ -3538,19 +3538,8 @@ KRDBG_TEST(surface_project_editor_sources_multiselect_add_remove_reorder) {
         outside.child("external.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
     CHECK_EQ(scene.host.choose_source_files_calls, 1);
-    // Out-of-root files are staged behind a required reason prompt: nothing is
-    // added until the reason is confirmed.
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
-    CHECK_EQ(scene.surface->project_editor_external_source_count(), 0);
-    scene.send_key(key::Enter);
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
-          std::string::npos);
-    for (char character : std::string("shared target runtime")) {
-        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
-    }
-    scene.send_key(key::Enter);
+    // All three are added immediately; the outside file gets an auto-created
+    // external entry and no reason prompt is shown.
     CHECK(!scene.surface->project_editor_external_prompt_visible());
     CHECK_EQ(scene.surface->project_editor_source_count(), 6);
     CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
@@ -3562,7 +3551,7 @@ KRDBG_TEST(surface_project_editor_sources_multiselect_add_remove_reorder) {
                path.compare(path.size() - 12, 12, "external.cpp") == 0;
     }));
     CHECK(scene.surface->project_editor_external_source_rows()[0].find(
-              "shared target runtime") != std::string::npos);
+              "Selected from outside the project folder") != std::string::npos);
     CHECK_EQ(scene.surface->project_editor_selected_sources().size(), 3U);
 
     // Bulk REMOVE SELECTED removes both newly added rows at once.
@@ -3636,23 +3625,9 @@ KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
     scene.host.chosen_source_files = {outside.child("shared.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
     CHECK_EQ(scene.host.choose_source_files_calls, 1);
-    // Nothing is added until the required reason is entered.
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    CHECK_EQ(scene.surface->project_editor_source_count(), 1);
-    CHECK_EQ(scene.surface->project_editor_external_source_count(), 0);
-    scene.send_key(key::Enter);
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
-          std::string::npos);
-    // Whitespace-only text is still not a reason.
-    type_external_prompt(scene, "   ");
-    scene.send_key(key::Enter);
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    CHECK(scene.surface->project_editor_external_prompt_error().find("reason") !=
-          std::string::npos);
-    // A reason is trimmed and saved with the sources path's explicit entry.
-    replace_external_prompt(scene, "  shared KR232 runtime  ");
-    scene.send_key(key::Enter);
+    CHECK_EQ(scene.host.choose_source_files_directory, fixture.location.root);
+    // The outside source is added immediately with an auto-created, editable
+    // external entry; no reason prompt is shown.
     CHECK(!scene.surface->project_editor_external_prompt_visible());
     CHECK_EQ(scene.surface->project_editor_source_count(), 2);
     CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
@@ -3660,7 +3635,8 @@ KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
         scene.surface->project_editor_external_source_rows();
     CHECK_EQ(rows.size(), 1U);
     CHECK(rows[0].find("shared.cpp") != std::string::npos);
-    CHECK(rows[0].find("shared KR232 runtime") != std::string::npos);
+    CHECK(rows[0].find("Selected from outside the project folder") !=
+          std::string::npos);
     CHECK(scene.surface->project_editor_dirty());
     CHECK(scene.surface->project_editor_error().empty());
 
@@ -3676,7 +3652,8 @@ KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
     CHECK(external_source.rfind("../", 0) == 0);
     CHECK_EQ(saved.external.size(), 1U);
     CHECK_EQ(saved.external[0].path, external_source);
-    CHECK_EQ(saved.external[0].reason, std::string("shared KR232 runtime"));
+    CHECK_EQ(saved.external[0].reason,
+             std::string("Selected from outside the project folder"));
 
     // The document round-trips through the shared loader with the same source
     // and external entry.
@@ -3686,8 +3663,8 @@ KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
     CHECK_EQ(loaded.project.sources, saved.sources);
     CHECK_EQ(loaded.project.external, saved.external);
 
-    // Selecting the same outside file again is a duplicate: no prompt, no
-    // second source row and no second external entry.
+    // Selecting the same outside file again is a duplicate: no second source
+    // row and no second external entry.
     scene.host.chosen_source_files = {outside.child("shared.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
     CHECK(!scene.surface->project_editor_external_prompt_visible());
@@ -3696,30 +3673,25 @@ KRDBG_TEST(surface_project_editor_external_sources_add_and_save) {
     CHECK(scene.surface->project_editor_error().find("already listed") !=
           std::string::npos);
 
-    // Cancelling the reason prompt discards the whole pending add.
+    // A second outside file gets its own exact-file entry automatically.
     outside.write("other.cpp", "int other() { return 3; }\n");
     scene.host.chosen_source_files = {outside.child("other.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    click_rect(scene,
-               scene.surface->layout().project_editor_external_prompt_cancel);
     CHECK(!scene.surface->project_editor_external_prompt_visible());
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
-    CHECK(!scene.surface->project_editor_dirty());
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 2);
+    CHECK(scene.surface->project_editor_dirty());
 
-    // ADD FOLDER outside the root uses the same staged reason flow.
+    // ADD FOLDER outside the root adds each supported file with its own entry.
     outside.write("folder/inner.cpp", "int inner() { return 4; }\n");
     scene.host.choose_folder_ok = true;
     scene.host.chosen_folder = outside.child("folder");
     click_rect(scene, scene.surface->layout().project_editor_add_folder);
     CHECK_EQ(scene.host.choose_folder_calls, 1);
-    CHECK(scene.surface->project_editor_external_prompt_visible());
-    type_external_prompt(scene, "shared folder source");
-    scene.send_key(key::Enter);
+    CHECK_EQ(scene.host.choose_folder_directory, fixture.location.root);
     CHECK(!scene.surface->project_editor_external_prompt_visible());
-    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
-    CHECK_EQ(scene.surface->project_editor_external_source_count(), 2);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 4);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 3);
 }
 
 KRDBG_TEST(surface_project_editor_external_sources_edit_remove_validate) {
@@ -3733,8 +3705,7 @@ KRDBG_TEST(surface_project_editor_external_sources_edit_remove_validate) {
     scene.host.choose_source_files_ok = true;
     scene.host.chosen_source_files = {outside.child("shared.cpp")};
     click_rect(scene, scene.surface->layout().project_editor_add_files);
-    type_external_prompt(scene, "initial reason");
-    scene.send_key(key::Enter);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
     CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
     click_rect(scene, scene.surface->layout().project_editor_save);
     CHECK(!scene.surface->project_editor_dirty());
@@ -3810,6 +3781,63 @@ KRDBG_TEST(surface_project_editor_external_sources_edit_remove_validate) {
     CHECK(scene.host.saved_projects.back().external.empty());
 }
 
+KRDBG_TEST(surface_project_editor_external_include_and_object_auto_entries) {
+    using namespace krdbg::platform;
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    SurfaceTempDir outside;
+    outside.write("prebuilt/trace.kro", "not a real object\n");
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+
+    // A typed outside include path gets its own entry with the generated reason.
+    CHECK(!scene.surface->layout().project_editor_includes.empty());
+    replace_editor_field(scene, scene.surface->layout().project_editor_includes,
+                         "../shared/include");
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+    CHECK(scene.surface->project_editor_external_source_rows()[0].find(
+              "../shared/include") != std::string::npos);
+    CHECK(scene.surface->project_editor_external_source_rows()[0].find(
+              "Selected from outside the project folder") != std::string::npos);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    CHECK(scene.surface->project_editor_error().empty());
+    CHECK(scene.surface->project_editor_dirty());
+
+    // Re-entering the same include path does not duplicate its entry.
+    replace_editor_field(scene, scene.surface->layout().project_editor_includes,
+                         "../shared/include");
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 1);
+
+    // ADD OBJECT outside the root also creates an exact-file entry automatically.
+    click_editor_anchor(scene, 2);
+    scene.host.choose_source_file_ok = true;
+    scene.host.chosen_source_file = outside.child("prebuilt/trace.kro");
+    click_rect(scene, scene.surface->layout().project_editor_add_object);
+    CHECK_EQ(scene.surface->project_editor_external_source_count(), 2);
+    CHECK(!scene.surface->project_editor_external_prompt_visible());
+    const std::vector<std::string> objects =
+        scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects.size(), 1U);
+    CHECK(objects[0].rfind("../", 0) == 0);
+    CHECK(objects[0].find("trace.kro") != std::string::npos);
+    CHECK(scene.surface->project_editor_error().empty());
+
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(scene.surface->project_editor_error().empty());
+    const krdbg::project::Project saved = scene.host.saved_projects.back();
+    CHECK_EQ(saved.external.size(), 2U);
+    CHECK(std::find(saved.external.begin(), saved.external.end(),
+                    krdbg::project::ExternalEntry{
+                        "../shared/include",
+                        "Selected from outside the project folder"}) !=
+          saved.external.end());
+    CHECK(std::find(saved.external.begin(), saved.external.end(),
+                    krdbg::project::ExternalEntry{
+                        objects[0],
+                        "Selected from outside the project folder"}) !=
+          saved.external.end());
+}
+
 KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
     using namespace krdbg::platform;
     EditorFixture fixture;
@@ -3854,6 +3882,7 @@ KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
     scene.host.chosen_source_file = fixture.root() + "/objects/trace.kro";
     click_rect(scene, scene.surface->layout().project_editor_add_object);
     CHECK_EQ(scene.host.choose_source_file_calls, 1);
+    CHECK_EQ(scene.host.choose_source_file_directory, fixture.location.root);
     std::vector<std::string> objects =
         scene.surface->project_editor_custom_object_rows();
     CHECK_EQ(objects.size(), 1U);
@@ -4578,6 +4607,8 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     directory.write("main.cpp", "int main() { return 0; }\n");
     directory.write("lib/util.c", "int util(void) { return 0; }\n");
     directory.write("assets/readme.txt", "not a source\n");
+    SurfaceTempDir outside;
+    outside.write("external.cpp", "int external_unit() { return 7; }\n");
     const std::string root =
         krdbg::project::canonical_project_root(directory.text());
     krdbg::test::TestScene scene(false);
@@ -4631,11 +4662,13 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     // files the host multi-select returned.
     scene.host.choose_source_files_ok = true;
     scene.host.chosen_source_files = {root + "/main.cpp",
-                                      root + "/lib/util.c"};
+                                      root + "/lib/util.c",
+                                      outside.child("external.cpp")};
     click_rect(scene, scene.surface->layout().wizard_add_files);
     CHECK_EQ(scene.host.choose_source_files_calls, 1);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
+    CHECK_EQ(scene.host.choose_source_files_directory, root);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
     // The review block names the target and its extension.
     const std::vector<std::string> review = scene.surface->project_wizard_review();
     CHECK(std::any_of(review.begin(), review.end(),
@@ -4648,7 +4681,7 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
                       }));
     // Excluding one source updates the row and count.
     click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 1);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
 
     // CREATE writes the v2 target-extension document and opens the editor with
     // the Build card visible (section 4, scrolled to it).
@@ -4666,6 +4699,14 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     CHECK(std::filesystem::exists(scene.host.opened_location.file));
     CHECK(!std::filesystem::exists(root + "/project.krproj"));
     CHECK_EQ(scene.surface->project_editor_error(), std::string());
+    const krdbg::project::Project& created = scene.host.saved_projects.back();
+    CHECK_EQ(created.external.size(), 1U);
+    CHECK(created.external[0].path.rfind("../", 0) == 0);
+    CHECK(created.external[0].path.find("external.cpp") != std::string::npos);
+    CHECK_EQ(created.external[0].reason,
+             std::string("Selected from outside the project folder"));
+    CHECK(std::find(created.sources.begin(), created.sources.end(),
+                    created.external[0].path) != created.sources.end());
 }
 
 KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
@@ -5241,17 +5282,20 @@ KRDBG_TEST(surface_new_project_wizard_choose_folder_does_not_scan_and_add_files_
     CHECK(scene.surface->project_wizard_error().find("already listed") !=
           std::string::npos);
 
-    // Outside-root picks are refused (the list is unchanged).
+    // Outside-root picks are accepted as project-relative ../ sources.
     scene.host.chosen_source_files = {outside.child("external.cpp")};
     click_rect(scene, scene.surface->layout().wizard_add_files);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
-    CHECK(scene.surface->project_wizard_error().find("outside the project folder") !=
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
+    CHECK_EQ(scene.surface->project_wizard_error(), std::string());
+    CHECK(scene.surface->project_wizard_source_rows()[2].rfind("[x] ../", 0) == 0);
+    CHECK(scene.surface->project_wizard_source_rows()[2].find("external.cpp") !=
           std::string::npos);
 
     // Unsupported extensions are refused (the target catalog decides).
     scene.host.chosen_source_files = {first_root + "/assets/readme.txt"};
     click_rect(scene, scene.surface->layout().wizard_add_files);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
     CHECK(scene.surface->project_wizard_error().find("extension") !=
           std::string::npos);
 
@@ -5259,15 +5303,15 @@ KRDBG_TEST(surface_new_project_wizard_choose_folder_does_not_scan_and_add_files_
     scene.host.chosen_source_files = {first_root + "/main.cpp",
                                       first_root + "/third.cpp"};
     click_rect(scene, scene.surface->layout().wizard_add_files);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 4U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 4);
     CHECK_EQ(scene.surface->project_wizard_error(), std::string());
-    CHECK_EQ(scene.surface->project_wizard_source_rows()[2],
+    CHECK_EQ(scene.surface->project_wizard_source_rows()[3],
              std::string("[x] third.cpp"));
     // Row click toggles selection without removing the row.
-    click_rect(scene, scene.surface->layout().wizard_source_rows[2]);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
-    CHECK_EQ(scene.surface->project_wizard_source_rows()[2],
+    click_rect(scene, scene.surface->layout().wizard_source_rows[3]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
+    CHECK_EQ(scene.surface->project_wizard_source_rows()[3],
              std::string("[ ] third.cpp"));
 
     // Changing the folder on PROJECT clears the relative sources of the old

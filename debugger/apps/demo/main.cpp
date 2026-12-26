@@ -1547,31 +1547,38 @@ public:
 
     // The editor's pickers start where the project lives. A cancelled dialog is
     // a false with an empty error, like OPEN PROJECT's picker.
-    bool choose_folder_dialog(std::string& folder,
-                              std::string& error) override {
+    bool choose_folder_dialog(std::string& folder, std::string& error,
+                              std::string_view initial_directory = {}) override {
         (void)error;
-        return krdbg::platform::open_folder_dialog(folder, project_directory_);
+        return krdbg::platform::open_folder_dialog(
+            folder, initial_directory.empty() ? project_directory_
+                                               : std::string(initial_directory));
     }
     // ADD OBJECT…: a single-file, all-files-friendly picker. An empty target
     // produces the all-files default row so `.o`/`.kro` objects are selectable.
-    bool choose_source_file_dialog(std::string& file,
-                                   std::string& error) override {
+    bool choose_source_file_dialog(std::string& file, std::string& error,
+                                   std::string_view initial_directory = {}) override {
         (void)error;
-        return krdbg::platform::open_file_dialog(file, project_directory_,
-                                                 {});
+        return krdbg::platform::open_file_dialog(
+            file, initial_directory.empty() ? project_directory_
+                                            : std::string(initial_directory),
+            {});
     }
     // ADD FILES… / the wizard's source step: the platform multi-select picker
     // filtered for the active target's source extensions. `files` is replaced in
     // picker order; a cancelled or unavailable picker leaves it untouched.
     bool choose_source_files_dialog(std::vector<std::string>& files,
-                                    std::string& error) override {
+                                    std::string& error,
+                                    std::string_view initial_directory = {}) override {
         error.clear();
         const std::string editor_target =
             opened_project_.has_value() ? opened_project_->target
                                         : active_target_;
         std::vector<std::string> picked;
-        if (!krdbg::platform::open_files_dialog(project_directory_,
-                                                editor_target, picked, error)) {
+        if (!krdbg::platform::open_files_dialog(
+                initial_directory.empty() ? project_directory_
+                                          : std::string(initial_directory),
+                editor_target, picked, error)) {
             return false;
         }
         if (picked.empty()) {

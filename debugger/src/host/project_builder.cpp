@@ -169,6 +169,23 @@ void append_compile_arguments(std::vector<std::string>& argv,
     argv.push_back(object.generic_string());
 }
 
+// A compiler input path that is safe and stable for debug records. Commands run
+// with the project root as their working directory: a project-relative ../ path
+// is passed as written so KDBG records the same portable spelling, while an
+// absolute path (another drive) stays absolute. In-root inputs keep the
+// existing absolute form, which --source-root rewrites to a relative record.
+std::string compile_path_argument(std::string_view root, std::string_view path) {
+    const std::string normalized = pm::normalize_relative_path(path);
+    if (pm::is_absolute_path(path)) {
+        return pm::resolve_relative_path(root, path);
+    }
+    if (normalized == ".." ||
+        (normalized.size() >= 3 && normalized.substr(0, 3) == "../")) {
+        return normalized;
+    }
+    return pm::resolve_relative_path(root, normalized);
+}
+
 void add_compile_command(ProjectBuildPlan& plan,
                          const std::vector<std::string>& prefix,
                          const fs::path& source, const fs::path& object,
@@ -943,14 +960,19 @@ struct CompileContext {
     bool listings = false;
     std::vector<std::string> includes;
     std::string root;
+    bool record_absolute_paths = false;
 };
 
 std::vector<std::string> prefix_for(
     const CompileContext& context, bool far_calls,
     const std::vector<std::string>& flags = {}) {
+    std::vector<std::string> extra = flags;
+    if (context.record_absolute_paths) {
+        extra.push_back("--record-absolute-paths");
+    }
     return compile_prefix(context.paths, context.target,
                           context.project.optimization, context.project.defines,
-                          context.includes, far_calls, flags);
+                          context.includes, far_calls, extra);
 }
 
 // Adds one catalog item's units to `inputs` in item order, compiling the source
@@ -1104,9 +1126,9 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     compile.target = target;
     compile.listings = options.listings.value_or(effective.listings);
     compile.root = root;
+    compile.record_absolute_paths = !effective.external.empty();
     for (const std::string& include : effective.include_paths) {
-        compile.includes.push_back(
-            pm::resolve_relative_path(root, include));
+        compile.includes.push_back(compile_path_argument(root, include));
     }
 
     // Resolve the selected catalog items in catalog order: runtime items first,
@@ -1163,22 +1185,26 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     // 2. User sources in document order. A `.s` project source is assembled by
     // krld as a direct link input, as it always was.
     for (const std::string& source : effective.sources) {
-        const std::string unit = pm::normalize_relative_path(source);
+        const std::string unit =
+            pm::is_absolute_path(source)
+                ? pm::resolve_relative_path(root, source)
+                : pm::normalize_relative_path(source);
         if (!unit.empty()) {
             plan.units.push_back(unit);
         }
     }
     for (const std::string& unit : plan.units) {
         const fs::path source = resolve_path(root, unit);
+        const fs::path compile_source = fs::path(compile_path_argument(root, unit));
         if (source.extension() == ".s") {
-            plan.unit_inputs.push_back(source.generic_string());
+            plan.unit_inputs.push_back(compile_source.generic_string());
             continue;
         }
         const std::string stem = unique_name(unit_stem(unit), used_names);
         const fs::path object = object_directory / (stem + ".kro");
         const fs::path listing = object_directory / (stem + ".lst");
         add_compile_command(plan, prefix_for(compile, effective.far_calls),
-                            source, object, listing, unit, compile.listings);
+                            compile_source, object, listing, unit, compile.listings);
         plan.unit_inputs.push_back(object.generic_string());
     }
 
@@ -1316,7 +1342,7 @@ bool check_compile_inputs(const ProjectBuildPlan& plan, const std::string& root,
         }
     }
     for (const std::string& source : plan.compile_sources) {
-        if (!fs::exists(fs::path(source), code) || code) {
+        if (!fs::exists(resolve_path(root, source), code) || code) {
             error = "compile input is not installed at " + source;
             return false;
         }
@@ -1480,8 +1506,9 @@ bool retry_with_fallback(const ToolchainPaths& paths,
     compile.target = target;
     compile.listings = listings;
     compile.root = root;
+    compile.record_absolute_paths = !project.external.empty();
     for (const std::string& include : project.include_paths) {
-        compile.includes.push_back(pm::resolve_relative_path(root, include));
+        compile.includes.push_back(compile_path_argument(root, include));
     }
 
     const fs::path runtime_directory = plan.build_directory / "runtime";
@@ -1607,8 +1634,9 @@ bool retry_with_fallback(const ToolchainPaths& paths,
     std::vector<std::string> wide_units;
     for (const std::string& unit : plan.units) {
         const fs::path source = resolve_path(root, unit);
+        const fs::path compile_source = fs::path(compile_path_argument(root, unit));
         if (source.extension() == ".s") {
-            wide_units.push_back(source.generic_string());
+            wide_units.push_back(compile_source.generic_string());
             continue;
         }
         const fs::path object = planned_object(object_directory, unit);
@@ -1618,7 +1646,7 @@ bool retry_with_fallback(const ToolchainPaths& paths,
                 unit + "\"";
             return false;
         }
-        if (!compile_unit(source, object, wide, {}, unit)) {
+        if (!compile_unit(compile_source, object, wide, {}, unit)) {
             return false;
         }
         wide_units.push_back(object.generic_string());

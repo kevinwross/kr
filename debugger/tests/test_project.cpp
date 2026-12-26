@@ -915,7 +915,21 @@ KRDBG_TEST(project_v2_validates_source_paths_and_external_entries) {
           "sources": ["C:/outside/main.cpp"]
         })json",
                                      project, diagnostics));
-        CHECK(has_code(diagnostics, pm::DiagnosticCode::AbsolutePath));
+        CHECK(has_code(diagnostics, pm::DiagnosticCode::PathEscapesRoot));
+    }
+    // Absolute source covered by an absolute external entry (another drive).
+    {
+        pm::Diagnostics diagnostics;
+        pm::Project project;
+        CHECK(pm::project_from_json(R"json({
+          "format": "krproj", "version": 2, "target": "kr232",
+          "sources": ["C:/outside/main.cpp"],
+          "external": [{"path": "C:/outside", "reason": "other drive"}]
+        })json",
+                                    catalog, project, diagnostics));
+        CHECK(!diagnostics.has_errors());
+        CHECK(has_code(diagnostics, pm::DiagnosticCode::ExternalPathUsed));
+        CHECK_EQ(project.sources.front(), std::string("C:/outside/main.cpp"));
     }
     // Escaping source without an external declaration.
     {
