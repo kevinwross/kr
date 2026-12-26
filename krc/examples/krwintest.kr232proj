@@ -6,7 +6,8 @@
   "description": "Testing krwin",
   "build_root": ".krdbg/build",
   "sources": [
-    "krwintest.cpp"
+    "krwintest.cpp",
+    "../targets/common/krwin.cpp"
   ],
   "optimization": "-O2",
   "listings": false,
