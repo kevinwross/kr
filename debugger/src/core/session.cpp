@@ -69,6 +69,95 @@ std::string aggregate_value(const TypeInfo* type) {
                : "{...}";
 }
 
+// Expand a stored value (a variable slot, member bytes, array element or
+// pointee bytes) to its children. Arrays and pointers are followed here so the
+// same tree can be walked recursively: a struct's pointer field shows "*",
+// whose children are the pointed-to aggregate's fields.
+std::vector<MemberView> expand_stored_members(
+    const DebugInfo& info, const IDebugTarget& target, TypeId type_id,
+    std::span<const std::uint8_t> storage, bool little_endian) {
+    const TypeInfo* type = detail::find_type(info, type_id);
+    if (type == nullptr) {
+        return {};
+    }
+    if (type->kind == TypeKind::Array) {
+        const TypeInfo* element = detail::find_type(info, type->element);
+        const std::size_t element_size = element != nullptr ? element->size : 0;
+        if (element_size == 0) {
+            return {};
+        }
+        std::vector<MemberView> result;
+        for (std::uint64_t index = 0; index < type->element_count; ++index) {
+            const std::size_t offset =
+                static_cast<std::size_t>(index) * element_size;
+            if (offset > storage.size() ||
+                element_size > storage.size() - offset) {
+                break;
+            }
+            MemberView member;
+            member.name = "[" + std::to_string(index) + "]";
+            member.type = type->element;
+            member.type_name = element->name;
+            const auto element_bytes =
+                storage.subspan(offset, element_size);
+            const bool pointer = element->kind == TypeKind::Pointer;
+            if (is_aggregate(element) || pointer) {
+                member.value =
+                    is_aggregate(element)
+                        ? aggregate_value(element)
+                        : detail::format_scalar(element, element_bytes,
+                                                little_endian);
+                const TypeInfo* pointee =
+                    pointer ? detail::find_type(info, element->element)
+                            : nullptr;
+                const bool pointer_children =
+                    pointer && pointee != nullptr &&
+                    (is_aggregate(pointee) ||
+                     pointee->kind == TypeKind::Pointer) &&
+                    bytes_to_uint(element_bytes, little_endian) != 0;
+                if (is_aggregate(element) || pointer_children) {
+                    member.has_children = true;
+                    member.storage.assign(element_bytes.begin(),
+                                          element_bytes.end());
+                }
+            } else {
+                member.value = detail::format_scalar(
+                    element, element_bytes, little_endian);
+            }
+            result.push_back(std::move(member));
+        }
+        return result;
+    }
+    if (type->kind == TypeKind::Pointer) {
+        const TypeInfo* element = detail::find_type(info, type->element);
+        if (element == nullptr || element->size == 0) {
+            return {};
+        }
+        const std::uint64_t address = bytes_to_uint(storage, little_endian);
+        std::vector<std::uint8_t> pointed(element->size);
+        if (!target.read_memory(address, pointed)) {
+            return {};
+        }
+        MemberView member;
+        member.name = "*";
+        member.type = type->element;
+        member.type_name = element->name;
+        if (is_aggregate(element) || element->kind == TypeKind::Pointer) {
+            member.value =
+                is_aggregate(element)
+                    ? aggregate_value(element)
+                    : detail::format_scalar(element, pointed, little_endian);
+            member.has_children = true;
+            member.storage.assign(pointed.begin(), pointed.end());
+        } else {
+            member.value =
+                detail::format_scalar(element, pointed, little_endian);
+        }
+        return {std::move(member)};
+    }
+    return detail::expand_members(info, type_id, storage, little_endian);
+}
+
 bool same_location(const Location& left, const Location& right) {
     if (left.kind != right.kind) {
         return false;
@@ -307,6 +396,16 @@ struct DebugSession::Impl {
                 view.pointer_target = bytes_to_uint(storage, little_endian);
                 view.has_pointer_target = true;
                 const TypeInfo* element = detail::find_type(debug, type->element);
+                if (element != nullptr && view.pointer_target != 0 &&
+                    (element->kind == TypeKind::Struct ||
+                     element->kind == TypeKind::Union ||
+                     element->kind == TypeKind::Array ||
+                     element->kind == TypeKind::Pointer)) {
+                    // A pointer to an aggregate (or to another pointer) is a
+                    // tree node: expanding it reads the pointee through the
+                    // synthetic "*" member.
+                    view.has_children = true;
+                }
                 if (detail::is_char_like(element)) {
                     char_text = detail::read_c_string(*target, view.pointer_target);
                     char_pointer = true;
@@ -991,8 +1090,8 @@ std::vector<MemberView> DebugSession::members(const MemberView& member) const {
     }
     const bool little_endian =
         impl_->target->layout(impl_->target->current_context()).little_endian;
-    return detail::expand_members(info(), member.type, member.storage,
-                                  little_endian);
+    return expand_stored_members(info(), *impl_->target, member.type,
+                                 member.storage, little_endian);
 }
 
 std::vector<MemberView> DebugSession::members(const VariableView& variable) const {
@@ -1009,70 +1108,8 @@ std::vector<MemberView> DebugSession::members(const VariableView& variable) cons
     }
     const bool little_endian =
         impl_->target->layout(impl_->target->current_context()).little_endian;
-    const TypeInfo* type = detail::find_type(info(), variable.type);
-    if (type == nullptr) {
-        return {};
-    }
-    if (type->kind == TypeKind::Array) {
-        const TypeInfo* element = detail::find_type(info(), type->element);
-        const std::size_t element_size = element != nullptr ? element->size : 0;
-        if (element_size == 0) {
-            return {};
-        }
-        std::vector<MemberView> result;
-        for (std::uint64_t index = 0; index < type->element_count; ++index) {
-            const std::size_t offset =
-                static_cast<std::size_t>(index) * element_size;
-            if (offset > storage.size() ||
-                element_size > storage.size() - offset) {
-                break;
-            }
-            MemberView member;
-            member.name = "[" + std::to_string(index) + "]";
-            member.type = type->element;
-            member.type_name = element->name;
-            const auto element_bytes = std::span<const std::uint8_t>(storage)
-                                           .subspan(offset, element_size);
-            if (is_aggregate(element)) {
-                member.value = aggregate_value(element);
-                // The bytes are what members(MemberView) expands; without them an
-                // array of structs shows childless elements.
-                member.storage.assign(element_bytes.begin(), element_bytes.end());
-                member.has_children = true;
-            } else {
-                member.value =
-                    detail::format_scalar(element, element_bytes, little_endian);
-            }
-            result.push_back(std::move(member));
-        }
-        return result;
-    }
-    if (type->kind == TypeKind::Pointer) {
-        const TypeInfo* element = detail::find_type(info(), type->element);
-        if (element == nullptr || element->size == 0) {
-            return {};
-        }
-        const std::uint64_t address = bytes_to_uint(storage, little_endian);
-        std::vector<std::uint8_t> pointed(element->size);
-        if (!impl_->target->read_memory(address, pointed)) {
-            return {};
-        }
-        MemberView member;
-        member.name = "*";
-        member.type = type->element;
-        member.type_name = element->name;
-        if (is_aggregate(element)) {
-            member.value = aggregate_value(element);
-            member.has_children = true;
-            // members(MemberView) expands these bytes; without them the
-            // pointed-to aggregate advertises children but cannot show them.
-            member.storage.assign(pointed.begin(), pointed.end());
-        } else {
-            member.value = detail::format_scalar(element, pointed, little_endian);
-        }
-        return {std::move(member)};
-    }
-    return detail::expand_members(info(), variable.type, storage, little_endian);
+    return expand_stored_members(info(), *impl_->target, variable.type, storage,
+                                 little_endian);
 }
 
 bool DebugSession::read_memory(std::uint64_t address,

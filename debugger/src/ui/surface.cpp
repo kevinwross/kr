@@ -1888,6 +1888,11 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] std::uint64_t disassembly_code_digest(std::uint64_t begin,
                                                         std::uint64_t end) const;
     [[nodiscard]] std::uint64_t disasm_address_at(int viewport_row) const;
+    struct DisasmColumns {
+        int mnemonic_x = 0;
+        int comment_x = 0;
+    };
+    [[nodiscard]] DisasmColumns disasm_columns(const Rect& rect) const;
     int selected_frame = 0;
     struct StateEdit {
         bool active = false;
@@ -2901,6 +2906,41 @@ std::uint64_t DebuggerSurface::Impl::disasm_address_at(int viewport_row) const {
     return disasm_entries[static_cast<std::size_t>(index)].address;
 }
 
+DebuggerSurface::Impl::DisasmColumns
+DebuggerSurface::Impl::disasm_columns(const Rect& rect) const {
+    int max_bytes = 4;
+    for (const DisasmEntry& entry : disasm_entries) {
+        if (entry.valid) {
+            max_bytes = std::max(
+                max_bytes,
+                std::min(8, static_cast<int>(entry.instruction.length)));
+        }
+    }
+    const bool grouped = max_bytes > 4;
+    const std::string byte_field =
+        grouped ? "00000000 00000000" : "00 00 00 00 ";
+    const int byte_x = rect.x + 104;
+    const int mnemonic_x =
+        byte_x + Canvas::text_width(byte_field, FontRole::MonoSmall) + 8;
+    int max_instruction_width = 0;
+    for (const DisasmEntry& entry : disasm_entries) {
+        if (entry.valid) {
+            max_instruction_width = std::max(
+                max_instruction_width,
+                Canvas::text_width(entry.instruction.mnemonic + " " +
+                                       entry.instruction.operands,
+                                   FontRole::MonoSmall));
+        }
+    }
+    constexpr int comment_space = 96;
+    const int comment_x =
+        mnemonic_x +
+        std::max(40, std::min(max_instruction_width + 12,
+                              std::max(40, rect.x + rect.width - mnemonic_x -
+                                               comment_space - 8)));
+    return DisasmColumns{mnemonic_x, comment_x};
+}
+
 void DebuggerSurface::Impl::update_scroll(SurfacePanel panel) const {
     if (panel == SurfacePanel::None) {
         return;
@@ -3469,6 +3509,8 @@ DebuggerSurface::Impl::variable_rows() const {
     }
 
     std::function<void(const VariableView&, int, bool, const std::string&)> append;
+    std::function<void(const MemberView&, int, bool, const std::string&)>
+        append_member;
     append = [&](const VariableView& variable, int depth, bool global,
                  const std::string& parent) {
         if (depth > 6) {
@@ -3487,35 +3529,40 @@ DebuggerSurface::Impl::variable_rows() const {
         value.expanded = expanded.count(key) != 0;
         value.global = global;
         value.variable = variable;
+        const bool expandable = value.expandable;
+        const bool is_expanded = value.expanded;
         add(std::move(value));
-        if (!value.expandable || !value.expanded) {
+        if (!expandable || !is_expanded) {
             return;
         }
         for (const MemberView& member : session->members(variable)) {
-            VarRow child;
-            child.depth = depth + 1;
-            child.key = key + "." + member.name;
-            child.text = member.name + " = " + member.value;
-            child.value = member.value;
-            child.expandable = member.has_children;
-            child.expanded = expanded.count(child.key) != 0;
-            child.member = member;
-            child.has_member = true;
-            child.global = global;
-            add(std::move(child));
-            if (child.expandable && child.expanded) {
-                for (const MemberView& nested : session->members(member)) {
-                    VarRow leaf;
-                    leaf.depth = depth + 2;
-                    leaf.key = child.key + "." + nested.name;
-                    leaf.text = nested.name + " = " + nested.value;
-                    leaf.value = nested.value;
-                    leaf.member = nested;
-                    leaf.has_member = true;
-                    leaf.global = global;
-                    add(std::move(leaf));
-                }
-            }
+            append_member(member, depth + 1, global, key);
+        }
+    };
+    append_member = [&](const MemberView& member, int depth, bool global,
+                        const std::string& parent_key) {
+        if (depth > 10) {
+            return;
+        }
+        const std::string key = parent_key + "." + member.name;
+        VarRow child;
+        child.depth = depth;
+        child.key = key;
+        child.text = member.name + " = " + member.value;
+        child.value = member.value;
+        child.expandable = member.has_children;
+        child.expanded = expanded.count(key) != 0;
+        child.member = member;
+        child.has_member = true;
+        child.global = global;
+        const bool expandable = child.expandable;
+        const bool is_expanded = child.expanded;
+        add(std::move(child));
+        if (!expandable || !is_expanded) {
+            return;
+        }
+        for (const MemberView& nested : session->members(member)) {
+            append_member(nested, depth + 1, global, key);
         }
     };
     for (const VariableView& variable : locals) {
@@ -11802,25 +11849,9 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
     const std::string byte_field =
         grouped ? "00000000 00000000" : "00 00 00 00 ";
     const int byte_x = rect.x + 104;
-    const int mnemonic_x =
-        byte_x + Canvas::text_width(byte_field, FontRole::MonoSmall) + 8;
-    int max_instruction_width = 0;
-    for (const DisasmEntry& entry : disasm_entries) {
-        if (!entry.valid) {
-            continue;
-        }
-        max_instruction_width = std::max(
-            max_instruction_width,
-            Canvas::text_width(entry.instruction.mnemonic + " " +
-                                   entry.instruction.operands,
-                               FontRole::MonoSmall));
-    }
-    const int comment_space = 96;
-    const int comment_x =
-        mnemonic_x +
-        std::max(40, std::min(max_instruction_width + 12,
-                              std::max(40, rect.x + rect.width - mnemonic_x -
-                                               comment_space - 8)));
+    const DisasmColumns columns = disasm_columns(rect);
+    const int mnemonic_x = columns.mnemonic_x;
+    const int comment_x = columns.comment_x;
 
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
     for (int viewport_row = 0; viewport_row < scroll.visible; ++viewport_row) {
@@ -12232,8 +12263,8 @@ std::vector<MemberView> DebuggerSurface::Impl::inspector_members() const {
                          : session->members(inspector_variable);
     // A pointer's direct child is the synthetic "*" pointee. Right-clicking
     // "this : ptr<T>" should show T's members directly, not a dead {...} row.
-    if (!inspector_member && members.size() == 1 &&
-        members.front().name == "*" && members.front().has_children) {
+    if (members.size() == 1 && members.front().name == "*" &&
+        members.front().has_children) {
         return session->members(members.front());
     }
     return members;
@@ -13819,10 +13850,17 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
         update_scroll(SurfacePanel::Disassembly);
         const int row =
             (event.y - (layout.disassembly.y + 28)) / row_height();
-        if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible) {
+        const int row_index =
+            scroll_state(SurfacePanel::Disassembly).offset + row;
+        if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible &&
+            row_index >= 0 &&
+            static_cast<std::size_t>(row_index) < disasm_entries.size()) {
+            const DisasmEntry& entry =
+                disasm_entries[static_cast<std::size_t>(row_index)];
             const std::uint64_t address = disasm_address_at(row);
             InstructionView instruction;
-            if (address != 0 && session->disassemble(address, instruction)) {
+            if (entry.valid && address != 0 &&
+                session->disassemble(address, instruction)) {
                 // The row keeps its symbol comment in its own column; the
                 // tooltip is the shared three-line help: the instruction text
                 // exactly as rendered, its canonical placeholder signature and
@@ -13838,8 +13876,25 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
                 const std::string target_id =
                     active_target.empty() ? session->layout().name
                                           : active_target;
-                text = format_instruction_help(actual, instruction.mnemonic,
-                                               target_id);
+                // The help target is only the mnemonic + arguments text, not
+                // the address, byte columns, symbol comment or empty rest of
+                // the disassembly row.
+                const DisasmColumns columns = disasm_columns(layout.disassembly);
+                const int available =
+                    instruction.comment.empty()
+                        ? layout.disassembly.x + layout.disassembly.width -
+                              columns.mnemonic_x - 8
+                        : columns.comment_x - columns.mnemonic_x - 8;
+                const int target_width = std::min(
+                    Canvas::text_width(actual, FontRole::MonoSmall),
+                    std::max(0, available));
+                const Rect target{columns.mnemonic_x,
+                                  layout.disassembly.y + 28 + row * row_height(),
+                                  target_width, row_height()};
+                if (target.contains(event.x, event.y)) {
+                    text = format_instruction_help(actual, instruction.mnemonic,
+                                                   target_id);
+                }
             }
         }
     } else if (panel == SurfacePanel::Variables) {

@@ -318,6 +318,22 @@ std::vector<MemberView> expand_members(const DebugInfo& info, TypeId type_id,
                     member_type->kind == TypeKind::Union)) {
             view.value = "{...}";
             view.has_children = true;
+        } else if (member_type != nullptr &&
+                   member_type->kind == TypeKind::Pointer) {
+            view.value = format_scalar(member_type, member_bytes, little_endian);
+            const TypeInfo* pointee =
+                find_type(info, member_type->element);
+            const std::uint64_t address =
+                load_bits(member_bytes, little_endian);
+            if (address != 0 && pointee != nullptr &&
+                (pointee->kind == TypeKind::Struct ||
+                 pointee->kind == TypeKind::Union ||
+                 pointee->kind == TypeKind::Array ||
+                 pointee->kind == TypeKind::Pointer)) {
+                // Keep the pointer bytes: members(MemberView) dereferences this
+                // member into the synthetic "*" row (and its children).
+                view.has_children = true;
+            }
         } else {
             view.value = format_scalar(member_type, member_bytes, little_endian);
         }

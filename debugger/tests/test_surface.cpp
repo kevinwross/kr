@@ -1668,9 +1668,13 @@ KRDBG_TEST(surface_instruction_tooltip_is_three_lines_wrapped_and_scroll_aware) 
     const int visible =
         std::max(1, (disassembly.height - 24 - 8) / row_h);
     const int top = disassembly.y + 28;
+    const int mnemonic_x =
+        disassembly.x + 104 +
+        krdbg::Canvas::text_width("00 00 00 00 ", krdbg::FontRole::MonoSmall) +
+        8 + 4;
     int push_row = -1;
     for (int row = 0; row < visible; ++row) {
-        scene.mouse_move(center_x(disassembly), top + row * row_h + 8);
+        scene.mouse_move(mnemonic_x, top + row * row_h + 8);
         if (scene.surface->tooltip_visible() &&
             scene.surface->tooltip_text().rfind("PUSH R7", 0) == 0) {
             push_row = row;
@@ -1683,6 +1687,14 @@ KRDBG_TEST(surface_instruction_tooltip_is_three_lines_wrapped_and_scroll_aware) 
     }
     const int push_y = top + push_row * row_h + 8;
     const std::string raw = scene.surface->tooltip_text();
+    // Address, byte columns and the comment/empty right side are not part of
+    // the instruction's hover target.
+    scene.mouse_move(disassembly.x + 40, push_y);
+    CHECK(!scene.surface->tooltip_visible());
+    scene.mouse_move(disassembly.x + disassembly.width - 10, push_y);
+    CHECK(!scene.surface->tooltip_visible());
+    scene.mouse_move(mnemonic_x, push_y);
+    CHECK(scene.surface->tooltip_visible());
     std::vector<std::string> logical;
     for (std::size_t start = 0;;) {
         const std::size_t newline = raw.find('\n', start);
@@ -1726,7 +1738,7 @@ KRDBG_TEST(surface_instruction_tooltip_is_three_lines_wrapped_and_scroll_aware) 
 
     // A tooltip for the bottom visible row stays fully on screen (flips above
     // the pointer when it would run off the bottom).
-    scene.mouse_move(center_x(disassembly), top + (visible - 1) * row_h + 8);
+    scene.mouse_move(mnemonic_x, top + (visible - 1) * row_h + 8);
     CHECK(scene.surface->tooltip_visible());
     const krdbg::Rect low_box = scene.surface->tooltip_rect();
     CHECK(low_box.y + low_box.height <= scene.surface->height());
@@ -1735,11 +1747,11 @@ KRDBG_TEST(surface_instruction_tooltip_is_three_lines_wrapped_and_scroll_aware) 
 
     // Scroll the disassembly pane; the same pointer row then shows the new
     // instruction's tooltip, not the stale PUSH help.
-    scene.mouse_move(center_x(disassembly), push_y);
+    scene.mouse_move(mnemonic_x, push_y);
     CHECK_EQ(scene.surface->tooltip_text().rfind("PUSH R7", 0), 0);
     CHECK(scene.send_key(krdbg::platform::key::PageDown));
     CHECK(scene.surface->scroll_offset(SurfacePanel::Disassembly) > 0);
-    scene.mouse_move(center_x(disassembly), push_y);
+    scene.mouse_move(mnemonic_x, push_y);
     CHECK(scene.surface->tooltip_visible());
     const std::string after = scene.surface->tooltip_text();
     CHECK(!after.empty());

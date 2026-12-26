@@ -816,6 +816,7 @@ KRDBG_TEST(session_locals_globals_and_members) {
     const VariableView* pointer_view = find_variable(locals, "ptr");
     CHECK(pointer_view != nullptr);
     if (pointer_view != nullptr) {
+        CHECK(pointer_view->has_children);
         const std::vector<krdbg::MemberView> pointed =
             scene.session->members(*pointer_view);
         CHECK_EQ(pointed.size(), 1U);
@@ -848,6 +849,67 @@ KRDBG_TEST(session_locals_globals_and_members) {
     const VariableView* b = find_variable(util_locals, "b");
     CHECK(a != nullptr && a->value == "11");
     CHECK(b != nullptr && b->value == "22");
+}
+
+KRDBG_TEST(session_member_pointer_and_nested_aggregates_expand_recursively) {
+    krdbg::DebugInfo info = krdbg::make_fake_debug_info();
+    krdbg::TypeInfo holder;
+    holder.name = "Holder";
+    holder.size = 4;
+    holder.kind = krdbg::TypeKind::Struct;
+    holder.members = {krdbg::MemberInfo{"point", 2, 0}};
+    info.types.push_back(holder);
+    const krdbg::TypeId holder_id =
+        static_cast<krdbg::TypeId>(info.types.size() - 1);
+    krdbg::TypeInfo holder_pointer;
+    holder_pointer.name = "Holder*";
+    holder_pointer.size = 4;
+    holder_pointer.kind = krdbg::TypeKind::Pointer;
+    holder_pointer.element = holder_id;
+    info.types.push_back(holder_pointer);
+    info.type_by_name["Holder"] = holder_id;
+    info.type_by_name["Holder*"] =
+        static_cast<krdbg::TypeId>(info.types.size() - 1);
+
+    auto target = std::make_unique<krdbg::FakeTarget>();
+    krdbg::FakeTarget* raw = target.get();
+    CHECK(raw->write_memory(0x3000, std::array<std::uint8_t, 4>{0x10, 0x30, 0, 0}));
+    CHECK(raw->write_memory(
+        0x3010, std::array<std::uint8_t, 8>{3, 0, 0, 0, 4, 0, 0, 0}));
+    krdbg::DebugSession session(
+        std::move(target), std::optional<krdbg::DebugInfo>{info},
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
+
+    krdbg::MemberView holder_view;
+    holder_view.name = "h";
+    holder_view.type = holder_id;
+    holder_view.type_name = "Holder";
+    holder_view.value = "{...}";
+    holder_view.has_children = true;
+    holder_view.storage = {0x10, 0x30, 0, 0};
+    const std::vector<krdbg::MemberView> fields = session.members(holder_view);
+    CHECK_EQ(fields.size(), 1U);
+    if (fields.size() == 1U) {
+        CHECK_EQ(fields[0].name, std::string("point"));
+        CHECK(fields[0].has_children);
+        CHECK(fields[0].value.find("3010") != std::string::npos);
+        const std::vector<krdbg::MemberView> pointed =
+            session.members(fields[0]);
+        CHECK_EQ(pointed.size(), 1U);
+        if (pointed.size() == 1U) {
+            CHECK_EQ(pointed[0].name, std::string("*"));
+            CHECK(pointed[0].has_children);
+            const std::vector<krdbg::MemberView> xy =
+                session.members(pointed[0]);
+            CHECK_EQ(xy.size(), 2U);
+            if (xy.size() == 2U) {
+                CHECK_EQ(xy[0].name, std::string("x"));
+                CHECK_EQ(xy[0].value, std::string("3"));
+                CHECK_EQ(xy[1].name, std::string("y"));
+                CHECK_EQ(xy[1].value, std::string("4"));
+            }
+        }
+    }
 }
 
 KRDBG_TEST(session_source_switches_with_the_frame) {
