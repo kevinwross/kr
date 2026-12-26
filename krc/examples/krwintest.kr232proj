@@ -6,8 +6,7 @@
   "description": "Testing krwin",
   "build_root": ".krdbg/build",
   "sources": [
-    "krwintest.cpp",
-    "../targets/common/krwin.cpp"
+    "krwintest.cpp"
   ],
   "optimization": "-O2",
   "listings": false,
@@ -21,7 +20,7 @@
       "input",
       "syscall6"
     ],
-    "kernel": null
+    "kernel": "minimal"
   },
   "output": "",
   "entry": "",

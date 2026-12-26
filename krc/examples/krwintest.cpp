@@ -1,4 +1,5 @@
 
+#include <stdio.h>
 #include <krc/krwin>
 
 int main(void)
@@ -7,16 +8,15 @@ int main(void)
     if (display_get_grid(&grid) != DISPLAY_OK || grid.rows < 10 || grid.cols < 40)
         return 1;
 
-    const display_viewport panel = {2, 4, 8, 36};
-    krwin window(panel, "krwin test", true);
+    const display_viewport panel = {10, 10, 16, 64};
+
+    krwin window(panel, "Hello Stoolhead", false);
     window.Activate();
 
-    const window_style &style = window.current_style();
-    const display_cursor_info cursor = {0, 0, 1};
-    if (display_set_color(style.body.foreground, style.body.background) != DISPLAY_OK ||
-        display_cursor(&cursor) != DISPLAY_OK ||
-        display_puts("Hello from krwin!") != DISPLAY_OK)
-        return 1;
+    // We now have an active window! Let us trying printing some stuff
+
+    printf("Hello from krwin!\n");
+    printf("This line is just for you! \n");
 
     window.Deactivate();
     return 0;
