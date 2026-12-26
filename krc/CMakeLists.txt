@@ -390,7 +390,25 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated"
                     "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/fileio_full.s"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/eh.s"
-                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/eh.s")
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/eh.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/crt0_user.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/crt0_user.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/libc_user.c"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/libc_user.c"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/syscall.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/syscall.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/fileio_user.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/fileio_user.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/eh_user.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/eh_user.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/display_call_user.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/display_call_user.s")
         # The kr216 runtime sources. The in-VM debugger builds a source against the
         # staged sysroot, and a kr216 program links crt0/syscalls/eh/libc/display
         # plus the selected printf source (standard by default; minimal is the

@@ -750,10 +750,10 @@ void parse_item(const Json& value, TargetCatalogItem& item,
         return;
     }
     report_unknown_fields(value,
-                          {"id", "label", "description", "default", "fallback",
-                           "units", "far_calls", "entry", "base", "requires",
-                           "conflicts"},
-                          field, diagnostics);
+                           {"id", "label", "description", "default", "fallback",
+                            "units", "user_units", "far_calls", "entry", "base",
+                            "requires", "conflicts"},
+                           field, diagnostics);
     read_required_string(value, "id", item.id, field, diagnostics);
     if (!item.id.empty() && !is_identifier_text(item.id)) {
         diagnostics.add_error(
@@ -813,6 +813,34 @@ void parse_item(const Json& value, TargetCatalogItem& item,
                     "duplicate unit \"" + unit.path + "\" in this item");
             }
             item.units.push_back(std::move(unit));
+        }
+    }
+    if (const Json* user_units = json_field(value, "user_units");
+        user_units != nullptr) {
+        if (user_units->type != Json::Type::Array) {
+            diagnostics.add_error(TargetCatalogCode::WrongType,
+                                  field + ".user_units",
+                                  "\"user_units\" must be an array");
+        } else if (user_units->array.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".user_units",
+                                  "user_units must name at least one unit");
+        } else {
+            std::set<std::string> seen_paths;
+            for (std::size_t index = 0; index < user_units->array.size();
+                 ++index) {
+                TargetCatalogUnit unit;
+                const std::string unit_field =
+                    index_field(field + ".user_units", index);
+                parse_unit(user_units->array[index], unit, unit_field, directory,
+                           diagnostics);
+                if (!unit.path.empty() && !seen_paths.insert(unit.path).second) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::DuplicateUnit, unit_field + ".path",
+                        "duplicate unit \"" + unit.path + "\" in this item");
+                }
+                item.user_units.push_back(std::move(unit));
+            }
         }
     }
 }
@@ -1483,7 +1511,7 @@ void merge_overlay_item(TargetCatalogGroup& group, const Json& value,
     report_unknown_fields(
         value,
         {"id", "label", "description", "default", "fallback", "units",
-         "far_calls", "entry", "base", "requires", "conflicts"},
+         "user_units", "far_calls", "entry", "base", "requires", "conflicts"},
         field, diagnostics);
     std::string id;
     if (!read_required_string(value, "id", id, field, diagnostics)) {
@@ -1579,6 +1607,36 @@ void merge_overlay_item(TargetCatalogGroup& group, const Json& value,
             parsed_units.push_back(std::move(unit));
         }
         item.units = std::move(parsed_units);
+    }
+    const Json* user_units = json_field(value, "user_units");
+    if (user_units != nullptr) {
+        if (user_units->type != Json::Type::Array) {
+            diagnostics.add_error(TargetCatalogCode::WrongType,
+                                  field + ".user_units",
+                                  "\"user_units\" must be an array");
+        } else if (user_units->array.empty()) {
+            diagnostics.add_error(TargetCatalogCode::InvalidValue,
+                                  field + ".user_units",
+                                  "user_units must name at least one unit");
+        } else {
+            std::vector<TargetCatalogUnit> parsed_units;
+            std::set<std::string> seen_paths;
+            for (std::size_t index = 0; index < user_units->array.size();
+                 ++index) {
+                TargetCatalogUnit unit;
+                const std::string unit_field =
+                    index_field(field + ".user_units", index);
+                parse_unit(user_units->array[index], unit, unit_field, asset_root,
+                           diagnostics);
+                if (!unit.path.empty() && !seen_paths.insert(unit.path).second) {
+                    diagnostics.add_error(
+                        TargetCatalogCode::DuplicateUnit, unit_field + ".path",
+                        "duplicate unit \"" + unit.path + "\" in this item");
+                }
+                parsed_units.push_back(std::move(unit));
+            }
+            item.user_units = std::move(parsed_units);
+        }
     }
 
     if (existing != nullptr) {

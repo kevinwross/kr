@@ -48,6 +48,14 @@ syscall_handler:
   ld r8, #2
   cmp r7, r8
   beq read_call
+  ; SYS 3 (time) and SYS 5 (display hypercall) are host services in kernel
+  ; mode; forward the unchanged arguments for user-mode callers.
+  ld r8, #3
+  cmp r7, r8
+  beq forward_call
+  ld r8, #5
+  cmp r7, r8
+  beq forward_call
   ld r8, #6
   cmp r7, r8
   beq memory_call

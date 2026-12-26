@@ -729,8 +729,15 @@ bool write_json_file(const std::string& path, const std::string& json,
     std::error_code code;
     const std::filesystem::path target(path);
     if (target.has_parent_path()) {
-        std::filesystem::create_directories(target.parent_path(), code);
-        if (code) {
+        const std::filesystem::path parent = target.parent_path();
+        // An existing directory is already the desired state. Check it first
+        // so a concurrent creator or a stale error code cannot fail the save
+        // here; only a missing/non-directory parent is an error.
+        std::error_code check;
+        if (!std::filesystem::is_directory(parent, check)) {
+            std::filesystem::create_directories(parent, code);
+        }
+        if (code || !std::filesystem::is_directory(parent, check)) {
             error = "cannot create " + target.parent_path().string();
             return false;
         }

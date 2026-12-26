@@ -975,6 +975,33 @@ std::vector<std::string> prefix_for(
                           context.includes, far_calls, extra);
 }
 
+// A catalog item can carry user-mode replacement units (the kr232 user display
+// trampoline and the Standard/Full user runtimes). The normal units stay the
+// kernel-mode choice.
+const std::vector<TargetCatalogUnit>& selected_units(
+    const TargetCatalogItem& item, bool user_mode) {
+    if (user_mode && !item.user_units.empty()) {
+        return item.user_units;
+    }
+    return item.units;
+}
+
+bool project_uses_user_runtime(const TargetCatalog& catalog,
+                               const pm::Project& project) {
+    const TargetCatalogGroup* user_group = catalog.find_group("user_runtime");
+    if (user_group == nullptr ||
+        project.selections.for_group("user_runtime").empty()) {
+        return false;
+    }
+    for (const TargetCatalogGroup& group : catalog.groups) {
+        if (group.section == "boot" &&
+            !project.selections.for_group(group.id).empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Adds one catalog item's units to `inputs` in item order, compiling the source
 // units that need krc. `object_directory` is where their objects/listings go
 // (runtime/ for runtime and library items, kernel/obj for the boot item).
@@ -985,8 +1012,9 @@ void add_catalog_item_inputs(ProjectBuildPlan& plan,
                              const fs::path& object_directory,
                              const std::string& stem_prefix,
                              std::set<std::string>& used_names,
-                             std::vector<std::string>& inputs) {
-    for (const TargetCatalogUnit& unit : item.units) {
+                             std::vector<std::string>& inputs,
+                             bool user_mode = false) {
+    for (const TargetCatalogUnit& unit : selected_units(item, user_mode)) {
         const std::string asset = catalog.asset_path(unit);
         const bool far_calls =
             unit_far_calls(compile.project.far_calls, item, unit);
@@ -1135,6 +1163,7 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     // library items in their selection order, then a boot item. The catalog and
     // selections were validated, so every selected id resolves.
     std::vector<const TargetCatalogItem*> runtime_items;
+    std::vector<const TargetCatalogItem*> user_runtime_items;
     std::vector<const TargetCatalogItem*> library_items;
     std::vector<const TargetCatalogItem*> boot_items;
     std::string boot_group;
@@ -1148,6 +1177,8 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
             }
             if (group.id == "runtime") {
                 runtime_items.push_back(item);
+            } else if (group.id == "user_runtime") {
+                user_runtime_items.push_back(item);
             } else if (group.section == "boot") {
                 if (!boot_items.empty()) {
                     const std::string message =
@@ -1169,6 +1200,8 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     if (!runtime_items.empty()) {
         plan.runtime_item = runtime_items.front()->id;
     }
+    const bool user_mode =
+        !user_runtime_items.empty() && !boot_items.empty();
     for (const TargetCatalogItem* item : library_items) {
         plan.library_items.push_back(item->id);
     }
@@ -1179,7 +1212,7 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     for (const TargetCatalogItem* item : runtime_items) {
         add_catalog_item_inputs(plan, compile, catalog, *item,
                                 runtime_directory, "runtime-", used_names,
-                                plan.runtime_inputs);
+                                plan.runtime_inputs, user_mode);
     }
 
     // 2. User sources in document order. A `.s` project source is assembled by
@@ -1212,7 +1245,7 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     for (const TargetCatalogItem* item : library_items) {
         add_catalog_item_inputs(plan, compile, catalog, *item,
                                 runtime_directory, "runtime-", used_names,
-                                plan.library_inputs);
+                                plan.library_inputs, user_mode);
     }
 
     // 4. Custom objects, linked as-is in document order.
@@ -1501,6 +1534,7 @@ bool retry_with_fallback(const ToolchainPaths& paths,
     // (through unit_far_calls), the selected library source units, and the
     // program units.
     const bool wide = project.far_calls || fallback_item.far_calls;
+    const bool user_mode = project_uses_user_runtime(catalog, project);
 
     CompileContext compile(paths, project, options);
     compile.target = target;
@@ -1597,7 +1631,7 @@ bool retry_with_fallback(const ToolchainPaths& paths,
                               const fs::path& planned_directory,
                               bool force_far_calls,
                               std::vector<std::string>& inputs) -> bool {
-        for (const TargetCatalogUnit& unit : item.units) {
+        for (const TargetCatalogUnit& unit : selected_units(item, user_mode)) {
             const std::string asset = catalog.asset_path(unit);
             const bool far_calls =
                 force_far_calls ||
@@ -1657,7 +1691,8 @@ bool retry_with_fallback(const ToolchainPaths& paths,
     // they are; custom objects are never touched.
     std::vector<std::string> library_retry;
     for (const TargetCatalogGroup& group : catalog.groups) {
-        if (group.id == "runtime" || group.section != "libraries") {
+        if (group.id == "runtime" || group.id == "user_runtime" ||
+            group.section != "libraries") {
             continue;
         }
         for (const std::string& id :

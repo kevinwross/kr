@@ -96,9 +96,14 @@ An overlay is a **separate** document, not a partial catalog. Version 1:
 
 Group and item fields are the base catalog's fields (`groups[].label`,
 `section`, `selection`, `required`, `allow_none`, `items[]`; item `label`,
-`description`, `default`, `fallback`, `units`, `far_calls`, `entry`, `base`,
-`requires`, `conflicts`; unit `path`, `kind`, `far_calls`, `entry`, `base`,
+`description`, `default`, `fallback`, `units`, `user_units`, `far_calls`, `entry`,
+`base`, `requires`, `conflicts`; unit `path`, `kind`, `far_calls`, `entry`, `base`,
 `compile_flags`).
+
+`user_units` is optional: when a project selects the separate kr232 User runtime
+option and also selects a boot kernel, these units replace the item's normal
+`units` (the Standard/Full runtime and the display library use this for their
+user-mode variants). An item without `user_units` keeps its normal units.
 
 ## Merge rules
 

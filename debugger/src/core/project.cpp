@@ -3120,6 +3120,19 @@ namespace {
 
 void apply_catalog_defaults_to_selections(ProjectSelections& selections,
                                           const TargetCatalog& catalog) {
+    // Older kr232 projects selected the user-mode runtime as the exclusive
+    // "runtime": "user" item. The runtime is now a separate User runtime option
+    // (default on) combined with standard/full; migrate that legacy spelling
+    // in memory so existing projects keep building with the same user-mode
+    // small runtime.
+    if (catalog.target == "kr232" &&
+        catalog.find_item("runtime", "user") == nullptr) {
+        const auto runtime = selections.groups.find("runtime");
+        if (runtime != selections.groups.end() && runtime->second.size() == 1 &&
+            runtime->second.front() == "user") {
+            runtime->second = {"standard"};
+        }
+    }
     for (const TargetCatalogGroup& group : catalog.groups) {
         if (group.selection == TargetCatalogSelection::Many) {
             selections.many_groups.insert(group.id);

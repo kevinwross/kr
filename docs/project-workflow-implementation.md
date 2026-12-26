@@ -79,6 +79,23 @@ uploaded image. The kr232 device regression test covers zero-destination upload
 to the default BACK, and the kernel call/package frame hashes were re-recorded
 because those fixtures now actually show their uploaded pixels.
 
+**Fifth follow-up (2026-12-25):** kr232 Runtime is now an exclusive
+`standard`/`full` choice, and **User runtime** is a separate default-on many-of
+group (`user_runtime`). It combines with either tier when a boot kernel is
+selected: Standard + User keeps `crt0_user.s`/`libc_user.c`/`syscall.s`, while
+Full + User uses `crt0_user.s`/`libc_full.c`/`fileio_user.s`/`eh_user.s`/
+`syscall.s` for stdio, malloc, files and exceptions over kernel `SYSCALL`
+forwarding. The `display` library has matching `user_units` using
+`display_call_user.s` (`SYSCALL 5`); the minimal kernel forwards time (3) and
+display (5) as well as the existing file/memory/sleep calls. Catalog items gain
+optional `user_units` (parsed in base catalogs and overlays). Legacy
+`"runtime": "user"` projects migrate in memory to `standard` + User runtime.
+Runtime/item descriptions now wrap to as many lines as needed and each library
+card row grows with its description, so catalog text is not clipped. Settings
+writes treat an existing parent directory as success instead of failing
+directory creation. Project-editor goldens were refreshed for the new hint text
+and wrapped rows.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.

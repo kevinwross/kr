@@ -91,12 +91,21 @@ same layered catalog; an edit to an overlay reloads it. See
 locations and validation rules (ADR 0087).
 
 kr32 and kr216 have their runtime groups;
-kr232 has `standard` (fallback to the full runtime on a failed link), `full`,
-and `user` (user-mode startup `crt0_user.s`, `libc_user.c` and the syscall
-trampolines; no stdio or allocator), the `cons`/`display`/`fb`/`gfx`/`input`/
-`syscall6` libraries, and the optional minimal kernel. `standard`/`full` are
-kernel-mode tiers; a user program under the minimal kernel selects `user`, the
-`*_user` packages and `syscall6` (not the kernel-mode `display` binding). A
+kr232 has the exclusive runtime tiers `standard` (small package runtime,
+fallback to the full runtime on a failed link) and `full` (full C/C++ runtime),
+the separate **User runtime** option (a many-of group with the `user` item,
+**default on**), the `cons`/`display`/`fb`/`gfx`/`input`/`syscall6` libraries,
+and the optional minimal kernel. User runtime is not exclusive with
+`standard`/`full`: with a selected boot kernel it switches the runtime to
+user mode and selects user-mode `user_units`. `standard` + User uses
+`crt0_user.s`, `libc_user.c` and `syscall.s`; `full` + User uses
+`crt0_user.s`, `libc_full.c`, `fileio_user.s`, `eh_user.s` and `syscall.s` so
+stdio, malloc, files and exceptions run through kernel `SYSCALL` forwarding.
+`display` also has `user_units` (`display.c` + `display_call_user.s` using
+`SYSCALL 5`); the minimal kernel forwards display and time calls. Without a
+boot kernel the User runtime checkbox is ignored for linking and the selected
+`standard`/`full` runtime keeps its kernel-mode units. Older projects with
+`"runtime": "user"` migrate in memory to `standard` + User runtime. A
 project with a selected boot kernel builds the
 kernel separately; when `base` is empty the user image defaults to the
 catalog's user region start (`0x08000000` for kr232). kr32 and kr216 deliberately

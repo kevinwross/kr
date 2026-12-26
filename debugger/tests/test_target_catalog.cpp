@@ -259,7 +259,7 @@ KRDBG_TEST(target_catalog_kr232_mirrors_runtime_kernel_and_regions) {
     if (runtime != nullptr) {
         CHECK(runtime->selection == tc::TargetCatalogSelection::One);
         CHECK(runtime->required);
-        CHECK_EQ(runtime->items.size(), static_cast<std::size_t>(3));
+        CHECK_EQ(runtime->items.size(), static_cast<std::size_t>(2));
         const tc::TargetCatalogItem* standard = runtime->default_item();
         CHECK(standard != nullptr);
         if (standard != nullptr) {
@@ -271,6 +271,19 @@ KRDBG_TEST(target_catalog_kr232_mirrors_runtime_kernel_and_regions) {
                 CHECK_EQ(standard->units.front().path, std::string("runtime/crt0.s"));
                 CHECK(std::filesystem::is_regular_file(
                     catalog.asset_path(standard->units.front().path)));
+            }
+            CHECK_EQ(standard->user_units.size(), static_cast<std::size_t>(3));
+            if (standard->user_units.size() == 3) {
+                CHECK_EQ(standard->user_units[0].path,
+                         std::string("runtime/crt0_user.s"));
+                CHECK_EQ(standard->user_units[1].path,
+                         std::string("runtime/libc_user.c"));
+                CHECK_EQ(standard->user_units[2].path,
+                         std::string("runtime/syscall.s"));
+            }
+            for (const tc::TargetCatalogUnit& unit : standard->user_units) {
+                CHECK(std::filesystem::is_regular_file(
+                    catalog.asset_path(unit.path)));
             }
         }
         const tc::TargetCatalogItem* full = runtime->find_item("full");
@@ -286,18 +299,44 @@ KRDBG_TEST(target_catalog_kr232_mirrors_runtime_kernel_and_regions) {
                 CHECK(std::filesystem::is_regular_file(
                     catalog.asset_path(unit.path)));
             }
+            CHECK_EQ(full->user_units.size(), static_cast<std::size_t>(5));
+            if (full->user_units.size() == 5) {
+                CHECK_EQ(full->user_units[0].path,
+                         std::string("runtime/crt0_user.s"));
+                CHECK_EQ(full->user_units[1].path,
+                         std::string("runtime/libc_full.c"));
+                CHECK_EQ(full->user_units[2].path,
+                         std::string("runtime/fileio_user.s"));
+                CHECK_EQ(full->user_units[3].path,
+                         std::string("runtime/eh_user.s"));
+                CHECK_EQ(full->user_units[4].path,
+                         std::string("runtime/syscall.s"));
+            }
+            for (const tc::TargetCatalogUnit& unit : full->user_units) {
+                CHECK(std::filesystem::is_regular_file(
+                    catalog.asset_path(unit.path)));
+            }
         }
-        const tc::TargetCatalogItem* user = runtime->find_item("user");
+    }
+
+    const tc::TargetCatalogGroup* user_runtime =
+        catalog.find_group("user_runtime");
+    CHECK(user_runtime != nullptr);
+    if (user_runtime != nullptr) {
+        CHECK(user_runtime->selection == tc::TargetCatalogSelection::Many);
+        CHECK(!user_runtime->required);
+        CHECK_EQ(user_runtime->items.size(), static_cast<std::size_t>(1));
+        const std::vector<const tc::TargetCatalogItem*> defaults =
+            user_runtime->default_items();
+        CHECK_EQ(defaults.size(), static_cast<std::size_t>(1));
+        const tc::TargetCatalogItem* user =
+            defaults.empty() ? nullptr : defaults.front();
         CHECK(user != nullptr);
         if (user != nullptr) {
+            CHECK_EQ(user->id, std::string("user"));
+            CHECK(user->is_default);
             CHECK(!user->far_calls);
-            CHECK_EQ(user->units.size(), static_cast<std::size_t>(3));
-            CHECK_EQ(user->units.at(0).path,
-                     std::string("runtime/crt0_user.s"));
-            CHECK_EQ(user->units.at(1).path,
-                     std::string("runtime/libc_user.c"));
-            CHECK_EQ(user->units.at(2).path,
-                     std::string("runtime/syscall.s"));
+            CHECK_EQ(user->units.size(), static_cast<std::size_t>(2));
             for (const tc::TargetCatalogUnit& unit : user->units) {
                 CHECK(std::filesystem::is_regular_file(
                     catalog.asset_path(unit.path)));
@@ -323,6 +362,19 @@ KRDBG_TEST(target_catalog_kr232_mirrors_runtime_kernel_and_regions) {
         }
         CHECK(libraries->find_item("display") != nullptr);
         CHECK(libraries->find_item("input") != nullptr);
+        if (const tc::TargetCatalogItem* display = libraries->find_item("display")) {
+            CHECK_EQ(display->user_units.size(), static_cast<std::size_t>(2));
+            if (display->user_units.size() == 2) {
+                CHECK_EQ(display->user_units[0].path,
+                         std::string("runtime/display.c"));
+                CHECK_EQ(display->user_units[1].path,
+                         std::string("runtime/display_call_user.s"));
+            }
+            for (const tc::TargetCatalogUnit& unit : display->user_units) {
+                CHECK(std::filesystem::is_regular_file(
+                    catalog.asset_path(unit.path)));
+            }
+        }
     }
 
     const tc::TargetCatalogGroup* kernel = catalog.find_group("kernel");

@@ -78,6 +78,9 @@ struct TargetCatalogItem {
     // uses this metadata.
     std::string fallback;
     std::vector<TargetCatalogUnit> units;
+    // Optional user-mode replacement units, used when the project selects the
+    // separate user-runtime option (kr232). Empty means the normal units apply.
+    std::vector<TargetCatalogUnit> user_units;
     // Item-level linker settings. A unit's own far_calls/entry/base, when set,
     // overrides these for that unit.
     bool far_calls = false;

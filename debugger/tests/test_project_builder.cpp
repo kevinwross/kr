@@ -1134,6 +1134,111 @@ KRDBG_TEST(project_plan_keeps_external_relative_inputs_portable_for_debug) {
     }
 }
 
+KRDBG_TEST(project_plan_separates_user_runtime_and_uses_user_units) {
+    TempDir temp;
+    bool have_catalogs = false;
+    const host::ToolchainPaths paths =
+        write_real_catalog_toolchain(temp, have_catalogs);
+    if (!have_catalogs) {
+        return;
+    }
+    const host::ProjectBuilder builder(paths);
+    const pm::ProjectLocation location = fake_location(temp, "kr232");
+    host::ProjectBuildOptions options;
+    const auto plan_units = [](const host::ProjectBuildPlan& plan) {
+        std::set<std::string> units;
+        for (const host::ProjectCommand* compile :
+             commands_of_kind(plan, "compile")) {
+            units.insert(compile->unit);
+        }
+        return units;
+    };
+
+    pm::Project standard = simple_project("kr232");
+    standard.sources = {"main.c"};
+    standard.selections.set("runtime", {"standard"});
+    standard.selections.set("kernel", {"minimal"});
+    standard.selections.set("user_runtime", {"user"});
+    const host::ProjectBuildPlan standard_plan =
+        builder.plan(standard, location, options);
+    CHECK(standard_plan.ok);
+    if (standard_plan.ok) {
+        CHECK_EQ(standard_plan.runtime_item, std::string("standard"));
+        const std::set<std::string> units = plan_units(standard_plan);
+        CHECK(units.count("runtime/crt0_user.s") == 1U);
+        CHECK(units.count("runtime/libc_user.c") == 1U);
+        CHECK(units.count("runtime/syscall.s") == 1U);
+        CHECK(units.count("runtime/crt0.s") == 0U);
+        // The display library also swaps to its SYSCALL trampoline.
+        bool user_display = false;
+        bool kernel_display = false;
+        for (const std::string& input : standard_plan.library_inputs) {
+            user_display =
+                user_display || input.find("display_call_user.s") != std::string::npos;
+            kernel_display =
+                kernel_display || input.find("display_call.s") != std::string::npos;
+        }
+        CHECK(user_display);
+        CHECK(!kernel_display);
+    }
+
+    pm::Project full = simple_project("kr232");
+    full.sources = {"main.c"};
+    full.selections.set("runtime", {"full"});
+    full.selections.set("kernel", {"minimal"});
+    full.selections.set("user_runtime", {"user"});
+    const host::ProjectBuildPlan full_plan =
+        builder.plan(full, location, options);
+    CHECK(full_plan.ok);
+    if (full_plan.ok) {
+        CHECK_EQ(full_plan.runtime_item, std::string("full"));
+        const std::set<std::string> units = plan_units(full_plan);
+        CHECK(units.count("runtime/crt0_user.s") == 1U);
+        CHECK(units.count("runtime/libc_full.c") == 1U);
+        CHECK(units.count("runtime/fileio_user.s") == 1U);
+        CHECK(units.count("runtime/eh_user.s") == 1U);
+        CHECK(units.count("runtime/syscall.s") == 1U);
+        CHECK(units.count("runtime/libc_user.c") == 0U);
+        CHECK(units.count("runtime/fileio_full.s") == 0U);
+        CHECK(units.count("runtime/eh.s") == 0U);
+        CHECK(units.count("runtime/crt0.s") == 0U);
+        bool user_display = false;
+        bool kernel_display = false;
+        for (const std::string& input : full_plan.library_inputs) {
+            user_display =
+                user_display || input.find("display_call_user.s") != std::string::npos;
+            kernel_display =
+                kernel_display || input.find("display_call.s") != std::string::npos;
+        }
+        CHECK(user_display);
+        CHECK(!kernel_display);
+        for (const host::ProjectCommand* compile :
+             commands_of_kind(full_plan, "compile")) {
+            if (compile->unit == "runtime/libc_full.c") {
+                CHECK(has_token(compile->argv, "--far-calls"));
+            }
+        }
+        CHECK(full_plan.has_kernel());
+    }
+
+    // Old projects spelling the user mode as runtime:user keep the small
+    // user-mode runtime through the in-memory migration.
+    pm::Project legacy = simple_project("kr232");
+    legacy.sources = {"main.c"};
+    legacy.selections.set("runtime", {"user"});
+    legacy.selections.set("kernel", {"minimal"});
+    const host::ProjectBuildPlan legacy_plan =
+        builder.plan(legacy, location, options);
+    CHECK(legacy_plan.ok);
+    if (legacy_plan.ok) {
+        CHECK_EQ(legacy_plan.runtime_item, std::string("standard"));
+        const std::set<std::string> units = plan_units(legacy_plan);
+        CHECK(units.count("runtime/crt0_user.s") == 1U);
+        CHECK(units.count("runtime/libc_user.c") == 1U);
+        CHECK(units.count("runtime/crt0.s") == 0U);
+    }
+}
+
 KRDBG_TEST(project_plan_defaults_omitted_selections_from_the_catalog) {
     TempDir temp;
     const host::ToolchainPaths paths = flags_toolchain(temp);

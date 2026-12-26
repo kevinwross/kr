@@ -32,6 +32,11 @@
           "fallback": "full",
           "units": [
             { "path": "runtime/crt0.s", "kind": "source" }
+          ],
+          "user_units": [
+            { "path": "runtime/crt0_user.s", "kind": "source" },
+            { "path": "runtime/libc_user.c", "kind": "source" },
+            { "path": "runtime/syscall.s", "kind": "source" }
           ]
         },
         {
@@ -44,15 +49,31 @@
             { "path": "runtime/libc_full.c", "kind": "source" },
             { "path": "runtime/fileio_full.s", "kind": "source" },
             { "path": "runtime/eh.s", "kind": "source" }
+          ],
+          "user_units": [
+            { "path": "runtime/crt0_user.s", "kind": "source" },
+            { "path": "runtime/libc_full.c", "kind": "source" },
+            { "path": "runtime/fileio_user.s", "kind": "source" },
+            { "path": "runtime/eh_user.s", "kind": "source" },
+            { "path": "runtime/syscall.s", "kind": "source" }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "id": "user_runtime",
+      "label": "User runtime",
+      "section": "libraries",
+      "selection": "many",
+      "required": false,
+      "items": [
         {
           "id": "user",
           "label": "User runtime",
-          "description": "User-mode startup and minimal C runtime for a kernel pair: crt0_user, libc_user and the syscall trampolines. Requires the minimal kernel and the user packages (select the Syscall stubs library too); no stdio or allocator.",
+          "description": "Run under the minimal kernel in user mode. On by default; combines with Standard or Full. Standard + User uses libc_user; Full + User adds the full C/C++ runtime (stdio, malloc, files, exceptions). Requires the Minimal test kernel and the user packages (Syscall stubs).",
+          "default": true,
           "units": [
             { "path": "runtime/crt0_user.s", "kind": "source" },
-            { "path": "runtime/libc_user.c", "kind": "source" },
             { "path": "runtime/syscall.s", "kind": "source" }
           ]
         }
@@ -82,6 +103,10 @@
           "units": [
             { "path": "runtime/display.c", "kind": "source" },
             { "path": "runtime/display_call.s", "kind": "source" }
+          ],
+          "user_units": [
+            { "path": "runtime/display.c", "kind": "source" },
+            { "path": "runtime/display_call_user.s", "kind": "source" }
           ]
         },
         {

@@ -8641,15 +8641,25 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         layout.project_editor_library_items.assign(entries.size(), Rect{});
         int cy = libraries_top + 46;
         std::string last_group;
+        const int description_width = std::max(40, card_inner + 12 - 64);
+        const int description_line_height =
+            std::max(1, Canvas::text_height(FontRole::MonoSmall));
         for (std::size_t index = 0; index < entries.size(); ++index) {
             const CatalogItemRow& entry = entries[index];
             if (entry.group_id != last_group) {
                 last_group = entry.group_id;
                 cy += 26;
             }
+            const std::vector<std::string> description_lines =
+                wrap_log_lines(entry.description, description_width,
+                               FontRole::MonoSmall);
+            const int row_height =
+                27 + std::max(1, static_cast<int>(description_lines.size())) *
+                         description_line_height +
+                4;
             set(layout.project_editor_library_items[index], card_left - 6, cy,
-                card_inner + 12, 46);
-            cy += 52;
+                card_inner + 12, row_height);
+            cy += row_height + 6;
         }
         if (entries.empty()) {
             cy += 24;
@@ -9834,10 +9844,22 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                 canvas.text(rect.x + 48, rect.y + 8,
                             clip(label, rect.width - 64, FontRole::MonoSmall),
                             ui::theme::kText, FontRole::MonoSmall);
-                canvas.text(rect.x + 48, rect.y + 27,
-                            clip(entry.description, rect.width - 64,
-                                 FontRole::MonoSmall),
-                            ui::theme::kDim, FontRole::MonoSmall);
+                const std::vector<std::string> description_lines =
+                    wrap_log_lines(entry.description, rect.width - 64,
+                                   FontRole::MonoSmall);
+                const int line_height =
+                    std::max(1, Canvas::text_height(FontRole::MonoSmall));
+                const int line_count = std::max(
+                    1, static_cast<int>(description_lines.size()));
+                for (int line = 0; line < line_count; ++line) {
+                    const std::string& text =
+                        line < static_cast<int>(description_lines.size())
+                            ? description_lines[static_cast<std::size_t>(line)]
+                            : std::string();
+                    canvas.text(rect.x + 48, rect.y + 27 + line * line_height,
+                                clip(text, rect.width - 64, FontRole::MonoSmall),
+                                ui::theme::kDim, FontRole::MonoSmall);
+                }
             }
         };
         if (entries.empty()) {
@@ -9915,8 +9937,9 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             if (note_y >= content.y && note_y + 18 <= content.y + content.height) {
                 canvas.text(card_left, note_y,
                             "Custom objects are linked after the selected "
-                            "libraries. A path outside the project root requires "
-                            "an explicit external entry.",
+                            "libraries. Outside files get an external entry "
+                            "with a reason automatically; edit it under "
+                            "EXTERNAL SOURCES.",
                             ui::theme::kDim, FontRole::MonoSmall);
             }
         }

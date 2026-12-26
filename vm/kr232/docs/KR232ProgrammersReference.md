@@ -617,7 +617,7 @@ The KR232 runtime objects and their contents:
 | full C runtime | `libc_full.c` | `printf` and the stdio subset, `malloc`/`free`/`calloc`/`realloc` and `_heapwalk`, `atexit`, `open`/`close`/`read`/`write`/`seek`, `getcwd`/`chdir`/`stat`/`unlink`/`rename`/`truncate`, `sleep`, `__krc_dynamic_cast`, and the C++ ABI helpers; its heap is the shared family heap over `__heap_start`..`__heap_end` |
 | host/file layer | `fileio_full.s` | `krc_sys_write`/`read` (display pointers for descriptors `0`/`1`, file calls otherwise), `getchar`, `open`…`chdir`, `sleep`, `exit`, `putchar`, `time`; weak `_Unwind_Resume`, `__krc_current_exception`, `__krc_eh_terminate` stubs |
 | exception runtime | `eh.s` | strong `__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup`, `__krc_current_exception`, `__krc_eh_terminate`, the frame walk and type matching |
-| user C runtime | `libc_user.c` | `putchar_`, `puts_`, `sleep`, `kr232_exit`, `memcpy`/`memmove`/`memset`; it is small and has no stdio or allocator |
+| user C runtime | `libc_user.c` | small user-mode runtime: `putchar_`, `puts_`, `sleep`, `kr232_exit`, memory functions over `SYSCALL`, and the shared family heap; it has no stdio, file API or exceptions |
 | user syscall stubs | `syscall.s`, `syscall6.s` | `__kr232_syscall` (four arguments), `__krc_memory_request`, `__krc_sleep`, and `__kr232_syscall6` (six arguments for the command-block packages) |
 | display binding | `display.c`, `display_call.s` | the `<krc/display.h>` wrappers over `SYS 5` (`__krc_display`); kernel-mode only |
 | kernel packages | `cons.c`, `gfx.c`, `input.c` | `<kr232/cons.h>`, `<kr232/gfx.h>`, `<kr232/fb.h>`, `<kr232/input.h>` implemented by direct device access |
@@ -629,7 +629,8 @@ The matching tier is chosen by what the program calls:
 | --- | --- | --- |
 | console-only kernel | `crt0.s`, program, `cons.c` (and `libc.c` if using `puts_`/`putchar_`/`mem*`/`sleep`) | a kernel-mode program that writes the terminal page or draws through `gfx.c`; no stdio, no heap |
 | full kernel runtime | `crt0.s`, program, `libc_full.c`, `fileio_full.s`, optional `eh.s`, packages as needed | C/C++ programs using `printf`, `malloc`, files, `dynamic_cast` or exceptions; compiled `--far-calls` |
-| user runtime | `crt0_user.s`, program, `libc_user.c`, `syscall.s`, `syscall6.s`, user package `.kro` objects | a user program under the kernel; minimal C output and memory, no stdio or allocator |
+| user small runtime | `crt0_user.s`, program, `libc_user.c`, `syscall.s`, user package `.kro` objects | a user program under the kernel with the small C runtime |
+| user full runtime | `crt0_user.s`, program, `libc_full.c`, `fileio_user.s`, `eh_user.s`, `syscall.s`, user package `.kro` objects | a user program under the kernel with full C/C++ stdio, malloc, files and exception support through kernel `SYSCALL` forwarding |
 
 A kernel-mode program must not link the user package objects to reach a console:
 `cons_user.kro` issues `SYSCALL`, which is not a kernel-mode output path, and a
@@ -640,11 +641,14 @@ kernel-mode source that calls `cons_puts` therefore links against `cons_user` an
 traps if it runs past `main` without a kernel. For a program that must run on
 its own, build it with the kernel package source as in §12.1.
 
-`libc_full.c` reaches the host through `SYS` (the kernel-mode hypercall), so it
-runs in a kernel-mode image only. The user runtime is `libc_user.c`; it has no
-`printf`, no `malloc` and no file API. A user-mode program that needs those
-features needs a kernel that forwards the calls and a user library that uses
-`SYSCALL`; the sample kernel and runtime do not provide one.
+The kernel-mode full runtime reaches the host through `SYS` (`fileio_full.s`).
+The user-mode full runtime uses the same `libc_full.c` with `fileio_user.s`,
+whose wrappers issue `SYSCALL` to the minimal kernel; the kernel forwards file,
+time, memory and sleep calls and serves display read/write and display
+hypercalls. The display binding has a matching user-mode trampoline
+(`display_call_user.s`) so `krwin` and `<krc/display.h>` work under the minimal
+kernel. The smaller user runtime (`libc_user.c`) has no stdio, file API or
+exception support; it does have the shared family heap.
 
 Throwing C++ adds `eh.s` to the full-runtime link line. `fileio_full.s` defines
 `_Unwind_Resume`, `__krc_current_exception` and `__krc_eh_terminate` weakly, so a
@@ -809,6 +813,11 @@ The C runtime is not implicit and has three shapes (§3.2):
   `kr232_exit`, the memory functions over `SYSCALL`, and the shared family
   allocator (`malloc`/`calloc`/`realloc`/`free`/`_heapwalk`, via `heap.inc`);
   no stdio or file API.
+- **User full runtime** (`libc_full.c` + `fileio_user.s` + `eh_user.s` +
+  `syscall.s`): the full stdio/file/allocator/exception surface above, with
+  its host services issued as `SYSCALL` through the minimal kernel. The user
+  display trampoline (`display_call_user.s`) makes the display binding usable
+  in the same image.
 
 In `libc_full.c`, `malloc`/`calloc`/`realloc`/`free` are the shared family heap
 (`krc/targets/common/runtime/heap.inc`, ADR 0083) over the linker's
@@ -1409,11 +1418,12 @@ The linker does not place a heap section for KR232; it defines `__heap_start`
 (the end of the loaded image, aligned to 4 bytes) and `__heap_end` (the stack
 limit, `0x08000000` for the current stack bounds). The full runtime's shared
 family heap uses `__heap_start`..`__heap_end` (§4.3), aligning its first block to
-8 bytes; the minimal runtime has no allocator. A kernel image's heap therefore
+8 bytes; a user-mode image with the full or small user runtime also gets the
+shared family heap after its loaded image. A kernel image's heap therefore
 sits in kernel RAM below the kernel stack, which grows down from `0x08000000`. A
 user image linked at `0x08000000` has its image end at or above `__heap_end`, so
-its heap is empty; the user runtime has no allocator, and the user stack is
-chosen by the kernel (the sample kernel uses `0x0FFFFFF0`).
+the linker heap bounds alone do not describe it; the user stack is chosen by
+the kernel (the sample kernel uses `0x0FFFFFF0`).
 
 ### 8.4 The `.kr232` container
 
