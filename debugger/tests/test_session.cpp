@@ -185,6 +185,280 @@ krdbg::DebugInfo make_indirect_debug_info() {
     return info;
 }
 
+// A tiny kr232-shaped program: `caller` calls `callee`, whose frame is built by
+// ENTER rather than by CALL. Before that ENTER executes the frame pointer still
+// belongs to the caller, so unwind() reports only the synthetic current frame
+// (frameless caller) or skips the caller's frame entirely (framed caller). The
+// callee's signature and first body instruction share source line 20, so a
+// depth-only step signal stops there on the same line (or skips the body).
+constexpr std::uint64_t kEnterStartEntry = 0x1F0;
+constexpr std::uint64_t kEnterStartReturn = 0x200;
+constexpr std::uint64_t kEnterStartAfterCall = 0x204;
+constexpr std::uint64_t kEnterCallerEntry = 0x1000;
+constexpr std::uint64_t kEnterCallerCall = 0x1004;
+constexpr std::uint64_t kEnterCallerAfterCall = 0x1008;
+constexpr std::uint64_t kEnterCallerNext = 0x100C;
+constexpr std::uint64_t kEnterCallerEnd = 0x1020;
+constexpr std::uint64_t kEnterCalleeEntry = 0x1100;
+constexpr std::uint64_t kEnterCalleePreBody = 0x1104;
+constexpr std::uint64_t kEnterCalleeBody = 0x1108;
+constexpr std::uint64_t kEnterCalleeRet = 0x1110;
+constexpr std::uint64_t kEnterCalleeEnd = 0x1120;
+constexpr std::uint64_t kEnterCallerFp = 0x2100;
+constexpr std::uint64_t kEnterCalleeFp = 0x2080;
+// The frameless caller's stack pointer at the callee entry; it holds the
+// pending CALL return address just as the kr232 stack does before ENTER.
+constexpr std::uint64_t kEnterSyntheticSp = 0x20F0;
+
+krdbg::DebugInfo make_enter_debug_info() {
+    krdbg::DebugInfo info;
+    info.pointer_bits = 32;
+    info.sources = {krdbg::SourceFile{1, "enter.c", "enter.c"}};
+    info.functions = {
+        krdbg::FunctionInfo{"_start", "_start", kEnterStartEntry, 0x220, 1, 7, 0},
+        krdbg::FunctionInfo{"caller", "caller", kEnterCallerEntry,
+                            kEnterCallerEnd, 1, 4, 0},
+        krdbg::FunctionInfo{"callee", "callee", kEnterCalleeEntry,
+                            kEnterCalleeEnd, 1, 20, 8},
+    };
+    info.lines = {
+        krdbg::LineInfo{kEnterStartEntry, 1, 7, 0},
+        krdbg::LineInfo{kEnterStartReturn, 1, 7, 0},
+        krdbg::LineInfo{kEnterStartAfterCall, 1, 8, 0},
+        krdbg::LineInfo{kEnterCallerEntry, 1, 4, 1},
+        krdbg::LineInfo{kEnterCallerCall, 1, 5, 1},
+        krdbg::LineInfo{kEnterCallerAfterCall, 1, 6, 1},
+        krdbg::LineInfo{kEnterCallerNext, 1, 7, 1},
+        krdbg::LineInfo{kEnterCalleeEntry, 1, 20, 2},
+        krdbg::LineInfo{kEnterCalleePreBody, 1, 20, 2},
+        krdbg::LineInfo{kEnterCalleeBody, 1, 21, 2},
+        krdbg::LineInfo{kEnterCalleeRet, 1, 22, 2},
+    };
+    return info;
+}
+
+class EnterTarget final : public krdbg::IDebugTarget {
+public:
+    EnterTarget() {
+        const std::array<std::uint8_t, 4> pending{
+            static_cast<std::uint8_t>(kEnterStartAfterCall & 0xFFU),
+            static_cast<std::uint8_t>((kEnterStartAfterCall >> 8) & 0xFFU),
+            static_cast<std::uint8_t>((kEnterStartAfterCall >> 16) & 0xFFU),
+            static_cast<std::uint8_t>((kEnterStartAfterCall >> 24) & 0xFFU)};
+        base_.write_memory(kEnterSyntheticSp, pending);
+    }
+
+    // Stop at the first callee instruction (before ENTER). `framed_caller`
+    // says whether the caller had already built its own frame.
+    void start_at_callee_entry(bool framed_caller) {
+        pc_ = kEnterCalleeEntry;
+        caller_framed_ = framed_caller;
+        caller_frame_built_ = framed_caller;
+        callee_frame_built_ = false;
+        halted_ = false;
+        executed_ = 0;
+    }
+
+    // Stop in the caller on its call line, with the caller's frame built.
+    void start_at_caller_call() {
+        pc_ = kEnterCallerCall;
+        caller_framed_ = true;
+        caller_frame_built_ = true;
+        callee_frame_built_ = false;
+        halted_ = false;
+        executed_ = 0;
+    }
+
+    // Stop on the callee's RET, after its LEAVE restored the caller's FP.
+    void start_at_callee_return(bool framed_caller) {
+        pc_ = kEnterCalleeRet;
+        caller_framed_ = framed_caller;
+        caller_frame_built_ = framed_caller;
+        callee_frame_built_ = false;
+        halted_ = false;
+        executed_ = 0;
+    }
+
+    const krdbg::TargetLayout& layout(std::uint32_t context) const override {
+        return base_.layout(context);
+    }
+    std::vector<krdbg::ContextInfo> contexts() const override {
+        return base_.contexts();
+    }
+    bool select_context(std::uint32_t id) override {
+        return base_.select_context(id);
+    }
+    std::uint32_t current_context() const override {
+        return base_.current_context();
+    }
+    krdbg::StopResult step_instruction() override {
+        if (halted_) {
+            return krdbg::StopResult{krdbg::StopKind::Halted, "target is halted"};
+        }
+        ++executed_;
+        switch (pc_) {
+        case kEnterCallerEntry:
+            caller_frame_built_ = true;
+            pc_ = kEnterCallerCall;
+            break;
+        case kEnterCallerCall:
+            pc_ = kEnterCalleeEntry;
+            break;
+        case kEnterCalleeEntry:
+            // ENTER builds the callee's frame and moves past the instruction.
+            callee_frame_built_ = true;
+            pc_ = kEnterCalleePreBody;
+            break;
+        case kEnterCalleePreBody:
+            pc_ = kEnterCalleeBody;
+            break;
+        case kEnterCalleeBody:
+            // Model the LEAVE half here; the frame pointer is restored before
+            // the RET instruction at kEnterCalleeRet.
+            callee_frame_built_ = false;
+            pc_ = kEnterCalleeRet;
+            break;
+        case kEnterCalleeRet:
+            pc_ = caller_framed_ ? kEnterCallerAfterCall
+                                 : kEnterStartAfterCall;
+            break;
+        case kEnterCallerAfterCall:
+            pc_ = kEnterCallerNext;
+            break;
+        case kEnterCallerNext:
+            caller_frame_built_ = false;
+            pc_ = kEnterStartReturn;
+            break;
+        case kEnterStartReturn:
+            pc_ = kEnterStartAfterCall;
+            break;
+        case kEnterStartAfterCall:
+            halted_ = true;
+            return krdbg::StopResult{krdbg::StopKind::Halted, "halted"};
+        default:
+            halted_ = true;
+            return krdbg::StopResult{krdbg::StopKind::Halted, "halted"};
+        }
+        return krdbg::StopResult{krdbg::StopKind::Retired, {}};
+    }
+    krdbg::StopResult run(std::uint64_t budget) override {
+        for (std::uint64_t index = 0; index < budget; ++index) {
+            const krdbg::StopResult step = step_instruction();
+            if (step.kind != krdbg::StopKind::Retired) {
+                return step;
+            }
+        }
+        return krdbg::StopResult{krdbg::StopKind::Retired, {}};
+    }
+    bool halted() const override { return halted_; }
+    std::uint64_t pc() const override { return pc_; }
+    bool set_pc(std::uint64_t pc) override {
+        pc_ = pc;
+        halted_ = false;
+        return true;
+    }
+    std::uint64_t instructions_executed() const override { return executed_; }
+    bool reset(std::string& error) override {
+        (void)error;
+        pc_ = kEnterStartEntry;
+        caller_framed_ = false;
+        caller_frame_built_ = false;
+        callee_frame_built_ = false;
+        halted_ = false;
+        executed_ = 0;
+        return true;
+    }
+    bool read_value(std::string_view group, int index,
+                    krdbg::ScalarValue& value) const override {
+        return base_.read_value(group, index, value);
+    }
+    bool write_value(std::string_view group, int index,
+                     krdbg::ScalarValue value) override {
+        return base_.write_value(group, index, value);
+    }
+    bool read_flags(std::uint64_t& bits) const override {
+        return base_.read_flags(bits);
+    }
+    bool write_flags(std::uint64_t bits) override {
+        return base_.write_flags(bits);
+    }
+    bool read_matrix(std::string_view group, int row, int column,
+                     float& value) const override {
+        return base_.read_matrix(group, row, column, value);
+    }
+    bool write_matrix(std::string_view group, int row, int column,
+                      float value) override {
+        return base_.write_matrix(group, row, column, value);
+    }
+    bool read_memory(std::uint64_t address,
+                     std::span<std::uint8_t> out) const override {
+        return base_.read_memory(address, out);
+    }
+    bool write_memory(std::uint64_t address,
+                      std::span<const std::uint8_t> in) override {
+        return base_.write_memory(address, in);
+    }
+    bool disassemble(std::uint64_t address,
+                     krdbg::InstructionView& out) const override {
+        return base_.disassemble(address, out);
+    }
+    std::vector<krdbg::RawFrame> unwind() const override {
+        std::vector<krdbg::RawFrame> frames;
+        if (pc_ >= kEnterCalleeEntry && pc_ < kEnterCalleeEnd) {
+            if (callee_frame_built_) {
+                frames.push_back(krdbg::RawFrame{pc_, kEnterCalleeFp});
+                if (caller_framed_) {
+                    frames.push_back(krdbg::RawFrame{kEnterCallerAfterCall,
+                                                     kEnterCallerFp});
+                    frames.push_back(
+                        krdbg::RawFrame{kEnterStartReturn, 0});
+                } else {
+                    frames.push_back(
+                        krdbg::RawFrame{kEnterStartAfterCall, 0});
+                }
+            } else if (caller_framed_) {
+                // FP still belongs to the caller: [FP+4] is the caller's own
+                // return address, so the real caller is skipped.
+                frames.push_back(krdbg::RawFrame{pc_, kEnterCallerFp});
+                frames.push_back(krdbg::RawFrame{kEnterStartReturn, 0});
+            } else {
+                frames.push_back(krdbg::RawFrame{pc_, kEnterSyntheticSp});
+            }
+            return frames;
+        }
+        if (pc_ >= kEnterCallerEntry && pc_ < kEnterCallerEnd) {
+            if (caller_frame_built_) {
+                frames.push_back(krdbg::RawFrame{pc_, kEnterCallerFp});
+                frames.push_back(krdbg::RawFrame{kEnterStartReturn, 0});
+            } else {
+                frames.push_back(krdbg::RawFrame{pc_, kEnterSyntheticSp});
+            }
+            return frames;
+        }
+        frames.push_back(krdbg::RawFrame{pc_, kEnterSyntheticSp});
+        return frames;
+    }
+
+private:
+    FakeTarget base_;
+    std::uint64_t pc_ = kEnterStartEntry;
+    std::uint64_t executed_ = 0;
+    bool halted_ = false;
+    bool caller_framed_ = false;
+    bool caller_frame_built_ = false;
+    bool callee_frame_built_ = false;
+};
+
+std::unique_ptr<DebugSession> make_enter_session(EnterTarget** out) {
+    auto target = std::make_unique<EnterTarget>();
+    *out = target.get();
+    const auto reload =
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{};
+    return std::make_unique<DebugSession>(
+        std::move(target),
+        std::optional<krdbg::DebugInfo>{make_enter_debug_info()}, reload);
+}
+
 } // namespace
 
 KRDBG_TEST(session_line_stepping_in_over_and_out) {
@@ -233,6 +507,125 @@ KRDBG_TEST(session_line_stepping_in_over_and_out) {
     result = scene.session->step(StepMode::LineOver);
     CHECK_EQ(result.kind, StopKind::Retired);
     CHECK_EQ(scene.target_->pc(), 0x1008U);
+}
+
+// At a kr232 function entry the frame is still the caller's until ENTER runs.
+// Stepping in or over must not mistake that ENTER for a call: over/into move
+// to the next source line, and into does not stop on the entry line again.
+KRDBG_TEST(session_line_stepping_from_a_kr232_enter_entry) {
+    EnterTarget* target = nullptr;
+    const std::unique_ptr<DebugSession> session = make_enter_session(&target);
+
+    target->start_at_callee_entry(true);
+    StopResult result = session->step(StepMode::LineIn);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCalleeBody);
+    CHECK_EQ(session->line_at(target->pc())->line, 21U);
+
+    target->start_at_callee_entry(true);
+    result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCalleeBody);
+    CHECK_EQ(session->line_at(target->pc())->line, 21U);
+
+    // The same call entered from inside the caller is still skipped.
+    target->start_at_caller_call();
+    result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCallerAfterCall);
+    CHECK_EQ(session->line_at(target->pc())->line, 6U);
+    CHECK_EQ(session->call_stack().size(), 2U);
+}
+
+KRDBG_TEST(session_instruction_stepping_from_a_kr232_enter_entry) {
+    EnterTarget* target = nullptr;
+    const std::unique_ptr<DebugSession> session = make_enter_session(&target);
+
+    target->start_at_callee_entry(true);
+    StopResult result = session->step(StepMode::InstructionOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    // ENTER is one instruction in the same function: over stops after it, not
+    // after the callee returns.
+    CHECK_EQ(target->pc(), kEnterCalleePreBody);
+}
+
+// Stepping over/into a function's return line must stop in its caller. The
+// caller is a different function, which a depth-only "inside call" test would
+// mistake for a callee and run through to the next change.
+KRDBG_TEST(session_line_stepping_over_a_function_return_reaches_the_caller) {
+    EnterTarget* target = nullptr;
+    const std::unique_ptr<DebugSession> session = make_enter_session(&target);
+
+    target->start_at_callee_return(true);
+    StopResult result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCallerAfterCall);
+    CHECK_EQ(session->line_at(target->pc())->line, 6U);
+
+    target->start_at_callee_return(true);
+    result = session->step(StepMode::InstructionOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCallerAfterCall);
+
+    // The same with a caller that has no frame of its own.
+    target->start_at_callee_return(false);
+    result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterStartAfterCall);
+    CHECK_EQ(session->line_at(target->pc())->line, 8U);
+}
+
+// Stepping out from a callee entry before ENTER must land after the CALL in
+// the real caller. Frames[1] is the caller's return address there, so the old
+// exact return-PC walk skipped the caller (or reported no caller at all).
+KRDBG_TEST(session_step_out_from_a_kr232_enter_entry) {
+    EnterTarget* target = nullptr;
+    const std::unique_ptr<DebugSession> session = make_enter_session(&target);
+
+    target->start_at_callee_entry(true);
+    StopResult result = session->step(StepMode::LineOut);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCallerAfterCall);
+    CHECK_EQ(session->line_at(target->pc())->line, 6U);
+    const std::vector<FrameView> frames = session->call_stack();
+    CHECK_EQ(frames.size(), 2U);
+    if (frames.size() >= 2) {
+        CHECK_EQ(frames[0].function, "caller");
+        CHECK_EQ(frames[1].function, "_start");
+    }
+
+    target->start_at_callee_entry(true);
+    result = session->step(StepMode::InstructionOut);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterCallerAfterCall);
+
+    // A caller without a frame of its own leaves unwind() publishing only the
+    // synthetic current frame. The caller still exists: step out reaches its
+    // return address instead of reporting "no caller frame".
+    target->start_at_callee_entry(false);
+    result = session->step(StepMode::LineOut);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(target->pc(), kEnterStartAfterCall);
+    CHECK_EQ(session->line_at(target->pc())->line, 8U);
+    const std::vector<FrameView> start_frames = session->call_stack();
+    CHECK(!start_frames.empty());
+    if (!start_frames.empty()) {
+        CHECK_EQ(start_frames[0].function, "_start");
+    }
+}
+
+KRDBG_TEST(session_step_out_from_the_outermost_entry_still_stops) {
+    Scene scene;
+    CHECK(scene.target_->set_pc(0x1000));
+    StopResult result = scene.session->step(StepMode::LineOut);
+    CHECK_EQ(result.kind, StopKind::Interrupted);
+    CHECK_EQ(result.message, "no caller frame");
+    CHECK_EQ(scene.target_->pc(), 0x1000U);
+
+    result = scene.session->step(StepMode::InstructionOut);
+    CHECK_EQ(result.kind, StopKind::Interrupted);
+    CHECK_EQ(result.message, "no caller frame");
+    CHECK_EQ(scene.target_->pc(), 0x1000U);
 }
 
 KRDBG_TEST(session_breakpoints_disable_and_run_to) {
@@ -429,6 +822,17 @@ KRDBG_TEST(session_locals_globals_and_members) {
         CHECK_EQ(pointed[0].name, "*");
         CHECK_EQ(pointed[0].value, "{...}");
         CHECK(pointed[0].has_children);
+        // The pointed-to aggregate carries its bytes, so expanding the member
+        // (ptr -> * -> x/y) works without re-reading the pointer variable.
+        const std::vector<krdbg::MemberView> nested =
+            scene.session->members(pointed[0]);
+        CHECK_EQ(nested.size(), 2U);
+        if (nested.size() == 2U) {
+            CHECK_EQ(nested[0].name, "x");
+            CHECK_EQ(nested[0].value, "3");
+            CHECK_EQ(nested[1].name, "y");
+            CHECK_EQ(nested[1].value, "4");
+        }
     }
 
     const std::vector<VariableView> globals = scene.session->globals();

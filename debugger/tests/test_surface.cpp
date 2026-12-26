@@ -815,6 +815,47 @@ KRDBG_TEST(surface_variables_expand_and_open_the_inspector) {
     CHECK(scene.render_hash() != before_expand);
 }
 
+KRDBG_TEST(surface_variables_scrollbar_drags_thumb) {
+    krdbg::test::TestScene scene(true);
+    scene.surface->resize(1100, 650);
+    scene.surface->tick();
+    const krdbg::Rect variables = scene.surface->layout().variables;
+    const int track_x = variables.x + variables.width - 6;
+    const int start_y = variables.y + 30;
+    CHECK_EQ(scene.surface->scroll_offset(SurfacePanel::Variables), 0);
+    CHECK(scene.click(track_x, start_y));
+    CHECK(scene.mouse_move(track_x, start_y + 40));
+    CHECK(scene.surface->scroll_offset(SurfacePanel::Variables) > 0);
+    CHECK(scene.mouse_up(track_x, start_y + 40));
+}
+
+KRDBG_TEST(surface_source_pane_reloads_after_external_edit) {
+    SurfaceTempDir directory;
+    directory.write("live.c", "int one = 1;\n");
+    krdbg::DebugInfo info = krdbg::make_fake_debug_info();
+    for (krdbg::SourceFile& source : info.sources) {
+        source.path = directory.child("live.c");
+    }
+    krdbg::test::TestScene scene(true);
+    scene.session->replace_target(
+        std::make_unique<krdbg::FakeTarget>(true, true, false), info);
+    scene.surface->set_program_info(
+        krdbg::ProgramInfo{"live.c", "live.c", 0x1000, true});
+    scene.surface->tick();
+    std::vector<std::string> lines = scene.surface->displayed_source_lines();
+    CHECK(!lines.empty());
+    if (!lines.empty()) {
+        CHECK_EQ(lines.front(), std::string("int one = 1;"));
+    }
+    directory.write("live.c", "int one = 1;\nint two = 2;\n");
+    (void)scene.render_hash();
+    lines = scene.surface->displayed_source_lines();
+    CHECK(lines.size() >= 2U);
+    if (lines.size() >= 2U) {
+        CHECK_EQ(lines[1], std::string("int two = 2;"));
+    }
+}
+
 KRDBG_TEST(surface_breakpoints_panel_toggles_and_opens_menu) {
     krdbg::test::TestScene scene(true);
     scene.session->add_line_breakpoint("examples/fake/main.c", 6);

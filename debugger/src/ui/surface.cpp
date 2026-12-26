@@ -175,6 +175,25 @@ std::string host_path(std::string_view path) {
     return result;
 }
 
+// The on-disk identity of a source file for the debugger's source pane. A
+// rebuild or an external editor save changes the timestamp (and often the
+// size); comparing this before syncing keeps the shown text current without
+// re-reading every source file on every frame.
+std::string source_revision(std::string_view path) {
+    std::error_code code;
+    const std::string native = host_path(path);
+    const auto modified = std::filesystem::last_write_time(native, code);
+    if (code) {
+        return "missing";
+    }
+    const auto size = std::filesystem::file_size(native, code);
+    if (code) {
+        return "missing";
+    }
+    return std::to_string(modified.time_since_epoch().count()) + ":" +
+           std::to_string(size);
+}
+
 // The presenters deliver a letter as Event{key = 0, character = code point}
 // (WM_CHAR and SDL_TEXTINPUT); function keys keep a namespace key value. A
 // shortcut reads the character first and falls back to the key so both shapes
@@ -1026,6 +1045,7 @@ struct DebuggerSurface::Impl {
     };
 
     [[nodiscard]] std::vector<VarRow> variable_rows() const;
+    [[nodiscard]] std::vector<MemberView> inspector_members() const;
 
     enum class ToolbarAction {
         None,
@@ -1710,6 +1730,7 @@ struct DebuggerSurface::Impl {
         Rect menu_rect;
         std::vector<std::string> text;
         std::uint32_t loaded_id = 0xFFFFFFFFU;
+        std::string loaded_revision;
     };
 
     void load_source(int index);
@@ -1920,9 +1941,6 @@ struct DebuggerSurface::Impl {
     // instead of returning to the editor. CANCEL clears it.
     bool quit_after_editor_close = false;
     ProjectWizardState wizard;
-    // Per-source text, so switching between files does not re-read the disk and
-    // a source dropped from view keeps its scroll-independent text (M7.16).
-    std::map<std::uint32_t, std::vector<std::string>> source_cache;
     std::string error_text;
     // The retained tool failure: the complete host error plus compiler/linker
     // output. `build_error_text` survives CLOSE so the toolbar's ERROR button
@@ -2965,6 +2983,7 @@ void DebuggerSurface::Impl::scroll_drag(SurfacePanel panel, int y) const {
 void DebuggerSurface::Impl::load_source(int index) {
     source_state.index = index;
     source_state.text.clear();
+    source_state.loaded_revision.clear();
     const std::vector<SourceFile>& sources = session->info().sources;
     if (!program.loaded) {
         source_state.text.push_back("(no program loaded)");
@@ -2978,11 +2997,7 @@ void DebuggerSurface::Impl::load_source(int index) {
     }
     const SourceFile& source = sources[static_cast<std::size_t>(index)];
     source_state.loaded_id = source.id;
-    if (const auto cached = source_cache.find(source.id);
-        cached != source_cache.end()) {
-        source_state.text = cached->second;
-        return;
-    }
+    source_state.loaded_revision = source_revision(source.path);
     // Binary mode plus an explicit CR strip: the text-mode C runtime already
     // removes CR on Windows but not on Linux, which made the same source render
     // differently from a CRLF and an LF checkout. Reading raw and folding the
@@ -3001,12 +3016,19 @@ void DebuggerSurface::Impl::load_source(int index) {
     if (source_state.text.empty()) {
         source_state.text.push_back("(empty source)");
     }
-    source_cache[source.id] = source_state.text;
 }
 
 void DebuggerSurface::Impl::sync_source() {
     if (!program.loaded) {
         return;
+    }
+    // A rebuild or an editor save outside krdbg can change any source file.
+    // Detect a changed file here even when it is the pinned/currently shown
+    // one, then re-read it before drawing the pane.
+    if (const SourceFile* shown = current_source(); shown != nullptr) {
+        if (source_revision(shown->path) != source_state.loaded_revision) {
+            load_source(source_state.index);
+        }
     }
     if (source_state.pinned) {
         if (!source_state.pinned_by_menu || session->pc() == source_state.pinned_pc) {
@@ -12190,9 +12212,7 @@ void DebuggerSurface::Impl::draw_inspector(Canvas& canvas) {
                               : "  " + inspector_variable.location_text),
                      inspector_rect.width - 20, FontRole::MonoSmall),
                 ui::theme::kDim, FontRole::MonoSmall);
-    const std::vector<MemberView> members =
-        inspector_member ? session->members(inspector_member_view)
-                         : session->members(inspector_variable);
+    const std::vector<MemberView> members = inspector_members();
     int y = inspector_rect.y + 76;
     for (const MemberView& member : members) {
         if (y + row_height() > inspector_rect.y + inspector_rect.height) {
@@ -12204,6 +12224,19 @@ void DebuggerSurface::Impl::draw_inspector(Canvas& canvas) {
                     ui::theme::kDim, FontRole::MonoSmall);
         y += row_height();
     }
+}
+
+std::vector<MemberView> DebuggerSurface::Impl::inspector_members() const {
+    std::vector<MemberView> members =
+        inspector_member ? session->members(inspector_member_view)
+                         : session->members(inspector_variable);
+    // A pointer's direct child is the synthetic "*" pointee. Right-clicking
+    // "this : ptr<T>" should show T's members directly, not a dead {...} row.
+    if (!inspector_member && members.size() == 1 &&
+        members.front().name == "*" && members.front().has_children) {
+        return session->members(members.front());
+    }
+    return members;
 }
 
 
@@ -13138,6 +13171,18 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
     if (panel != SurfacePanel::Com) {
         display_guest_focus = false;
     }
+    // A scrollbar is an interactive control before any panel row beneath it:
+    // rows span most of the panel width, so without this priority a click on
+    // the variables/breakpoints/etc. thumb is swallowed as a row selection and
+    // dragging can never begin. Handle it before the per-panel row hit tests.
+    if (event.button == 0) {
+        update_scroll(panel);
+        const ScrollState& bar = scroll_state(panel);
+        if (bar.content > bar.visible && bar.track.contains(event.x, event.y)) {
+            scroll_click(panel, event.x, event.y);
+            return;
+        }
+    }
 
     if (panel == SurfacePanel::Source) {
         // A click can arrive before the first render synced the source text
@@ -13348,9 +13393,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 // starts just past the panel and the box grows upward from the
                 // panel's bottom edge, capped to the available space.
                 constexpr int kInspectorWidth = 320;
-                const std::vector<MemberView> members =
-                    inspector_member ? session->members(inspector_member_view)
-                                     : session->members(inspector_variable);
+                const std::vector<MemberView> members = inspector_members();
                 const int needed = 84 + static_cast<int>(members.size()) * row_height();
                 const int panel_bottom =
                     layout.variables.y + layout.variables.height;
@@ -15590,7 +15633,6 @@ const SurfaceLayout& DebuggerSurface::layout() const {
 void DebuggerSurface::set_program_info(ProgramInfo program) {
     const bool changed = impl_->program.loaded != program.loaded;
     impl_->program = std::move(program);
-    impl_->source_cache.clear();
     // A load is a new program even when the path and PC look the same: drop the
     // decoded-window cache so the first frame after it decodes afresh.
     impl_->disasm_cache.valid = false;
@@ -15641,6 +15683,10 @@ void DebuggerSurface::set_program_info(ProgramInfo program) {
 
 const ProgramInfo& DebuggerSurface::program_info() const {
     return impl_->program;
+}
+
+std::vector<std::string> DebuggerSurface::displayed_source_lines() const {
+    return impl_->source_state.text;
 }
 
 bool DebuggerSurface::chooser_visible() const {

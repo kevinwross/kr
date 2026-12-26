@@ -549,6 +549,171 @@ StopResult DebugSession::step(StepMode mode) {
         }
     };
 
+    // A depth increase is not by itself "a call was entered". kr232 builds its
+    // frame in ENTER, the callee's first instruction, so a stop at the
+    // function's entry sees the depth rise while the PC is still in the same
+    // function. A call is entered when the PC's function changes, or when the
+    // same function is entered again at its first instruction (recursion). The
+    // depth remains the fallback for payloads without function bounds.
+    const std::uint64_t start_pc = target.pc();
+    const FunctionInfo* start_function = function_at(start_pc);
+    const std::vector<RawFrame> start_frames = target.unwind();
+    const std::uint64_t start_depth = start_frames.size();
+    bool recursive_call = false;
+    bool left_start_pc = false;
+    // Functions entered by a call since the stop, outermost first. A callee
+    // with its own frame also raises the depth, but a kr232 callee restores FP
+    // in LEAVE before RET; remembering the function keeps it a callee until
+    // the PC is back in the starting function.
+    std::vector<const FunctionInfo*> callees;
+    const auto inside_call = [&]() -> bool {
+        const std::uint64_t depth = impl_->depth();
+        const FunctionInfo* current_function = function_at(target.pc());
+        if (target.pc() != start_pc) {
+            left_start_pc = true;
+        }
+        if (start_function == nullptr || current_function == nullptr) {
+            return depth > start_depth;
+        }
+        if (current_function == start_function) {
+            callees.clear();
+            if (left_start_pc && target.pc() == start_function->begin) {
+                // Only a recursive invocation returns to the entry of the
+                // function the stop started in (a depth-only target reaches
+                // this before its CALL-created frame is visible).
+                recursive_call = true;
+                return true;
+            }
+            if (depth > start_depth) {
+                // At a stop on the function's entry this is its own ENTER, not
+                // a call; in the body only a recursive frame raises the depth.
+                return recursive_call;
+            }
+            return false;
+        }
+        // A different function: inside a callee until it returns to the
+        // starting function, or inside a nested callee until it returns to its
+        // parent. A return from the starting function itself lands on the
+        // caller's return address (not a function's first instruction) at or
+        // below the starting depth, so over/into stop in the caller instead of
+        // running through it to the next function change.
+        if (!callees.empty() && current_function == callees.back()) {
+            return true;
+        }
+        if (callees.size() >= 2 &&
+            current_function == callees[callees.size() - 2]) {
+            callees.pop_back();
+            return true;
+        }
+        if (depth > start_depth ||
+            target.pc() == current_function->begin) {
+            callees.push_back(current_function);
+            return true;
+        }
+        return false;
+    };
+
+    // Whether the unwind cannot publish a caller yet. At a stop whose chain has
+    // only the synthetic current frame, a pending CALL return address on the
+    // published frame base (kr232 publishes SP when no frame pointer exists,
+    // before ENTER) that lands inside a known function means a real caller
+    // exists even though the link is not built yet.
+    const auto has_hidden_caller = [&](const FunctionInfo* function) {
+        if (function == nullptr || start_frames.empty()) {
+            return false;
+        }
+        const std::size_t width =
+            std::min<std::size_t>((info.pointer_bits + 7) / 8, 8);
+        std::vector<std::uint8_t> raw(width);
+        if (width == 0 ||
+            !target.read_memory(start_frames[0].frame_base, raw)) {
+            return false;
+        }
+        return function_at(bytes_to_uint(
+                   raw, target.layout(target.current_context()).little_endian)) !=
+               nullptr;
+    };
+
+    // Step-out is driven mainly by the debug function bounds. At a callee entry
+    // before its frame exists the unwinder reports the caller's frame pointer,
+    // so frames[1] is the caller's caller; a leaf without a frame is missing
+    // from the chain entirely. The starting frame is left when the PC is back
+    // in a function other than the starting one and no frame-less callee is
+    // still running. The unwind return address remains a useful exact target
+    // for shared epilogues outside every F range and for recursive returns.
+    const auto step_out = [&]() {
+        const FunctionInfo* function = function_at(target.pc());
+        const std::uint64_t planned_return =
+            start_frames.size() > 1 ? start_frames[1].pc : 0;
+        if (function == nullptr) {
+            // No function bounds to compare: keep the unwind-depth behaviour.
+            if (start_depth <= 1) {
+                result = StopResult{StopKind::Interrupted, "no caller frame"};
+                return;
+            }
+            std::uint64_t guard = 0;
+            while (impl_->depth() >= start_depth) {
+                if (!advance()) {
+                    return;
+                }
+                if (++guard > kStepGuard) {
+                    result = StopResult{StopKind::Budget, "step guard"};
+                    return;
+                }
+            }
+            return;
+        }
+        if (start_depth <= 1 && !has_hidden_caller(function)) {
+            result = StopResult{StopKind::Interrupted, "no caller frame"};
+            return;
+        }
+        bool frame_less_callee = false;
+        std::uint64_t guard = 0;
+        while (true) {
+            if (!advance()) {
+                return;
+            }
+            if (++guard > kStepGuard) {
+                result = StopResult{StopKind::Budget, "step guard"};
+                return;
+            }
+            if (planned_return != 0 && target.pc() == planned_return) {
+                return;
+            }
+            const std::uint64_t depth = impl_->depth();
+            const FunctionInfo* current_function = function_at(target.pc());
+            if (current_function == nullptr) {
+                // Shared epilogues and linkage stubs can sit outside every
+                // function range; the unwind also loses the chain there. Keep
+                // running to the known return address printed by the caller
+                // instead of treating the depth drop as a return.
+                continue;
+            }
+            if (current_function == start_function) {
+                // Still in the function the stop started in. kr232 restores
+                // FP in LEAVE before the RET instruction, so the depth falls
+                // one instruction before the PC actually leaves the function;
+                // do not mistake that for arriving in the caller. A recursive
+                // return is caught by the planned return address above.
+                frame_less_callee = false;
+                continue;
+            }
+            if (depth < start_depth) {
+                return;
+            }
+            if (frame_less_callee) {
+                continue;
+            }
+            if (target.pc() == current_function->begin) {
+                // Entered a callee without a frame of its own (or before its
+                // ENTER): skip it until we are back in the starting function.
+                frame_less_callee = true;
+                continue;
+            }
+            return;
+        }
+    };
+
     switch (mode) {
     case StepMode::Instruction:
         result = target.step_instruction();
@@ -556,24 +721,9 @@ StopResult DebugSession::step(StepMode mode) {
         finish_first();
         break;
     case StepMode::InstructionOver: {
-        const std::uint64_t depth = impl_->depth();
-        // kr232 builds its frame chain in ENTER, not at CALL, so the depth is
-        // unchanged on the first instruction inside a callee. A function change
-        // is the target-independent signal that a call was entered (M7.20).
-        const FunctionInfo* start_function = function_at(target.pc());
         result = target.step_instruction();
         impl_->clear_breakpoint_skip();
         finish_first();
-        const auto inside_call = [&]() {
-            if (impl_->depth() > depth) {
-                return true;
-            }
-            if (start_function == nullptr) {
-                return false;
-            }
-            const FunctionInfo* current = function_at(target.pc());
-            return current != nullptr && current != start_function;
-        };
         if (result.kind == StopKind::Retired && !hit_breakpoint && inside_call()) {
             std::uint64_t guard = 0;
             while (inside_call()) {
@@ -589,28 +739,11 @@ StopResult DebugSession::step(StepMode mode) {
         break;
     }
     case StepMode::InstructionOut: {
-        const std::uint64_t depth = impl_->depth();
-        if (depth <= 1) {
-            // The outermost frame has no caller to return to. Running on would
-            // hit the guard and look like a hang.
-            result = StopResult{StopKind::Interrupted, "no caller frame"};
-            break;
-        }
-        std::uint64_t guard = 0;
-        while (impl_->depth() >= depth) {
-            if (!advance()) {
-                break;
-            }
-            if (++guard > kStepGuard) {
-                result = StopResult{StopKind::Budget, "step guard"};
-                break;
-            }
-        }
+        step_out();
         break;
     }
     case StepMode::LineIn: {
         const LineKey start_key = line_key(info, target.pc());
-        const std::uint64_t start_depth = impl_->depth();
         result = target.step_instruction();
         impl_->clear_breakpoint_skip();
         finish_first();
@@ -619,7 +752,7 @@ StopResult DebugSession::step(StepMode mode) {
             std::uint64_t guard = 0;
             while (true) {
                 const LineKey current = line_key(info, target.pc());
-                const bool entered = impl_->depth() > start_depth;
+                const bool entered = inside_call();
                 if (current.valid &&
                     (entered || !same_line(start_key, current))) {
                     break;
@@ -636,11 +769,7 @@ StopResult DebugSession::step(StepMode mode) {
         break;
     }
     case StepMode::LineOver: {
-        const std::uint64_t depth = impl_->depth();
         const LineKey start_key = line_key(info, target.pc());
-        const LineInfo* start_line = line_at(target.pc());
-        const std::uint32_t start_function =
-            start_line != nullptr ? start_line->function : kInvalidFunction;
         result = target.step_instruction();
         impl_->clear_breakpoint_skip();
         finish_first();
@@ -650,16 +779,17 @@ StopResult DebugSession::step(StepMode mode) {
         std::uint64_t guard = 0;
         while (true) {
             const LineKey current = line_key(info, target.pc());
-            const LineInfo* current_line = line_at(target.pc());
-            const bool inside_call = impl_->depth() > depth;
-            const bool same_function =
-                current_line != nullptr &&
-                current_line->function == start_function;
+            const FunctionInfo* current_function = function_at(target.pc());
+            // `find_line` already clamps to the enclosing function; compare the
+            // function bounds rather than the line record's function id, which
+            // a cloned function or a record without a function can disagree on.
+            // A known caller also ends the step even though it is a different
+            // function; code outside every function range is skipped instead.
             const bool left_start =
-                start_function != kInvalidFunction
-                    ? (same_function && !same_line(start_key, current))
-                    : (current.valid && !same_line(start_key, current));
-            if (!inside_call && left_start) {
+                current.valid &&
+                (start_function == nullptr || current_function != nullptr) &&
+                !same_line(start_key, current);
+            if (!inside_call() && left_start) {
                 break;
             }
             if (!advance()) {
@@ -673,27 +803,7 @@ StopResult DebugSession::step(StepMode mode) {
         break;
     }
     case StepMode::LineOut: {
-        const std::uint64_t depth = impl_->depth();
-        std::uint64_t return_pc = 0;
-        const std::vector<RawFrame> frames = target.unwind();
-        if (frames.size() <= 1) {
-            result = StopResult{StopKind::Interrupted, "no caller frame"};
-            break;
-        }
-        if (frames.size() > 1) {
-            return_pc = frames[1].pc;
-        }
-        std::uint64_t guard = 0;
-        while (return_pc != 0 ? target.pc() != return_pc
-                              : impl_->depth() >= depth) {
-            if (!advance()) {
-                break;
-            }
-            if (++guard > kStepGuard) {
-                result = StopResult{StopKind::Budget, "step guard"};
-                break;
-            }
-        }
+        step_out();
         break;
     }
     }
@@ -954,6 +1064,9 @@ std::vector<MemberView> DebugSession::members(const VariableView& variable) cons
         if (is_aggregate(element)) {
             member.value = aggregate_value(element);
             member.has_children = true;
+            // members(MemberView) expands these bytes; without them the
+            // pointed-to aggregate advertises children but cannot show them.
+            member.storage.assign(pointed.begin(), pointed.end());
         } else {
             member.value = detail::format_scalar(element, pointed, little_endian);
         }

@@ -822,6 +822,9 @@ public:
 
     void set_program_info(ProgramInfo program);
     [[nodiscard]] const ProgramInfo& program_info() const;
+    // The text lines currently loaded in the source pane (diagnostics/tests
+    // for external edits and rebuilds).
+    [[nodiscard]] std::vector<std::string> displayed_source_lines() const;
 
     // True when the startup chooser is on screen: no program is loaded, no error
     // is set, and the host has called tick(). Headless renders never call tick(),

@@ -103,15 +103,16 @@ Panels (hover = keyboard target; click = focus):
 
 | Panel | Contents and actions |
 |---|---|
-| **SOURCE / DISASSEMBLY** | Source (dropdown, PIN) with line stepping; disassembly around the PC with its own OVER/IN/OUT instruction stepping. Gutter click toggles a line/address breakpoint; right-click adds/removes/enables/disables and runs to line/address. Hovering an instruction shows actual text, placeholder signature and a descriptive name/explanation. |
+| **SOURCE / DISASSEMBLY** | Source (dropdown, PIN) with line stepping; the shown file is re-read whenever it changes on disk (external edit or rebuild), including when pinned. Disassembly around the PC with its own OVER/IN/OUT instruction stepping. Gutter click toggles a line/address breakpoint; right-click adds/removes/enables/disables and runs to line/address. Hovering an instruction shows actual text, placeholder signature and a descriptive name/explanation. |
 | **STATE / MEMORY** | Register groups, flags, contexts, MEMORY summary; left-click a register label or value to send an integer value to MEMORY, right-click a writable value to edit it; writable flags toggle on click, read-only values are dimmed and marked read-only in the tooltip. MEMORY: 16×16 bytes (`??` unreadable, 256-byte window), `MAP`/`HEX`, editable address (`Enter`, `PageUp`/`PageDown` step 64), byte writes (click, then two hex digits). |
-| **VARIABLES** | `LOCALS (n)` for the selected frame and `GLOBALS (n)`; aggregates expand, a row opens the inspector. Locals are read-only. |
+| **VARIABLES** | `LOCALS (n)` for the selected frame and `GLOBALS (n)`; aggregates expand, a row opens the inspector. Right-clicking a pointer such as `this` lists the pointee's members. The panel scrollbar thumb can be dragged. Locals are read-only. |
 | **BREAKPOINTS / CALL STACK** | `[x]`/`[ ]`, `file:line` or hex, `(unresolved)`; click the box to enable/disable, a row to jump, right-click to remove/enable/disable. CALL STACK: `#i function pc`; clicking selects the frame and LOCALS follows. |
 | **DISPLAY / COM1 / VIDEO** | Guest devices (§6); `POP OUT` opens a separate window. |
 
 Controls: `F5` run/pause, `F6` pause, `F9` toggle the line breakpoint at the PC
 (gutter/context menu also set breakpoints), `F10`/`F11`/`Shift+F11` step over/into/out (instruction step when DISASSEMBLY is
-focused), `R` reset/restart, `Up`/`Down`/`PageUp`/`PageDown` scroll, `Escape` closes
+focused; kr232 line stepping follows ENTER-built frames, including stops at a
+callee's entry before ENTER), `R` reset/restart, `Up`/`Down`/`PageUp`/`PageDown` scroll, `Escape` closes
 menus/popups and clears focus. Hovering sets the keyboard panel target; clicking
 DISPLAY gives it guest focus and sends a cell click. `Enter`/`Backspace` edit the MEMORY
 address; typing and `Ctrl+V` send COM1 input; with DISPLAY focus they go to the guest.
