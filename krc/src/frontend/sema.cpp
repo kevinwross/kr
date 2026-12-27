@@ -9155,13 +9155,43 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             if (arguments.empty() || !arguments.front()) {
                 return int_type_;
             }
-            auto first = analyze_expression(*arguments.front());
-            for (std::size_t index = 1; index < arguments.size(); ++index) {
-                if (arguments[index]) {
-                    analyze_expression(*arguments[index]);
+            std::vector<TypePtr> argument_types;
+            argument_types.reserve(arguments.size());
+            for (const auto& argument : arguments) {
+                argument_types.push_back(argument
+                                             ? analyze_expression(*argument)
+                                             : nullptr);
+            }
+            // An explicit template argument fixes the result type:
+            // std::min<double>(1, 2.0) is double regardless of the operand
+            // spelling.
+            for (const auto& label : callee->labels) {
+                constexpr std::string_view argument_prefix = "template-arg:";
+                if (label.rfind(argument_prefix, 0) == 0) {
+                    if (auto explicit_type = template_argument_type(
+                            label.substr(argument_prefix.size()))) {
+                        return explicit_type;
+                    }
                 }
             }
-            return first;
+            // Otherwise std::min/std::max returns the common arithmetic type
+            // of the operands, not the first operand's type: std::min(1, 2.0)
+            // has type double.
+            TypePtr common = argument_types.front();
+            for (std::size_t index = 1; index < argument_types.size(); ++index) {
+                const auto& next = argument_types[index];
+                if (!next) {
+                    continue;
+                }
+                if (!common) {
+                    common = next;
+                    continue;
+                }
+                if (is_arithmetic(*common) && is_arithmetic(*next)) {
+                    common = usual_arithmetic(common, next);
+                }
+            }
+            return common ? common : int_type_;
         }
         if (callee->kind == AstKind::Identifier &&
             callee->text == "std::swap") {

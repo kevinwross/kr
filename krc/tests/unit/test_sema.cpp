@@ -2595,3 +2595,21 @@ TEST_CASE("Sema rejects invalid binary operands and types comparisons as bool in
                             "static_assert(sizeof(!1) == sizeof(bool), \"C++ not\");\n")
                     .had_errors);
 }
+
+TEST_CASE("Sema types std::min and std::max by explicit or common type") {
+    // H-10 sema half: the result type is the explicit template argument when
+    // given, otherwise the usual arithmetic common type of the operands.
+    CHECK_FALSE(analyze_cpp(R"SRC(
+static_assert(sizeof(std::min(1, 2.0)) == sizeof(double), "min common type");
+static_assert(sizeof(std::max(2.0, 1)) == sizeof(double), "max common type");
+static_assert(sizeof(std::min<double>(1, 2.0)) == sizeof(double),
+              "explicit min type");
+static_assert(sizeof(std::max<long>(1, 2)) == sizeof(long),
+              "explicit max type");
+int use() {
+    double small = std::min(1, 2.5);
+    long large = std::max<long>(1, 2);
+    return (int)small + (int)large;
+}
+)SRC").had_errors);
+}
