@@ -1912,10 +1912,23 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             case ir::Opcode::VaStart: {
                 // A variadic call passes every argument on the stack; the first
-                // variable one follows the named parameters at FP+4.
-                const auto fixed = function.parameters.size();
+                // variable one follows the named parameters as the caller pushed
+                // them: one two-byte word for an integer, pointer or hidden
+                // aggregate pointer, two for a long, and a four-word (eight-byte,
+                // zero-padded) slot for a floating-point value.
+                std::vector<const ir::Value*> named;
+                named.reserve(function.parameters.size());
+                for (const auto& parameter : function.parameters) {
+                    named.push_back(parameter.get());
+                }
+                const bool variadic_named = function.type && function.type->variadic;
+                const auto arguments = classify_arguments(named, variadic_named);
+                std::uint32_t named_words = 0;
+                for (const auto& argument : arguments) {
+                    named_words += argument.words;
+                }
                 out += "    MOV R2, FP\n";
-                add_immediate("R2", static_cast<std::int32_t>(4 + 2 * fixed));
+                add_immediate("R2", static_cast<std::int32_t>(4 + 2 * named_words));
                 store_word(*instruction, "R2");
                 break;
             }

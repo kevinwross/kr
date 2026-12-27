@@ -8135,6 +8135,51 @@ int within(int a, ...) {
           std::string::npos);
 }
 
+TEST_CASE("KR216 va_start skips named parameters by their pushed slot widths") {
+    // A variadic call places every argument on the stack: a pointer is one
+    // two-byte word, a long two, a char one, and a floating-point argument a
+    // four-word (eight-byte) zero-padded slot. The callee's va_start must point
+    // past the named parameters measured the same way.
+    const auto generated = generate_c_with_sysroot(R"SRC(
+#include <stdarg.h>
+int fmt_value(const char *fmt, double value, ...) {
+    va_list ap;
+    va_start(ap, value);
+    return (int)va_arg(ap, int);
+}
+int mixed(const char *fmt, double value, long count, char tag, float f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    return (int)va_arg(ap, int);
+}
+)SRC", krc::target::TargetId::Kr216);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr216);
+    krc::backend::Kr216Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+
+    const auto count_of = [&](std::string_view needle) {
+        std::size_t count = 0;
+        for (auto at = assembly->find(needle); at != std::string::npos;
+             at = assembly->find(needle, at + needle.size())) {
+            ++count;
+        }
+        return count;
+    };
+    // fmt_value: pointer (2) + double (8) = 10, first variadic slot at FP + 4 + 10.
+    CHECK(count_of("MOV R2, FP") == 2u);
+    CHECK(count_of("MOV R2, FP\n    ADD R2, #14\n") == 1u);
+    // mixed: pointer (2) + double (8) + long (4) + char (2) + float (8) = 24.
+    CHECK(count_of("MOV R2, FP\n    ADD R2, #28\n") == 1u);
+    CHECK(count_of("MOV R2, FP\n    ADD R2, #8\n") == 0u);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {
