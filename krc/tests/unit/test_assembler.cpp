@@ -627,3 +627,46 @@ TEST_CASE("KR32 assembler rejects duplicate label definitions") {
         ".data\nvalue:\n        .word 1\n.text\nvalue2:\n        RET\n",
         result, error));
 }
+
+TEST_CASE("KR32 assembler rejects malformed instructions instead of encoding garbage") {
+    // Each line has a missing/extra operand or an invalid operand. None may
+    // assemble successfully, index past its operand list, or silently encode R0.
+    const char* malformed[] = {
+        "JMP",
+        "JZ",
+        "CALL",
+        "JMP R0, R1",
+        "RET R0",
+        "HALT R0",
+        "NOP",
+        "MOV R0",
+        "MOV R0, R1, R2",
+        "ADD R0, R1",
+        "ADD R0, R1, R2, R3",
+        "LOAD R0",
+        "LOAD R0, R1",
+        "FLOAD.W F0",
+        "FSTORE.W F0",
+        "WRCR R0",
+        "WRCR R0, R1",
+        "RDCR R0",
+        "MLOAD T0",
+        "MSTORE [R0]",
+        "MPUSH",
+        "MPUSH T0, T1",
+        "MDROP T0",
+        "FADD F0",
+        "PUSH",
+        "STORE [R0]",
+        "MOV R0, #",
+        "MOV R0, #notanumber",
+    };
+    for (const char* line : malformed) {
+        AssemblyResult result;
+        std::string error;
+        CAPTURE(line);
+        CHECK_FALSE(krc::asmkr32::assemble(
+            std::string("        ") + line + "\n", result, error));
+        CHECK_FALSE(error.empty());
+    }
+}

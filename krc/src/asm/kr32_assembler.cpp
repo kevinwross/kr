@@ -646,9 +646,13 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
     }
     if (mnemonic == "JMP" || mnemonic == "CALL" ||
         (mnemonic.size() > 1 && mnemonic[0] == 'J' && mnemonic != "JMP")) {
+        if (operands.size() != 1) {
+            error = "expected one branch target";
+            return false;
+        }
         std::uint8_t target_register = 0;
         extension = !parse_register(operands[0], target_register);
-        return operands.size() == 1;
+        return true;
     }
     if (mnemonic == "BRK" || mnemonic == "IRET" || mnemonic == "PUSHR" ||
         mnemonic == "POPR") {
@@ -1347,6 +1351,21 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
         const auto mnemonic = upper(item.mnemonic);
         const auto operands = item.operands;
 
+        // Validate the operand count and parse every operand again at the
+        // encoding site: a later layout change or a directly-built item must not
+        // reach an encode branch with missing operands (which used to index past
+        // the vector or encode R0) or an ignored parse result.
+        {
+            bool validated_extension = false;
+            std::string layout_error;
+            if (!instruction_layout(item, validated_extension, layout_error)) {
+                error = "line " + std::to_string(item.line) + ": " +
+                        (layout_error.empty() ? "invalid operands for " + mnemonic
+                                              : layout_error);
+                return false;
+            }
+        }
+
         std::uint8_t rd = 0;
         if (!operands.empty() && !parse_register(operands[0], rd) && mnemonic != "RET" &&
             mnemonic != "HALT" && mnemonic != "ADJSP" && mnemonic != "JMP" &&
@@ -1371,18 +1390,42 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 encoded = encode_or_fail(Opcode::MEscape, 0, 0, 0, false, function,
                                          false, 0);
             } else if (mnemonic == "MPUSH" || mnemonic == "MPOP") {
-                parse_tile(operands[0], destination);
+                if (operands.size() != 1 || !parse_tile(operands[0], destination)) {
+                    error = "line " + std::to_string(item.line) +
+                            ": expected a tile register";
+                    return false;
+                }
                 encoded = encode_or_fail(Opcode::MEscape, destination, 0, 0, false,
                                          function, false, 0);
             } else {
-                if (mnemonic == "VDOT") {
-                    parse_fp_register(operands[0], destination);
-                } else {
-                    parse_tile(operands[0], destination);
+                const bool reads_two = mnemonic == "MMUL" ||
+                                       mnemonic == "MMAC" ||
+                                       mnemonic == "MVEC" || mnemonic == "VDOT";
+                if (operands.size() != (reads_two ? 3u : 2u)) {
+                    error = "line " + std::to_string(item.line) + ": " +
+                            (reads_two ? "expected Td, Ta, Tb" : "expected Td, Ta");
+                    return false;
                 }
-                parse_tile(operands[1], left);
-                if (operands.size() > 2) {
-                    parse_tile(operands[2], right);
+                if (mnemonic == "VDOT") {
+                    if (!parse_fp_register(operands[0], destination)) {
+                        error = "line " + std::to_string(item.line) +
+                                ": expected a floating-point register";
+                        return false;
+                    }
+                } else if (!parse_tile(operands[0], destination)) {
+                    error = "line " + std::to_string(item.line) +
+                            ": expected a tile register";
+                    return false;
+                }
+                if (!parse_tile(operands[1], left)) {
+                    error = "line " + std::to_string(item.line) +
+                            ": expected a tile register";
+                    return false;
+                }
+                if (reads_two && !parse_tile(operands[2], right)) {
+                    error = "line " + std::to_string(item.line) +
+                            ": expected a tile register";
+                    return false;
                 }
                 encoded = encode_or_fail(Opcode::MEscape, destination, left, right,
                                          false, function, false, 0);
@@ -1393,7 +1436,17 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
             // A tile load keeps the tile first.
             const bool store = mnemonic == "MSTORE" || mnemonic == "VSTORE";
             std::uint8_t tile = 0;
-            parse_tile(operands[store ? 1 : 0], tile);
+            if (operands.size() < 2 || operands.size() > 3) {
+                error = "line " + std::to_string(item.line) + ": " +
+                        (store ? "expected [addr], Td, optional #stride"
+                               : "expected Td, [addr], optional #stride");
+                return false;
+            }
+            if (!parse_tile(operands[store ? 1 : 0], tile)) {
+                error = "line " + std::to_string(item.line) +
+                        ": expected a tile register";
+                return false;
+            }
             MemoryOperand memory;
             if (!parse_memory(operands[store ? 0 : 1], memory, error)) {
                 error = "line " + std::to_string(item.line) + ": " + error;
@@ -1586,14 +1639,22 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
         } else if (mnemonic == "WRCR") {
             std::uint8_t control = 0;
             std::uint8_t data = 0;
-            parse_control_register(operands[0], control);
-            parse_register(operands[1], data);
+            if (operands.size() != 2 || !parse_control_register(operands[0], control) ||
+                !parse_register(operands[1], data)) {
+                error = "line " + std::to_string(item.line) +
+                        ": expected WRCR CRn, Rn";
+                return false;
+            }
             encoded = encode_or_fail(Opcode::WrCr, data, 0, control, false, 0, false, 0);
         } else if (mnemonic == "RDCR") {
             std::uint8_t control = 0;
             std::uint8_t destination = 0;
-            parse_register(operands[0], destination);
-            parse_control_register(operands[1], control);
+            if (operands.size() != 2 || !parse_register(operands[0], destination) ||
+                !parse_control_register(operands[1], control)) {
+                error = "line " + std::to_string(item.line) +
+                        ": expected RDCR Rn, CRn";
+                return false;
+            }
             encoded = encode_or_fail(Opcode::RdCr, destination, 0, control, false, 0, false, 0);
         } else if (mnemonic == "SETSP") {
             encoded = encode_or_fail(Opcode::Setsp, 0, rd, 0, false, 0, false, 0);
