@@ -129,7 +129,7 @@ is a KR232 compile-time option for the full runtime (section 6); the linker cann
 out.kro` gives `out.kro.lst`), `krc -S -l` also writes assembly, and `krc -l file.s` lists assembly
 without an object; `--listing=FILE` names it. **A bare `krc -l hello.c` (no `-c`/`-S`) writes no
 listing.** `krc image -l` writes the linked listing (`<output>.lst`); `krld` has no listing.
-`--dump-symbols IMAGE` prints KDBG (`--json`; one image; exits 2 on failure).
+`--dump-symbols IMAGE` prints KDBG (`--json`; one image; exits 1 on failure).
 
 `-I` and `-D NAME[=VALUE]` are accepted (valueless `-D` is `1`); there is no `-U` or `-include`.
 Include order is the quoting file's directory, each `-I`, `<sysroot>/include`, then
@@ -287,11 +287,21 @@ See [projects.md](../../debugger/docs/projects.md) and
 
 ## 9. Exit codes and troubleshooting
 
-- `krc`: 0 success; 1 diagnostic/output error; 2 usage/driver error (unknown option/target, missing
-  value, `-S -c`, refused `--source-root`, `no output requested`, failed `--dump-symbols`).
-  `krc image`/`krld`: 0 image, 1 any error. `<vm> vm`: guest status, 124 max-steps, 125 host error,
-  126 trap; `<vm> dbg`: 0 closed/`--frames`, 125 failed image/build/load. A guest 124/125/126 is
-  indistinguishable from the host stop.
+`krc`, `krc image` and `krld` share one exit-status convention (Q5 decision, 2026-12-27):
+
+- **0 — success.** `--help` and `--version` also exit 0 where the surface accepts them: `krc` and
+  `krld` accept both; `krc image` accepts `--help` only (`krc image --version` is an unknown option,
+  a usage error, 2).
+- **1 — processing, I/O, link or malformed-input failure:** missing source/image, compile or link
+  error, bad layout, refused output or failed `--dump-symbols`.
+- **2 — command-line usage error:** unknown option or target, missing operand or option value,
+  conflicting flags (`-S -c`, one `-o` with multiple `-c`/`-S` inputs), invalid option value,
+  target/suffix contradiction, `no output requested`, or a bare `krc`/`krld` with no operands.
+  Usage errors print usage on stderr.
+
+The VM commands keep their own policy: `<vm> vm` returns the guest status, 124 max-steps, 125 host
+error, 126 trap; `<vm> dbg` returns 0 closed/`--frames` and 125 for a failed image/build/load. A
+guest 124/125/126 is indistinguishable from the host stop.
 
 `krc` source diagnostics are `file:line:column: error: message` plus the source line and a caret;
 driver/linker errors are one line (`krc: error: ...`, `krld: ...`, `krc image: ...`).

@@ -1146,6 +1146,15 @@ section with its address and size, and every symbol with its address.
 `krc` reports source diagnostics as `file:line:column: error: message`, quotes
 the line, and marks the column. Linker errors are one-line `krld:` messages.
 
+`krc`, `krc image` and `krld` share one exit-status convention (Q5 decision, 2026-12-27):
+**0** success (and `--help`/`--version` where accepted: `krc` and `krld` accept both, while
+`krc image` accepts `--help` only and treats `--version` as an unknown option); **1** processing,
+I/O, link or malformed-input failure (missing source/image, compile or link error, bad layout,
+failed `--dump-symbols`); **2** command-line usage error (unknown option or target, missing
+operand or option value, conflicting flags such as `-S -c` or one `-o` with multiple `-c`/`-S`
+inputs, invalid option value, target/suffix contradiction, `no output requested`, or bare
+`krc`/`krld`; usage goes to stderr). The VM commands keep their own guest/124/125/126 policy.
+
 | Message | Cause | Action |
 |---|---|---|
 | `header not found: 'stdio.h'` | Wrong or missing sysroot, or no `-I` | Check `--sysroot`; the path must contain `include/stdio.h` |
