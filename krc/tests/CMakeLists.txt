@@ -13979,6 +13979,16 @@ endif()
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_exit_code_convention
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckExitCodeConvention.cmake)
 
+    # LNK-03 Low-sweep row (BUILD-INT, accepted LNK-03): --base=0/empty --entry=/
+    # --json misuse are usage errors, and default_sysroot prefers the layout
+    # beside the executable over the baked build-tree path.
+    add_test(NAME krc_tool_low_sweep
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_tool_low_sweep
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckToolLowSweep.cmake)
+
     # H5: one committed listing per target, rebuilt from that target's runtime
     # source and compared byte for byte. Editing the committed listing by hand
     # fails here, which is what makes it a description of the machine rather than
