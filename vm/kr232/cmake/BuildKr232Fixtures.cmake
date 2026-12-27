@@ -129,6 +129,14 @@ link("user-sleep.kr232" --base=0x08000000 --entry=_start
      "${OUT}/user-sleep.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
      "${OUT}/libc_user.o")
 
+# R1: every kernel call that dereferences a user argument block must refuse a
+# block outside user RAM or one whose end wraps. The fixture checks those
+# refusals and that valid blocks keep working. Raw syscall stubs only: it needs
+# neither the C library nor the display.
+compile("${OUT}/user-pointer-guard.o" "${fixtures}/user-pointer-guard.c")
+link("user-pointer-guard.kr232" --base=0x08000000 --entry=_start
+     "${OUT}/user-pointer-guard.o" "${OUT}/crt0_user.o" "${OUT}/syscall6.o")
+
 # The user-mode allocator: libc_user.c's shared family heap over the user
 # image's __heap_start..__heap_end (image tail up to the 64 KiB user stack
 # reservation below 0x10000000). Prints "user heap ok" and returns 0.

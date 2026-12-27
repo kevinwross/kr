@@ -260,11 +260,15 @@ flip_call:
   jmp submit
 
 copy_call:
-  ; R2 points at source offset, x, y, w, h.
-  ld r9, #user_low
-  ld r9, [r9]
-  cmp r2, r9
-  bcc bad_argument
+  ; R2 points at source offset, x, y, w, h (five words). Validate the whole
+  ; block as user RAM before reading any word: a low-bound-only test let a
+  ; pointer above user_high, or a block whose end wraps, reach the device or
+  ; trap in the kernel.
+  mov r8, r2
+  ld r6, #20
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
   ld r8, #gfx
   ld r8, [r8]
   ld r9, #4
@@ -282,11 +286,12 @@ copy_call:
   jmp submit
 
 line_call:
-  ; R2 points at x0, y0, x1, y1, colour.
-  ld r9, #user_low
-  ld r9, [r9]
-  cmp r2, r9
-  bcc bad_argument
+  ; R2 points at x0, y0, x1, y1, colour (five words); validate the whole block.
+  mov r8, r2
+  ld r6, #20
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
   ld r8, #gfx
   ld r8, [r8]
   ld r9, #5
@@ -304,11 +309,13 @@ line_call:
   jmp submit
 
 text_call:
-  ; R2 points at x, y, pointer, length, fg, bg.
-  ld r9, #user_low
-  ld r9, [r9]
-  cmp r2, r9
-  bcc bad_argument
+  ; R2 points at x, y, pointer, length, fg, bg (six words); validate the whole
+  ; block.
+  mov r8, r2
+  ld r6, #24
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
   ld r8, #gfx
   ld r8, [r8]
   ld r9, #6
@@ -328,11 +335,13 @@ text_call:
   jmp submit
 
 upload_call:
-  ; R2 points at source address, surface offset, w, h, source stride.
-  ld r9, #user_low
-  ld r9, [r9]
-  cmp r2, r9
-  bcc bad_argument
+  ; R2 points at source address, surface offset, w, h, source stride (five
+  ; words); validate the whole block before reading it.
+  mov r8, r2
+  ld r6, #20
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
   ld r8, #gfx
   ld r8, [r8]
   ld r9, #10
@@ -350,11 +359,13 @@ upload_call:
   jmp submit
 
 fb_info_call:
-  ; R2 points at three words that receive width, height and stride.
-  ld r9, #user_low
-  ld r9, [r9]
-  cmp r2, r9
-  bcc bad_argument
+  ; R2 points at three words that receive width, height and stride. Validate
+  ; the block before writing any of them.
+  mov r8, r2
+  ld r6, #12
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
   ld r8, #fb
   ld r8, [r8]
   ld r5, [r8+4]          ; WIDTH: +0 is CONTROL

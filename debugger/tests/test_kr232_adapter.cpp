@@ -1365,7 +1365,9 @@ KRDBG_TEST(kr232_adapter_stack_usage_follows_the_active_window) {
 }
 
 // A kernel session has two images in one machine, so the summary names them. The
-// values are kernel.kr232's and userprint.kr232's own section records.
+// values are kernel.kr232's and userprint.kr232's own section records; the kernel
+// grew when its pointer-argument calls began validating their whole user block
+// (RT-01 R1), so the kernel code/data spans track the rebuilt fixture.
 KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     const std::string root = std::string(KRDBG_SOURCE_ROOT) + "/tests/fixtures/kr232/";
     krdbg::kr232adapter::LoadedProgram loaded;
@@ -1384,14 +1386,14 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     if (kernel_code != nullptr) {
         CHECK(kernel_code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(kernel_code->base, 0x0000'0100U);
-        CHECK_EQ(kernel_code->reserved, 0x0558U);
-        CHECK_EQ(kernel_code->used, 0x045CU);
+        CHECK_EQ(kernel_code->reserved, 0x0562U);
+        CHECK_EQ(kernel_code->used, 0x0466U);
         CHECK(kernel_code->used_known);
     }
     const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
     CHECK(kernel_data != nullptr);
     if (kernel_data != nullptr) {
-        CHECK_EQ(kernel_data->base, 0x0000'0658U);
+        CHECK_EQ(kernel_data->base, 0x0000'0664U);
         CHECK_EQ(kernel_data->reserved, 0x1CU);
         CHECK_EQ(kernel_data->used, 0x1CU);
         CHECK(kernel_data->used_known);

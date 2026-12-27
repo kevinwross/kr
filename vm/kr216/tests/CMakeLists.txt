@@ -125,6 +125,15 @@ add_test(NAME kr216_missing_image
             -P ${KR216_CHECK_CLI})
 
 if(KR216_BUILD_GUEST_TESTS)
+    # R2: <limits.h> follows the KR216 profile (16-bit int, 32-bit long,
+    # 64-bit long long); wrong values fail the fixture's preprocessor checks.
+    if(KRG_KRC)
+        add_test(NAME kr216_limits_header
+            COMMAND ${KRG_KRC} --target=kr216 -fsyntax-only
+                    --sysroot "${PROJECT_SOURCE_DIR}/../../krc/sysroot"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/limits-kr216.c")
+    endif()
+
     # One compiler-generated guest program: build it, run it headless and bounded,
     # then check the exit status, the screen text and (optionally) the trap report.
     function(add_guest_program_test name source expect_exit expect_display)

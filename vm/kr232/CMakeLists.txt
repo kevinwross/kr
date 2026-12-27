@@ -414,6 +414,26 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DPROGRAM=${KR232_FIXTURE_DIR}/user-syscall-regs.kr232
                     -DEXPECT_EXIT=0
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # R1: the pointer-argument syscalls (COPY_RECT, DRAW_LINE, DRAW_TEXT,
+        # UPLOAD and FB_INFO) validate the whole argument block against user RAM.
+        # The fixture passes a low pointer, a base above user_high, a block that
+        # straddles user_high and one whose end wraps; each must answer -1 and
+        # leave the guest running. It then exercises valid blocks for the same
+        # calls. It returns the set of failed expectations, so exit 0 is success.
+        add_test(NAME kr232_kernel_pointer_guard
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-pointer-guard.kr232
+                    -DEXPECT_EXIT=0
+                    -DMAX_STEPS=200000
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # R2: <limits.h> follows the KR232 profile: 32-bit int and long, no
+        # long long, so the LLONG_*/ULLONG_MAX limits are absent.
+        add_test(NAME kr232_limits_header
+            COMMAND ${KRG_KRC} --target=kr232 -fsyntax-only
+                    --sysroot "${PROJECT_SOURCE_DIR}/../../krc/sysroot"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/limits-kr232.c")
         # G-219: the bulk copy/fill device calls through the kernel. The fixture
         # moves a frame through the blitter; the row's 200000-step budget would be
         # exhausted by a byte loop, so passing is evidence of the host move. The
@@ -719,6 +739,7 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-text.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-syscall-regs.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-calls.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-pointer-guard.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-blit.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-memory.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-sleep.c"
