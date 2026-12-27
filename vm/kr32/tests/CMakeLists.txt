@@ -116,6 +116,10 @@ kr32_add_test_image(runtime_abort ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_a
 kr32_add_test_image(runtime_printf ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_printf.c FALSE)
 kr32_add_test_image(runtime_string_oom ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_string_oom.cpp TRUE)
 kr32_add_test_image(runtime_vector_oom ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_vector_oom.cpp TRUE)
+kr32_add_test_image(runtime_sysroot_lows ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_sysroot_lows.c FALSE)
+kr32_add_test_image(runtime_assert_text ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_assert_text.c FALSE)
+kr32_add_test_image(runtime_low_sweep ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_low_sweep.c FALSE)
+kr32_add_test_image(runtime_heap_double_free ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_heap_double_free.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -210,6 +214,41 @@ add_test(NAME kr32_runtime_vector_oom
             -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_vector_oom.kr32
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_vector_oom
             -DEXPECT_EXIT=134
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+
+# RT-03: sysroot Low sweep (limits/va_copy/HUGE_VAL/assert.h), runtime Low
+# sweep (strtod, atoi, getdelim, vfscanf, mktime, perror), and heap double-free.
+add_test(NAME kr32_runtime_sysroot_lows
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_sysroot_lows.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_sysroot_lows
+            -DEXPECT_EXIT=0
+            -DEXPECT_OUTPUT=sysroot lows ok
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_assert_text
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_assert_text.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_assert_text
+            -DEXPECT_EXIT=0
+            "-DEXPECT_OUTPUT=captured:2 + 2 == 5"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_low_sweep
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_low_sweep.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_low_sweep
+            -DEXPECT_EXIT=0
+            -DEXPECT_OUTPUT=low sweep ok
+            -DEXPECT_OUTPUT_ABSENT=perror-probe
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_heap_double_free
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_heap_double_free.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_heap_double_free
+            -DEXPECT_EXIT=0
             -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
 
 

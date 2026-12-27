@@ -3,7 +3,10 @@
 
 #define M_PI 3.14159265358979323846
 #define M_E 2.71828182845904523536
-#define HUGE_VAL (1.0 / 0.0)
+/* A floating literal that rounds to +infinity, rather than a zero divide: the
+   constant is usable at file scope and in constant expressions on every
+   profile with double. */
+#define HUGE_VAL (1e309)
 
 /* The IP16 profile has no floating-point type, so these declarations are
  * absent there and naming one is diagnosed. */

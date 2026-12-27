@@ -33,6 +33,9 @@
 #define LONG_MIN (-2147483647L - 1)
 #define LONG_MAX 2147483647L
 #define ULONG_MAX 4294967295UL
+#define PTRDIFF_MIN (-32767 - 1)
+#define PTRDIFF_MAX 32767
+#define SIZE_MAX 65535U
 #elif defined(__kr64__)
 /* KR64 is LP64: int stays 32 bits and long is 64 bits. */
 #define INT_MIN (-2147483647 - 1)
@@ -41,6 +44,9 @@
 #define LONG_MIN (-9223372036854775807L - 1)
 #define LONG_MAX 9223372036854775807L
 #define ULONG_MAX 18446744073709551615UL
+#define PTRDIFF_MIN (-9223372036854775807L - 1)
+#define PTRDIFF_MAX 9223372036854775807L
+#define SIZE_MAX 18446744073709551615UL
 #else
 /* KR32 and KR232 are ILP32: int and long are 32 bits. */
 #define INT_MIN (-2147483647 - 1)
@@ -49,6 +55,9 @@
 #define LONG_MIN (-2147483647L - 1)
 #define LONG_MAX 2147483647L
 #define ULONG_MAX 4294967295UL
+#define PTRDIFF_MIN (-2147483647L - 1)
+#define PTRDIFF_MAX 2147483647L
+#define SIZE_MAX 4294967295U
 #endif
 
 /* KR232 has no long long type (long_long_bits is zero), so the C11 limits

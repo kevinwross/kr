@@ -253,7 +253,26 @@ void free(void *pointer) {
     const KRC_HEAP_SIZE_TYPE address = (KRC_HEAP_SIZE_TYPE)header;
     const KRC_HEAP_SIZE_TYPE header_size =
         (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header);
+    const KRC_HEAP_SIZE_TYPE heap_start =
+        (KRC_HEAP_SIZE_TYPE)KRC_HEAP_START_SYMBOL;
+    const KRC_HEAP_SIZE_TYPE heap_limit =
+        (KRC_HEAP_SIZE_TYPE)KRC_HEAP_END_SYMBOL;
+    /* Refuse pointers outside the heap region or off the allocation grid before
+       reading a header, and ignore a block that is already free. A double free
+       used to push the same block onto the free list twice, making its next
+       link point at itself and corrupting every later allocation. */
+    if (address < heap_start || address >= heap_limit ||
+        (address % KRC_HEAP_ALIGNMENT) != 0u ||
+        address > heap_limit - header_size) {
+        return;
+    }
+    if (heap_block_is_free(header)) {
+        return;
+    }
     const KRC_HEAP_SIZE_TYPE block_size = heap_block_size(header);
+    if (block_size > heap_limit - address - header_size) {
+        return;
+    }
     const KRC_HEAP_SIZE_TYPE next_limit = (KRC_HEAP_SIZE_TYPE)heap_next;
 
     /* The predecessor was recorded when it was last changed; verify it is still

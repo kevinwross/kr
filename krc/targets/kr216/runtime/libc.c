@@ -1393,6 +1393,43 @@ void abort(void) {
     __krc_exit(134);
 }
 
+void __krc_assert_fail(const char *expression, const char *file, int line) {
+    /* Written with character constants rather than a string literal: a literal
+       in libc.c would emit .str.0 and collide with the program's own literal
+       table on kr216. */
+    char prefix[] = {'a', 's', 's', 'e', 'r', 't', 'i', 'o', 'n', ' ',
+                     'f', 'a', 'i', 'l', 'e', 'd', ':', ' ', 0};
+    for (int index = 0; prefix[index] != 0; index++) {
+        putchar(prefix[index]);
+    }
+    while (*expression != 0) {
+        putchar(*expression++);
+    }
+    putchar(' ');
+    putchar('(');
+    while (*file != 0) {
+        putchar(*file++);
+    }
+    putchar(':');
+    if (line == 0) {
+        putchar('0');
+    } else {
+        char digits[12];
+        int count = 0;
+        int value = line;
+        while (value > 0) {
+            digits[count++] = (char)('0' + value % 10);
+            value /= 10;
+        }
+        while (count > 0) {
+            putchar(digits[--count]);
+        }
+    }
+    putchar(')');
+    putchar('\n');
+    abort();
+}
+
 static void (*quick_exit_handlers[16])(void);
 static int quick_exit_handler_count;
 

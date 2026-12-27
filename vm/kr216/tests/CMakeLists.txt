@@ -187,6 +187,9 @@ if(KR216_BUILD_GUEST_TESTS)
         "-DDISPLAY_INPUT=hello|" "-DMAX_INSTRUCTIONS=2000000")
     add_guest_program_test(kr216_runtime_dialog_stub
         "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_dialog_stub.c" 0 "")
+    add_guest_program_test(kr216_runtime_sysroot_lows
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_sysroot_lows.c" 0
+        "sysroot lows ok" "-DMAX_INSTRUCTIONS=2000000")
 
     # The hello image is the fixture for the command and display rows, so it runs
     # once and the later rows depend on it.

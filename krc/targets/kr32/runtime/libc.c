@@ -1082,11 +1082,14 @@ int snprintf(char *destination, unsigned int size, const char *format, ...) {
     int saved_limit = format_limit;
     format_buffer = destination;
     format_count = 0;
-    format_limit = (int)size;
+    /* The count is an int; a size above INT_MAX must clamp the limit rather
+     * than cast negative and silently remove it. */
+    const int limit = size > 2147483647u ? 2147483647 : (int)size;
+    format_limit = limit;
     format_output(format, arguments);
     int result = format_count;
     if (size > 0) {
-        int stored = format_count < (int)size ? format_count : (int)size - 1;
+        int stored = format_count < limit ? format_count : limit - 1;
         destination[stored] = 0;
     }
     format_buffer = saved_buffer;
@@ -1118,11 +1121,12 @@ int vsnprintf(char *destination, unsigned int size, const char *format,
     int saved_limit = format_limit;
     format_buffer = destination;
     format_count = 0;
-    format_limit = (int)size;
+    const int limit = size > 2147483647u ? 2147483647 : (int)size;
+    format_limit = limit;
     format_output(format, arguments);
     const int result = format_count;
     if (size > 0) {
-        const int stored = format_count < (int)size ? format_count : (int)size - 1;
+        const int stored = format_count < limit ? format_count : limit - 1;
         destination[stored] = 0;
     }
     format_buffer = saved_buffer;
@@ -1415,40 +1419,72 @@ char *strtok_r(char *text, const char *delimiters, char **save) {
     return token;
 }
 
+long strtol(const char *text, char **end, int base);
+
 int atoi(const char *text) {
-    int sign = 1;
-    int value = 0;
-    while (*text == ' ' || *text == '\t' || *text == '\n' ||
-           *text == '\r') {
-        text++;
-    }
-    if (*text == '-') {
-        sign = -1;
-        text++;
-    } else if (*text == '+') {
-        text++;
-    }
-    while (*text >= '0' && *text <= '9') {
-        value = value * 10 + (*text - '0');
-        text++;
-    }
-    return sign * value;
+    return (int)strtol(text, 0, 10);
 }
 
 long atol(const char *text) {
-    return (long)atoi(text);
+    return strtol(text, 0, 10);
 }
 
 double strtod(const char *text, char **end) {
     const char *cursor = text;
     while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' ||
-           *cursor == '\r') {
+           *cursor == '\r' || *cursor == '\v' || *cursor == '\f') {
         cursor++;
     }
     int negative = 0;
     if (*cursor == '+' || *cursor == '-') {
         negative = *cursor == '-';
         cursor++;
+    }
+    /* The plain spellings strtod must accept: inf, infinity and nan (with an
+     * optional parenthesised n-char-sequence), case-insensitive after the
+     * sign. They are checked before digit scanning because 'i' and 'n' are not
+     * numeric starts. */
+    {
+        const char *spelling = cursor;
+        if ((spelling[0] == 'i' || spelling[0] == 'I') &&
+            (spelling[1] == 'n' || spelling[1] == 'N') &&
+            (spelling[2] == 'f' || spelling[2] == 'F')) {
+            if ((spelling[3] == 'i' || spelling[3] == 'I') &&
+                (spelling[4] == 'n' || spelling[4] == 'N') &&
+                (spelling[5] == 'i' || spelling[5] == 'I') &&
+                (spelling[6] == 't' || spelling[6] == 'T') &&
+                (spelling[7] == 'y' || spelling[7] == 'Y')) {
+                spelling += 8;
+            } else {
+                spelling += 3;
+            }
+            if (end) {
+                *end = (char *)spelling;
+            }
+            double infinity = 1e309;
+            return negative ? -infinity : infinity;
+        }
+        if ((spelling[0] == 'n' || spelling[0] == 'N') &&
+            (spelling[1] == 'a' || spelling[1] == 'A') &&
+            (spelling[2] == 'n' || spelling[2] == 'N')) {
+            spelling += 3;
+            if (*spelling == '(') {
+                const char *close = spelling + 1;
+                while (*close != 0 && *close != ')') {
+                    close++;
+                }
+                if (*close == ')') {
+                    spelling = close + 1;
+                }
+            }
+            if (end) {
+                *end = (char *)spelling;
+            }
+            double not_a_number = 0.0;
+            unsigned short *words = (unsigned short *)&not_a_number;
+            words[3] = 0x7FF8u;
+            return negative ? -not_a_number : not_a_number;
+        }
     }
     double value = 0.0;
     int digits = 0;
@@ -1478,15 +1514,41 @@ double strtod(const char *text, char **end) {
         int exponent = 0;
         int exponent_digits = 0;
         while (*cursor >= '0' && *cursor <= '9') {
-            exponent = exponent * 10 + (*cursor - '0');
+            if (exponent < 10000) {
+                exponent = exponent * 10 + (*cursor - '0');
+            }
             cursor++;
             exponent_digits++;
         }
         if (exponent_digits == 0) {
             cursor = exponent_start;
-        } else {
-            for (int index = 0; index < exponent; index++) {
-                value = exponent_negative ? value / 10.0 : value * 10.0;
+        } else if (value != 0.0) {
+            /* Bound both the exponent value and its work: 1e2000000000 must
+             * saturate quickly instead of spinning two billion iterations. A
+             * negative exponent is applied in chunks no larger than 10^300 so
+             * a large value divided by a large power stays representable. */
+            if (exponent_negative) {
+                int remaining = exponent;
+                while (remaining > 0 && value != 0.0) {
+                    const int chunk = remaining > 300 ? 300 : remaining;
+                    double factor = 1.0;
+                    for (int index = 0; index < chunk; index++) {
+                        factor *= 10.0;
+                    }
+                    value /= factor;
+                    remaining -= chunk;
+                }
+                if (remaining > 0) {
+                    value = 0.0;
+                }
+            } else if (exponent > 309) {
+                value = 1e309;
+            } else {
+                double factor = 1.0;
+                for (int index = 0; index < exponent; index++) {
+                    factor *= 10.0;
+                }
+                value *= factor;
             }
         }
     }
@@ -2078,15 +2140,16 @@ char *strerror(int code) {
     }
 }
 
+struct FILE;
+extern struct FILE *stderr;
+int fprintf(struct FILE *stream, const char *format, ...);
+
 void perror(const char *prefix) {
     if (prefix != 0 && *prefix != 0) {
-        while (*prefix != 0) {
-            putchar(*prefix++);
-        }
-        putchar(':');
-        putchar(' ');
+        fprintf(stderr, "%s: %s\n", prefix, strerror(krc_errno));
+    } else {
+        fprintf(stderr, "%s\n", strerror(krc_errno));
     }
-    puts(strerror(krc_errno));
 }
 
 struct FILE {
@@ -2328,10 +2391,21 @@ int getdelim(char **line, unsigned int *capacity, int delimiter,
         return -1;
     }
     if (*line == 0 || *capacity == 0) {
-        *capacity = 128;
-        *line = (char *)malloc(*capacity);
         if (*line == 0) {
-            return -1;
+            *capacity = 128;
+            *line = (char *)malloc(*capacity);
+            if (*line == 0) {
+                return -1;
+            }
+        } else {
+            /* A caller buffer with *capacity == 0 is still the caller's
+             * allocation: grow it with realloc, never replace the pointer. */
+            *capacity = 128;
+            char *larger = (char *)realloc(*line, *capacity);
+            if (larger == 0) {
+                return -1;
+            }
+            *line = larger;
         }
     }
     unsigned int length = 0;
@@ -2344,7 +2418,13 @@ int getdelim(char **line, unsigned int *capacity, int delimiter,
             break;
         }
         if (length + 1 >= *capacity) {
+            if (*capacity > 2147483647u) {
+                return -1;
+            }
             const unsigned int grown = *capacity * 2;
+            if (grown <= *capacity) {
+                return -1;
+            }
             char *larger = (char *)realloc(*line, grown);
             if (larger == 0) {
                 return -1;
@@ -2721,10 +2801,43 @@ int vfscanf(struct FILE *stream, const char *format, va_list arguments) {
     if (stream == 0) {
         return -1;
     }
-    char buffer[4096];
-    const unsigned int length = fread(buffer, 1, sizeof(buffer) - 1, stream);
+    /* Read the whole stream into a growing buffer: the old fixed 4096-byte
+     * chunk silently discarded every later field, so a conversion after the
+     * first 4095 bytes failed even though the data was there. */
+    unsigned int capacity = 4096;
+    unsigned int length = 0;
+    char *buffer = (char *)malloc(capacity);
+    if (buffer == 0) {
+        return -1;
+    }
+    for (;;) {
+        if (length + 1 >= capacity) {
+            if (capacity > 2147483647u) {
+                break;
+            }
+            const unsigned int grown = capacity * 2;
+            char *larger = (char *)realloc(buffer, grown);
+            if (larger == 0) {
+                free(buffer);
+                return -1;
+            }
+            buffer = larger;
+            capacity = grown;
+        }
+        const unsigned int request = capacity - length - 1;
+        const int got = (int)fread(buffer + length, 1, request, stream);
+        if (got <= 0) {
+            break;
+        }
+        length += (unsigned int)got;
+        if ((unsigned int)got < request) {
+            break;
+        }
+    }
     buffer[length] = 0;
-    return scan_text(buffer, format, arguments);
+    const int assigned = scan_text(buffer, format, arguments);
+    free(buffer);
+    return assigned;
 }
 
 int fscanf(struct FILE *stream, const char *format, ...) {
@@ -3031,11 +3144,47 @@ time_t mktime(struct tm *value) {
     if (value == 0) {
         return -1;
     }
-    const long days =
-        days_from_civil((long)value->tm_year + 1900L,
-                        (long)value->tm_mon + 1L, (long)value->tm_mday);
-    return (time_t)(days * 86400L + (long)value->tm_hour * 3600L +
-                    (long)value->tm_min * 60L + (long)value->tm_sec);
+    /* Normalise an out-of-range month first, then let the civil-day and
+       second arithmetic carry any out-of-range day/time fields. */
+    long year = (long)value->tm_year + 1900L;
+    long month = (long)value->tm_mon;
+    long month_carry = month / 12L;
+    long month_remainder = month % 12L;
+    if (month_remainder < 0) {
+        month_remainder += 12L;
+        month_carry -= 1L;
+    }
+    year += month_carry;
+    month = month_remainder;
+    const long days = days_from_civil(year, month + 1L, 1L) +
+                      ((long)value->tm_mday - 1L);
+    const long seconds = days * 86400L + (long)value->tm_hour * 3600L +
+                         (long)value->tm_min * 60L + (long)value->tm_sec;
+    long day_number = seconds / 86400L;
+    long within_day = seconds % 86400L;
+    if (within_day < 0) {
+        within_day += 86400L;
+        day_number -= 1L;
+    }
+    long normal_year = 0;
+    long normal_month = 0;
+    long normal_day = 0;
+    civil_from_days(day_number, &normal_year, &normal_month, &normal_day);
+    value->tm_year = (int)(normal_year - 1900L);
+    value->tm_mon = (int)(normal_month - 1L);
+    value->tm_mday = (int)normal_day;
+    value->tm_hour = (int)(within_day / 3600L);
+    value->tm_min = (int)((within_day % 3600L) / 60L);
+    value->tm_sec = (int)(within_day % 60L);
+    long weekday = (day_number + 4L) % 7L;
+    if (weekday < 0) {
+        weekday += 7L;
+    }
+    value->tm_wday = (int)weekday;
+    value->tm_yday =
+        (int)(day_number - days_from_civil(normal_year, 1L, 1L));
+    value->tm_isdst = 0;
+    return (time_t)seconds;
 }
 
 static const char *const short_months[] = {"Jan", "Feb", "Mar", "Apr",

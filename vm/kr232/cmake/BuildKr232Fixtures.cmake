@@ -197,6 +197,24 @@ link("runtime-printf.kr232" --entry=_start
      "${OUT}/display_stdio_crt0.o" "${OUT}/rt_printf.o"
      "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
 
+# RT-03 Low sweep on the full runtime: sysroot macros/va_copy/HUGE_VAL,
+# assert expression text, strtod/atoi/getdelim/vfscanf/mktime/perror, and the
+# heap double-free guard.
+foreach(_low IN ITEMS sysroot-lows assert-text low-sweep heap-double-free)
+    compile("${OUT}/rt_low_${_low}.o" "${fixtures}/runtime-${_low}.c" --far-calls)
+    link("runtime-${_low}.kr232" --entry=_start
+         "${OUT}/display_stdio_crt0.o" "${OUT}/rt_low_${_low}.o"
+         "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
+endforeach()
+
+# RT-03: the direct keyboard-page input_pending() must agree with SYS 24's
+# queued-event count. Kernel-mode image: crt0 + the program + input.c only.
+compile("${OUT}/rt_input_pending.o" "${fixtures}/runtime-input-pending.c")
+compile("${OUT}/rt_input.o" "${ROOT}/../../krc/targets/kr232/runtime/input.c")
+link("runtime-input-pending.kr232" --entry=_start
+     "${OUT}/display_stdio_crt0.o" "${OUT}/rt_input_pending.o"
+     "${OUT}/rt_input.o")
+
 # RT-02: the exit family -- quick_exit, _Exit and abort must not run atexit
 # handlers. One source, three EXIT_CASE builds.
 foreach(_exit_case IN ITEMS 1 2 3)

@@ -27,16 +27,33 @@ krwin::krwin(const display_viewport &panel, const char *title, bool border,
     // If there is a title, it will subtract 1 row from the viewport height to make space for the title.
     if (!title_.empty())
     {
-        viewport_.rows = viewport_.rows - 1;
-        viewport_.row = viewport_.row + 1;
+        if (viewport_.rows > 0)
+        {
+            viewport_.rows = viewport_.rows - 1;
+            viewport_.row = viewport_.row + 1;
+        }
     }
     // If there is a border, it will subtract 2 rows and 2 columns from the viewport to make space for the border.
     if (border_)
     {
-        viewport_.rows = viewport_.rows - 2;
-        viewport_.row = viewport_.row + 1;
-        viewport_.cols = viewport_.cols - 2;
-        viewport_.col = viewport_.col + 1;
+        if (viewport_.rows >= 2)
+        {
+            viewport_.rows = viewport_.rows - 2;
+            viewport_.row = viewport_.row + 1;
+        }
+        else
+        {
+            viewport_.rows = 0;
+        }
+        if (viewport_.cols >= 2)
+        {
+            viewport_.cols = viewport_.cols - 2;
+            viewport_.col = viewport_.col + 1;
+        }
+        else
+        {
+            viewport_.cols = 0;
+        }
     }
     cursor_color_ = current_style().body;  // Initialize the cursor color to the body color of the current style
     cursor_ = {0,0,1}; // This cursor will be relative to the viewport's top-left corner

@@ -676,6 +676,46 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 -DEXPECT_EXIT=0
                 -DEXPECT_OUTPUT=printf ok
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_sysroot_lows
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-sysroot-lows.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_sysroot_lows
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=sysroot lows ok
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_assert_text
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-assert-text.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_assert_text
+                -DEXPECT_EXIT=0
+                "-DEXPECT_OUTPUT=captured:2 + 2 == 5"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_low_sweep
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-low-sweep.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_low_sweep
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=low sweep ok
+                -DEXPECT_OUTPUT_ABSENT=perror-probe
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_heap_double_free
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-heap-double-free.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_heap_double_free
+                -DEXPECT_EXIT=0
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_input_pending
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-input-pending.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_input_pending
+                -DKEYBOARD_INPUT=ab
+                -DEXPECT_EXIT=0
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
 
     # The presentation font scale (--display-font-scale): the standalone presenter
     # ships the krdbg DISPLAY default (130%), 100 is the native 8x16 cell, and a
@@ -802,6 +842,12 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-stdio-math.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-exit-family.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-printf.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-sysroot-lows.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-assert-text.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-low-sweep.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-heap-double-free.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-input-pending.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../krc/targets/kr232/runtime/input.c"
             "${KR232_RUNTIME_DIR}/crt0_user.s"
             "${KR232_RUNTIME_DIR}/crt0.s"
             "${KR232_RUNTIME_DIR}/libc_full.c"

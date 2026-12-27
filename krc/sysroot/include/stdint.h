@@ -2,6 +2,7 @@
 #define KRC_STDINT_H
 
 #include <bits/stdint.h>
+#include <limits.h> /* SIZE_MAX, PTRDIFF_MIN/PTRDIFF_MAX */
 
 #define INT8_MIN (-128)
 #define INT8_MAX 127

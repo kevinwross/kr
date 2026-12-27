@@ -123,26 +123,13 @@ krc_sys_arg:
   ld r2, #-1
   ret
 
-; The C library ends a program with exit(status); kr232's SYS 0 is that call, with
-; the status already in R2.
-.globl exit
-exit:
-  push r2
-  call __krc_run_atexit
-  pop r2
-  ld r7, #0
-  sys
-  ret
-
-; _Exit and abort stop without running the atexit handlers.
+; _Exit and abort stop without running the atexit handlers. exit() itself lives
+; in libc_full.c so a program that never calls exit also prunes the atexit
+; registry (and the heap data in the same section) from a GC link.
 .globl __krc_exit_now
 __krc_exit_now:
   ld r7, #0
   sys
-  ret
-
-.weak __krc_run_atexit
-__krc_run_atexit:
   ret
 
 ; One character to the console: store it, then write that one byte. `puts` and the
