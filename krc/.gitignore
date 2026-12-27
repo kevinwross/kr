@@ -26,11 +26,24 @@ __pycache__/
 *.exe
 *.pdb
 *.ilk
+# The current compiler/linker outputs: KRO objects, target images, flat images
+# and the listing/map sidecars. The pre-merge `.k32`/`.kex`/`.st16` names stay
+# ignored for old scratch trees.
+*.kro
+*.kr32
+*.kr216
+*.kr232
+*.flat
+*.map
+*.lst
 *.k32
 *.kex
 *.st16
 *.bin
-*.lst
+
+# Per-project debugger build state and generated example build trees.
+**/.krdbg/
+/examples/build/
 
 # Private VM copies for the executed tests (see Arm64-readme.md). Kept outside
 # build/ so a clean gate does not delete them, and never committed: they are

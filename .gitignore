@@ -13,3 +13,10 @@ build/
 
 # The canonical current-release executables (a Release build fills it).
 bin/
+
+# Per-project debugger build state: a project's `.krdbg/` directory holds its
+# generated build tree, caches and layer settings, never source. Generated
+# example build trees under krc/examples are covered by `build/` above once
+# `.krdbg` itself is ignored.
+**/.krdbg/
+krc/examples/build/
