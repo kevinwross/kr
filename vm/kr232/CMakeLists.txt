@@ -637,6 +637,37 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 --max-steps 4000000 --display null --dump display)
     set_tests_properties(kr232_runtime_convert_scan PROPERTIES
         LABELS "unit" PASS_REGULAR_EXPRESSION "convert scan ok")
+    # RT-02: full-runtime stdio/math/tmpfile and exit-family regressions.
+    add_test(NAME kr232_runtime_stdio_math
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-stdio-math.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_stdio_math
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=stdio math ok
+                -DCHECK_NO_TMPFILE=ON
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_quick_exit
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-exit-1.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_quick_exit
+                -DEXPECT_EXIT=7
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_underscore_exit
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-exit-2.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_underscore_exit
+                -DEXPECT_EXIT=7
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_abort
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-exit-3.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_abort
+                -DEXPECT_EXIT=134
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
 
     # The presentation font scale (--display-font-scale): the standalone presenter
     # ships the krdbg DISPLAY default (130%), 100 is the native 8x16 cell, and a
@@ -760,12 +791,15 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-frameless.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-stdio.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-convert-scan.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-stdio-math.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-exit-family.c"
             "${KR232_RUNTIME_DIR}/crt0_user.s"
             "${KR232_RUNTIME_DIR}/crt0.s"
             "${KR232_RUNTIME_DIR}/libc_full.c"
             "${KR232_RUNTIME_DIR}/libc.c"
             "${KR232_RUNTIME_DIR}/libc_user.c"
             "${KR232_RUNTIME_DIR}/fileio_full.s"
+            "${KR232_RUNTIME_DIR}/fileio_user.s"
             "${KR232_RUNTIME_DIR}/syscall.s"
             "${KR232_RUNTIME_DIR}/syscall6.s"
         COMMENT "Building the kr232 fixtures and kernel with krc"

@@ -57,6 +57,12 @@ exit:
         SYSCALL #32
         HALT
 
+; _Exit/abort path: stop without running the atexit handlers.
+        .global __krc_exit_now
+__krc_exit_now:
+        SYSCALL #32
+        HALT
+
 ; Weak default for programs linked without the C runtime.
 __krc_run_atexit:
         RET

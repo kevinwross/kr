@@ -182,3 +182,20 @@ compile("${OUT}/rt_convert.o" "${fixtures}/runtime-convert-scan.c" --far-calls)
 link("runtime-convert-scan.kr232" --entry=_start
      "${OUT}/rt_convert_crt0.o" "${OUT}/rt_convert.o"
      "${OUT}/rt_convert_libc.o" "${OUT}/rt_convert_fileio.o")
+
+# RT-02: ungetc/fread/fseek, tmpfile cleanup and floor/ceil/sqrt on the full
+# runtime. Reuses the display-stdio full-runtime objects compiled above.
+compile("${OUT}/rt_stdio_math.o" "${fixtures}/runtime-stdio-math.c" --far-calls)
+link("runtime-stdio-math.kr232" --entry=_start
+     "${OUT}/display_stdio_crt0.o" "${OUT}/rt_stdio_math.o"
+     "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
+
+# RT-02: the exit family -- quick_exit, _Exit and abort must not run atexit
+# handlers. One source, three EXIT_CASE builds.
+foreach(_exit_case IN ITEMS 1 2 3)
+    compile("${OUT}/rt_exit_${_exit_case}.o" "${fixtures}/runtime-exit-family.c"
+            --far-calls -DEXIT_CASE=${_exit_case})
+    link("runtime-exit-${_exit_case}.kr232" --entry=_start
+         "${OUT}/display_stdio_crt0.o" "${OUT}/rt_exit_${_exit_case}.o"
+         "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
+endforeach()

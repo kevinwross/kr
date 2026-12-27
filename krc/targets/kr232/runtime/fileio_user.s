@@ -185,11 +185,27 @@ krc_sys_fcntl:
 
 .globl exit
 exit:
+  push r2
+  call __krc_run_atexit
+  pop r2
   mov r3, r2
   ld r5, #0
   ld r4, #0
   ld r2, #0
   jmp __kr232_syscall
+
+; _Exit and abort stop without running the atexit handlers.
+.globl __krc_exit_now
+__krc_exit_now:
+  mov r3, r2
+  ld r5, #0
+  ld r4, #0
+  ld r2, #0
+  jmp __kr232_syscall
+
+.weak __krc_run_atexit
+__krc_run_atexit:
+  ret
 
 .globl putchar
 putchar:

@@ -108,6 +108,10 @@ kr32_add_test_image(display_debug_input ${PROJECT_SOURCE_DIR}/tests/fixtures/dis
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
 kr32_add_test_image(exit_code_300 ${PROJECT_SOURCE_DIR}/tests/fixtures/exit_code_300.c FALSE)
 kr32_add_test_image(runtime_convert_scan ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_convert_scan.c FALSE)
+kr32_add_test_image(runtime_stdio_math ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_stdio_math.c FALSE)
+kr32_add_test_image(runtime_quick_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_quick_exit.c FALSE)
+kr32_add_test_image(runtime_underscore_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_underscore_exit.c FALSE)
+kr32_add_test_image(runtime_abort ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_abort.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -141,6 +145,41 @@ add_test(NAME kr32_runtime_convert_scan
             --display null --max-steps 20000000 --dump display)
 set_tests_properties(kr32_runtime_convert_scan PROPERTIES
     PASS_REGULAR_EXPRESSION "convert scan ok")
+
+# RT-02: fread/ungetc/fseek, tmpfile cleanup, floor/ceil/sqrt. The row also
+# checks that fclose(tmpfile) removed the host file.
+add_test(NAME kr32_runtime_stdio_math
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_stdio_math.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_stdio_math
+            -DEXPECT_EXIT=0
+            -DEXPECT_OUTPUT=stdio math ok
+            -DCHECK_NO_TMPFILE=ON
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+
+# RT-02: quick_exit/_Exit/abort must not run atexit handlers.
+add_test(NAME kr32_runtime_quick_exit
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_quick_exit.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_quick_exit
+            -DEXPECT_EXIT=7
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_underscore_exit
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_underscore_exit.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_underscore_exit
+            -DEXPECT_EXIT=7
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_abort
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_abort.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_abort
+            -DEXPECT_EXIT=134
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
 
 
 # The presentation font scale (--display-font-scale): the standalone presenter

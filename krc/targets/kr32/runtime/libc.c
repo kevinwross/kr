@@ -219,6 +219,7 @@ extern int krc_sys_dup2(int source, int target);
 
 int putchar(int character);
 void exit(int status);
+void __krc_exit_now(int status);
 
 int puts(const char *text) {
     while (*text) {
@@ -1209,27 +1210,106 @@ long long llabs(long long value) {
 double fabs(double value) {    return value < 0.0 ? -value : value;
 }
 
-double floor(double value) {
-    long truncated = (long)value;
-    if ((double)truncated > value) {
-        truncated = truncated - 1;
+static int double_is_nonfinite(double value) {
+    unsigned short *words = (unsigned short *)&value;
+    return ((words[3] >> 4) & 0x7FFu) == 0x7FFu;
+}
+
+static double make_nan(void) {
+    double value = 0.0;
+    unsigned short *words = (unsigned short *)&value;
+    words[3] = 0x7FF8u;
+    return value;
+}
+
+/* Truncate a positive finite double to its integer part by clearing the
+ * fractional mantissa bits. This never converts through a 32-bit long, which
+ * is undefined once the value reaches 2^31. */
+static double truncate_magnitude(double value) {
+    unsigned short *words = (unsigned short *)&value;
+    const int biased = ((words[3] >> 4) & 0x7FFu);
+    const int exponent = biased - 1023;
+    if (exponent >= 52) {
+        return value;
     }
-    return (double)truncated;
+    if (exponent < 0) {
+        return 0.0;
+    }
+    int bits = 52 - exponent;
+    double result = value;
+    unsigned short *out = (unsigned short *)&result;
+    int index = 0;
+    while (bits > 0 && index < 4) {
+        const int take = bits > 16 ? 16 : bits;
+        const unsigned int mask = (1u << take) - 1u;
+        out[index] = (unsigned short)(out[index] & ~mask);
+        bits -= take;
+        index++;
+    }
+    return result;
+}
+
+double floor(double value) {
+    if (value != value || double_is_nonfinite(value) || value == 0.0) {
+        return value;
+    }
+    const int negative = double_is_negative(value);
+    const double magnitude = negative ? -value : value;
+    const double truncated = truncate_magnitude(magnitude);
+    if (!negative) {
+        return truncated;
+    }
+    if (truncated == magnitude) {
+        return -truncated;
+    }
+    return -(truncated + 1.0);
 }
 
 double ceil(double value) {
-    long truncated = (long)value;
-    if ((double)truncated < value) {
-        truncated = truncated + 1;
+    if (value != value || double_is_nonfinite(value) || value == 0.0) {
+        return value;
     }
-    return (double)truncated;
+    const int negative = double_is_negative(value);
+    const double magnitude = negative ? -value : value;
+    const double truncated = truncate_magnitude(magnitude);
+    if (!negative) {
+        if (truncated == magnitude) {
+            return truncated;
+        }
+        return truncated + 1.0;
+    }
+    return -truncated;
 }
 
 double sqrt(double value) {
-    if (value <= 0.0) {
-        return 0.0;
+    if (value != value) {
+        return value;
     }
-    double estimate = value >= 1.0 ? value : 1.0;
+    unsigned short *words = (unsigned short *)&value;
+    const int biased = ((words[3] >> 4) & 0x7FFu);
+    if (biased == 0x7FFu) {
+        if ((words[3] >> 15) != 0) {
+            errno = EDOM;
+            return make_nan();
+        }
+        return value;
+    }
+    if (value == 0.0) {
+        return value;
+    }
+    if (value < 0.0) {
+        errno = EDOM;
+        return make_nan();
+    }
+    double estimate;
+    if (biased == 0) {
+        estimate = 1e-160;
+    } else {
+        const int half = ((biased - 1023) / 2) + 1023;
+        estimate = 1.0;
+        unsigned short *estimate_words = (unsigned short *)&estimate;
+        estimate_words[3] = (unsigned short)((half & 0x7FF) << 4);
+    }
     for (int iteration = 0; iteration < 32; iteration++) {
         estimate = (estimate + value / estimate) / 2.0;
     }
@@ -1545,7 +1625,7 @@ int memcmp(const void *left, const void *right, unsigned int count) {
 }
 
 void abort(void) {
-    exit(1);
+    __krc_exit_now(134);
 }
 
 static int host_result(int result) {
@@ -1804,6 +1884,9 @@ int fclose(struct FILE *stream) {
         return 0;
     }
     const int result = close(stream->descriptor);
+    if (stream->temporary_path[0] != 0) {
+        (void)unlink(stream->temporary_path);
+    }
     free(stream);
     return result;
 }
@@ -1823,6 +1906,7 @@ int fseek(struct FILE *stream, long offset, int origin) {
         return -1;
     }
     stream->eof = 0;
+    stream->pushback = -1;
     return 0;
 }
 
@@ -1835,19 +1919,32 @@ long ftell(struct FILE *stream) {
 
 unsigned int fread(void *buffer, unsigned int size, unsigned int count,
                    struct FILE *stream) {
-    if (stream == 0 || size == 0 || count == 0) {
+    if (stream == 0 || buffer == 0 || size == 0 || count == 0) {
         return 0;
     }
     const unsigned int total = size * count;
-    const int result = read(stream->descriptor, buffer, (int)total);
-    if (result < 0) {
-        stream->error = 1;
+    if (total == 0) {
         return 0;
     }
-    if ((unsigned int)result < total) {
-        stream->eof = 1;
+    unsigned char *bytes = (unsigned char *)buffer;
+    unsigned int got = 0;
+    if (stream->pushback >= 0) {
+        bytes[got++] = (unsigned char)stream->pushback;
+        stream->pushback = -1;
     }
-    return (unsigned int)result / size;
+    if (got < total) {
+        const int result =
+            read(stream->descriptor, bytes + got, (int)(total - got));
+        if (result < 0) {
+            stream->error = 1;
+            return got / size;
+        }
+        if (result == 0) {
+            stream->eof = 1;
+        }
+        got += (unsigned int)result;
+    }
+    return got / size;
 }
 
 unsigned int fwrite(const void *buffer, unsigned int size, unsigned int count,
@@ -2404,7 +2501,7 @@ unsigned long long strtoull(const char *text, char **end, int base) {
 }
 
 void _Exit(int status) {
-    exit(status);
+    __krc_exit_now(status);
 }
 
 int isalpha(int character) {
