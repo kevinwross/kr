@@ -1116,6 +1116,12 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
         for (std::size_t index = 0; index < objects[object_index].sections.size();
              ++index) {
             const auto& section = objects[object_index].sections[index];
+            // A `.text` section the section GC collected has no place in the
+            // image; its `source_section` entry is still 0, so without this
+            // check the address pointed at output section 0 instead of 0.
+            if (!section_reachable[object_index][index]) {
+                continue;
+            }
             if (section.name != ".text" || section.type != KroSectionType::Text) {
                 continue;
             }
@@ -1320,6 +1326,12 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
                 error = "symbol '" + symbol.name +
                         "' is defined but has no address in the image";
                 return false;
+            }
+            if (symbol.binding == KroSymbolBinding::Weak) {
+                // GNU ld resolves a reference to an undefined weak symbol to
+                // zero; erroring made weak fallbacks unlinkable.
+                address = 0;
+                return true;
             }
             error = "undefined symbol '" + symbol.name + "'";
             return false;

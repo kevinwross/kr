@@ -421,13 +421,17 @@ bool read_object(std::span<const std::uint8_t> bytes, KroObject& object, std::st
         error = "KRO tables exceed the file";
         return false;
     }
-    if (read_u64(bytes, 36) != string_table ||
-        read_u64(bytes, 44) + string_table > bytes.size()) {
+    const auto string_size = read_u64(bytes, 44);
+    // The string table must start inside the file and its declared size must
+    // fit the remaining bytes. A start at exactly bytes.size() or a size that
+    // wrapped the u64 sum used to reach `bytes[string_table]` one byte past the
+    // end (Basalt Low).
+    if (read_u64(bytes, 36) != string_table || string_size == 0 ||
+        string_table >= bytes.size() || string_size > bytes.size() - string_table) {
         error = "KRO string table is out of bounds";
         return false;
     }
-    const auto string_size = read_u64(bytes, 44);
-    if (string_size == 0 || bytes[static_cast<std::size_t>(string_table)] != 0) {
+    if (bytes[static_cast<std::size_t>(string_table)] != 0) {
         error = "KRO string table is invalid";
         return false;
     }
@@ -526,6 +530,20 @@ bool read_object(std::span<const std::uint8_t> bytes, KroObject& object, std::st
         if (relocation.section >= object.sections.size() ||
             relocation.symbol >= object.symbols.size()) {
             error = "KRO relocation index is out of range";
+            return false;
+        }
+        // Indexes alone did not bound the patch: a record whose offset/width
+        // escapes its source section reached the linker, where the merged
+        // section's size masked it (related to M-31).
+        if (relocation.width != 1 && relocation.width != 2 &&
+            relocation.width != 4 && relocation.width != 8) {
+            error = "KRO relocation width is unsupported";
+            return false;
+        }
+        const auto& target_section = object.sections[relocation.section];
+        if (relocation.offset > target_section.size ||
+            relocation.width > target_section.size - relocation.offset) {
+            error = "KRO relocation is outside its section";
             return false;
         }
         object.relocations.push_back(relocation);

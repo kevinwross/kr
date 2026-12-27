@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -161,4 +162,67 @@ TEST_CASE("KRO reader refuses a section payload whose end wraps 64 bits") {
     error.clear();
     CHECK_FALSE(krc::linker::read_object(direct, decoded, error));
     CHECK(error.find("payload") != std::string::npos);
+}
+
+TEST_CASE("KRO reader bounds the string-table sentinel and relocation records") {
+    const auto put_u64 = [](std::vector<std::uint8_t>& target, std::size_t at,
+                            std::uint64_t value) {
+        for (unsigned index = 0; index < 8; ++index) {
+            target[at + index] =
+                static_cast<std::uint8_t>((value >> (index * 8)) & 0xFF);
+        }
+    };
+    const auto refresh_crc = [](std::vector<std::uint8_t>& target) {
+        for (std::size_t index = 108; index < 112; ++index) {
+            target[index] = 0;
+        }
+        const auto checksum = krc::linker::crc32(target);
+        for (unsigned index = 0; index < 4; ++index) {
+            target[108 + index] =
+                static_cast<std::uint8_t>((checksum >> (index * 8)) & 0xFF);
+        }
+    };
+    const auto original = sample_object();
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::write_object(original, bytes, error), error);
+
+    // Basalt Low: a string table starting at EOF with a size that wrapped the
+    // u64 sum reached `bytes[string_table]` one byte out of bounds.
+    auto sentinel = bytes;
+    put_u64(sentinel, 36, static_cast<std::uint64_t>(sentinel.size()));
+    put_u64(sentinel, 44, std::numeric_limits<std::uint64_t>::max());
+    refresh_crc(sentinel);
+    krc::linker::KroObject decoded;
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(sentinel, decoded, error));
+    CHECK(error.find("string table") != std::string::npos);
+
+    // Relocation records were index-checked only: bound offset+width against the
+    // source section and reject unsupported widths while reading.
+    auto out_of_bounds = sample_object();
+    out_of_bounds.relocations[0].offset = 8;  // width 4, .text size 8
+    std::vector<std::uint8_t> bad_bytes;
+    error.clear();
+    REQUIRE_MESSAGE(krc::linker::write_object(out_of_bounds, bad_bytes, error), error);
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(bad_bytes, decoded, error));
+    CHECK(error.find("relocation") != std::string::npos);
+    CHECK(error.find("outside its section") != std::string::npos);
+
+    auto wrapping = sample_object();
+    wrapping.relocations[0].offset = std::numeric_limits<std::uint64_t>::max() - 1;
+    error.clear();
+    REQUIRE_MESSAGE(krc::linker::write_object(wrapping, bad_bytes, error), error);
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(bad_bytes, decoded, error));
+    CHECK(error.find("relocation") != std::string::npos);
+
+    auto bad_width = sample_object();
+    bad_width.relocations[0].width = 3;
+    error.clear();
+    REQUIRE_MESSAGE(krc::linker::write_object(bad_width, bad_bytes, error), error);
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(bad_bytes, decoded, error));
+    CHECK(error.find("width") != std::string::npos);
 }

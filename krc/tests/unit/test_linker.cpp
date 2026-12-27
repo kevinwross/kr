@@ -1341,3 +1341,56 @@ TEST_CASE("KR32 executable writer validates placement and truncations") {
         CHECK(error.find("too many sections") != std::string::npos);
     }
 }
+
+TEST_CASE("a GC-collected .text does not leave a stale object_text_address") {
+    using namespace krc::linker;
+    // The object stays reachable through .text.keep, but its `.text` section is
+    // collected. source_section for the collected section stays 0, so the old
+    // code recorded output section 0's address instead of "no .text".
+    std::vector<KroObject> objects{make_gc_object(
+        1, 32,
+        {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0, 0, 0}),
+         make_section(".text.keep", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 1, 0),
+         make_symbol("unused", KroSymbolBinding::Global, 0, 0)})};
+    LinkOptions options;
+    options.base = 0x10000;
+    options.gc_sections = true;
+    LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(link_objects(objects, options, image, error), error);
+    REQUIRE_EQ(image.object_text_addresses.size(), 1);
+    CHECK_EQ(image.object_text_addresses[0], 0);
+    CHECK(find_linked_section(image, ".text") == nullptr);
+    CHECK(find_linked_section(image, ".text.keep") != nullptr);
+}
+
+TEST_CASE("an undefined weak reference resolves to zero") {
+    using namespace krc::linker;
+    // GNU ld resolves an undefined weak symbol to 0; the linker used to fail
+    // the link with "undefined symbol 'optional_hook'".
+    std::vector<KroObject> objects{make_text_object(
+        {0, 0, 0, 0},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("optional_hook", KroSymbolBinding::Weak, 0xFFFFFFFFu, 0)},
+        {make_relocation(KroRelocationType::Abs32, 4, 0, 1, 0)})};
+    LinkOptions options;
+    options.base = 0x10000;
+    LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(link_objects(objects, options, image, error), error);
+    const auto* text = find_linked_section(image, ".text");
+    REQUIRE(text != nullptr);
+    CHECK_EQ(read_little_endian(text->data, 0, 4), 0u);
+
+    // A strong undefined reference is still an error.
+    std::vector<KroObject> strong{make_text_object(
+        {0, 0, 0, 0},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("required_hook", KroSymbolBinding::Global, 0xFFFFFFFFu, 0)},
+        {make_relocation(KroRelocationType::Abs32, 4, 0, 1, 0)})};
+    LinkedImage strong_image;
+    error.clear();
+    CHECK_FALSE(link_objects(strong, options, strong_image, error));
+    CHECK(error.find("undefined symbol 'required_hook'") != std::string::npos);
+}
