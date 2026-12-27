@@ -25,6 +25,7 @@ krc::linker::LinkedSection text_section() {
     krc::linker::LinkedSection text;
     text.name = ".text";
     text.type = krc::linker::KroSectionType::Text;
+    text.flags = 0x1 | 0x4;  // alloc | execute: the KR32 writer validates placement
     text.address = 0x100;
     text.alignment = 2;
     text.data.assign(16, 0x5A);
@@ -37,7 +38,9 @@ krc::linker::LinkedImage debug_image(std::uint32_t target_id) {
     image.target_id = target_id;
     image.base = target_id == 2 ? 0x100 : 0x10000;
     image.entry = image.base;
-    image.sections.push_back(text_section());
+    auto text = text_section();
+    text.address = static_cast<std::uint32_t>(image.base);
+    image.sections.push_back(std::move(text));
     krc::linker::LinkedSection info;
     info.name = ".debug_info";
     info.type = krc::linker::KroSectionType::Debug;

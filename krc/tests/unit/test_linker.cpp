@@ -1211,3 +1211,133 @@ TEST_CASE("a relocation offset outside its source section is refused") {
     REQUIRE(text != nullptr);
     CHECK(read_little_endian(text->data, 4, 4) == 0x10000u);
 }
+
+TEST_CASE("KR32 executable writer validates placement and truncations") {
+    using namespace krc::linker;
+    const auto valid_kr32 = []() {
+        LinkedImage image;
+        image.target_id = 1;
+        image.base = 0x10000;
+        image.entry = 0x10000;
+        LinkedSection text;
+        text.name = ".text";
+        text.type = KroSectionType::Text;
+        text.flags = 0x1 | 0x4;
+        text.address = 0x10000;
+        text.alignment = 4;
+        text.data = {0, 0, 0, 0};
+        text.size = text.data.size();
+        image.sections.push_back(std::move(text));
+        return image;
+    };
+    const auto add = [](LinkedImage& image, const std::string& name, KroSectionType type,
+                        std::uint16_t flags, std::uint64_t address,
+                        std::vector<std::uint8_t> data, std::uint64_t size) {
+        LinkedSection section;
+        section.name = name;
+        section.type = type;
+        section.flags = flags;
+        section.address = address;
+        section.alignment = 4;
+        section.data = std::move(data);
+        section.size = size;
+        image.sections.push_back(std::move(section));
+    };
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+
+    // Valid baseline: an unallocated .kdbg at address 0 is allowed and written.
+    {
+        auto image = valid_kr32();
+        add(image, ".kdbg", KroSectionType::Debug, 0x8, 0, {0xAA, 0xBB}, 2);
+        error.clear();
+        REQUIRE_MESSAGE(write_kr32_executable(image, bytes, error), error);
+        CHECK(bytes[0] == 'K');
+    }
+
+    // Overlapping allocated sections used to be written without a diagnostic.
+    {
+        auto image = valid_kr32();
+        add(image, ".data", KroSectionType::Data, 0x1 | 0x2, 0x10002, {1, 2, 3, 4}, 4);
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("overlap") != std::string::npos);
+        CHECK(error.find(".text") != std::string::npos);
+        CHECK(error.find(".data") != std::string::npos);
+    }
+    // A section below the image base is not inside the load image.
+    {
+        auto image = valid_kr32();
+        add(image, ".data", KroSectionType::Data, 0x1 | 0x2, 0x800, {1, 2, 3, 4}, 4);
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("address range") != std::string::npos);
+    }
+    // A wrapping end must be refused rather than pass a u32 sum.
+    {
+        auto image = valid_kr32();
+        add(image, ".bss", KroSectionType::Bss, 0x1 | 0x2, 0xFFFFFFF0ull, {}, 0x20);
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("address range") != std::string::npos);
+    }
+    // The entry must sit in an executable section (the .kdbg-only image used to
+    // be accepted with an entry outside text).
+    {
+        auto image = valid_kr32();
+        image.entry = 0x20000;
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("entry") != std::string::npos);
+    }
+    // u64 -> u32 truncations on a BSS extent, alignment and symbol fields.
+    {
+        auto image = valid_kr32();
+        add(image, ".bss", KroSectionType::Bss, 0x1 | 0x2, 0x20000, {}, 0x1'0000'0000ull);
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("size exceeds 32 bits") != std::string::npos);
+    }
+    {
+        auto image = valid_kr32();
+        image.sections[0].alignment = 0x1'0000'0000ull;
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("alignment exceeds 32 bits") != std::string::npos);
+    }
+    {
+        auto image = valid_kr32();
+        image.symbols.push_back({"huge", 0x10000, 0x1'0000'0000ull, 0,
+                                 KroSymbolBinding::Global});
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("symbol 'huge'") != std::string::npos);
+        CHECK(error.find("size exceeds 32 bits") != std::string::npos);
+    }
+    {
+        auto image = valid_kr32();
+        image.symbols.push_back({"bad_section", 0x10000, 0, 7,
+                                 KroSymbolBinding::Global});
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("out-of-range section") != std::string::npos);
+    }
+    // The section count is represented by a 16-bit symbol section index.
+    {
+        LinkedImage image;
+        image.target_id = 1;
+        image.base = 0x10000;
+        image.entry = 0x10000;
+        image.sections.reserve(65536);
+        for (std::size_t i = 0; i < 65536; ++i) {
+            LinkedSection section;
+            section.name = ".x";
+            section.type = KroSectionType::Debug;
+            section.flags = 0;
+            image.sections.push_back(std::move(section));
+        }
+        error.clear();
+        CHECK_FALSE(write_kr32_executable(image, bytes, error));
+        CHECK(error.find("too many sections") != std::string::npos);
+    }
+}

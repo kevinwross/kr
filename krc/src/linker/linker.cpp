@@ -1994,6 +1994,91 @@ bool write_kr32_executable(const LinkedImage& image, std::vector<std::uint8_t>& 
         return left.value < right.value;
     });
 
+    // Validate placement and every field the container narrows before building a
+    // single table. The writer had no placement or overlap check and silently
+    // truncated section/symbol sizes, alignments and section indices (DGX
+    // Medium; Basalt Low).
+    if (image.sections.size() > 0xFFFF) {
+        error = "KR32 image has too many sections for its 16-bit symbol section index";
+        return false;
+    }
+    if (image.entry > 0xFFFFFFFFu || image.base > 0xFFFFFFFFu) {
+        error = "KR32 executable entry/base exceeds 32 bits";
+        return false;
+    }
+    struct Kr32Span {
+        std::uint64_t start;
+        std::uint64_t end;
+        std::string name;
+    };
+    std::vector<Kr32Span> spans;
+    bool entry_is_executable = false;
+    constexpr std::uint64_t kAddressLimit = 0x1'0000'0000ull;
+    for (const auto& section : image.sections) {
+        if (section.address > 0xFFFFFFFFu) {
+            error = "KR32 section '" + section.name + "' address exceeds 32 bits";
+            return false;
+        }
+        if (section.alignment > 0xFFFFFFFFu) {
+            error = "KR32 section '" + section.name + "' alignment exceeds 32 bits";
+            return false;
+        }
+        if (section.size > 0xFFFFFFFFu) {
+            error = "KR32 section '" + section.name + "' size exceeds 32 bits";
+            return false;
+        }
+        const bool nobits = section.type == KroSectionType::Bss;
+        if (nobits && !section.data.empty()) {
+            error = "KR32 bss section '" + section.name + "' carries payload bytes";
+            return false;
+        }
+        if (!nobits && section.size != section.data.size()) {
+            error = "KR32 section '" + section.name +
+                    "' size does not match its payload";
+            return false;
+        }
+        const std::uint64_t extent = nobits ? section.size : section.data.size();
+        if ((section.flags & 0x1u) == 0) {
+            continue;  // unallocated debug data is not part of the load image
+        }
+        const std::uint64_t start = section.address;
+        if (start < image.base || extent > kAddressLimit - start) {
+            error = "KR32 section '" + section.name +
+                    "' is outside the image's address range";
+            return false;
+        }
+        spans.push_back({start, start + extent, section.name});
+        if ((section.flags & 0x4u) != 0 && image.entry >= start &&
+            image.entry < start + extent) {
+            entry_is_executable = true;
+        }
+    }
+    if (!entry_is_executable) {
+        error = "KR32 entry is outside every executable section";
+        return false;
+    }
+    std::sort(spans.begin(), spans.end(), [](const Kr32Span& left, const Kr32Span& right) {
+        return left.start < right.start;
+    });
+    for (std::size_t i = 1; i < spans.size(); ++i) {
+        if (spans[i].start < spans[i - 1].end) {
+            error = "KR32 allocated sections overlap: '" + spans[i - 1].name +
+                    "' and '" + spans[i].name + "'";
+            return false;
+        }
+    }
+    for (const auto& symbol : symbols) {
+        if (symbol.section != kUndefinedSection &&
+            (symbol.section >= image.sections.size() || symbol.section >= 0xFFFFu)) {
+            error = "KR32 symbol '" + symbol.name + "' has an out-of-range section";
+            return false;
+        }
+        if (symbol.size > 0xFFFFFFFFu) {
+            error = "KR32 symbol '" + symbol.name + "' size exceeds 32 bits";
+            return false;
+        }
+    }
+
     std::vector<std::string> strings;
     std::unordered_map<std::string, std::uint32_t> string_offsets;
     std::size_t string_size = 1;
@@ -2038,11 +2123,6 @@ bool write_kr32_executable(const LinkedImage& image, std::vector<std::uint8_t>& 
     write_u32(bytes, 12, static_cast<std::uint32_t>(image.sections.size()));
     write_u32(bytes, 16, static_cast<std::uint32_t>(symbols.size()));
     write_u32(bytes, 20, 0);
-    if (image.entry > std::numeric_limits<std::uint32_t>::max() ||
-        image.base > std::numeric_limits<std::uint32_t>::max()) {
-        error = "KR32 executable entry/base exceeds 32 bits";
-        return false;
-    }
     write_u32(bytes, 24, static_cast<std::uint32_t>(image.entry));
     write_u32(bytes, 28, static_cast<std::uint32_t>(image.base));
     write_u32(bytes, 32, static_cast<std::uint32_t>(string_table));
@@ -2098,6 +2178,11 @@ bool write_kr32_executable(const LinkedImage& image, std::vector<std::uint8_t>& 
             continue;
         }
         payload_cursor = align_up(payload_cursor, std::max<std::uint64_t>(16, section.alignment));
+        if (payload_cursor > 0xFFFFFFFFu ||
+            section.data.size() > 0xFFFFFFFFu - payload_cursor) {
+            error = "KR32 executable exceeds 32-bit file offsets";
+            return false;
+        }
         bytes.resize(static_cast<std::size_t>(payload_cursor + section.data.size()));
         std::memcpy(bytes.data() + payload_cursor, section.data.data(), section.data.size());
         write_u32(bytes, base + 12, static_cast<std::uint32_t>(payload_cursor));
