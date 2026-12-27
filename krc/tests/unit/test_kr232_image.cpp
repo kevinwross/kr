@@ -221,6 +221,59 @@ TEST_CASE("a section payload is readable by name from a container") {
     CHECK(!krc::image::read_k232_section(not_container, ".kdbg", missing, error));
 }
 
+TEST_CASE("the k232 section reader verifies the checksum and bounds section names") {
+    // M-33: the reader used a pointer-constructed string_view (strlen past the
+    // buffer) and never checked the CRC. Both a corrupt payload and an
+    // unterminated string table must be refused, not read past.
+    Kr232Image image;
+    image.entry = 0x0200;
+    image.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71}});
+    image.sections.push_back(Kr232Section{".kdbg", 1, 8, 0, 1, {0xDE, 0xAD, 0xBE, 0xEF}});
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(write_kr232_image(image, bytes, error), error);
+    std::span<const std::uint8_t> payload;
+    REQUIRE(krc::image::read_k232_section(bytes, ".kdbg", payload, error));
+    CHECK(payload.size() == 4);
+
+    auto corrupt = bytes;
+    corrupt[64] ^= 0xFF;  // mutate the .text payload; CRC no longer matches
+    payload = {};
+    error.clear();
+    CHECK_FALSE(krc::image::read_k232_section(corrupt, ".kdbg", payload, error));
+    CHECK(error.find("checksum") != std::string::npos);
+
+    // Overwrite the string table with non-NUL bytes and recompute the CRC so the
+    // checksum passes and only the name scan can reject the container.
+    auto unterminated = bytes;
+    const std::uint32_t strings = read32(unterminated, 36);
+    const std::uint32_t strings_size = read32(unterminated, 40);
+    REQUIRE(strings + strings_size <= unterminated.size());
+    for (std::uint32_t i = 0; i < strings_size; ++i) {
+        unterminated[strings + i] = 'A';
+    }
+    for (std::size_t i = 48; i < 52; ++i) {
+        unterminated[i] = 0;
+    }
+    const std::uint32_t checksum = krc::linker::crc32(unterminated);
+    for (unsigned index = 0; index < 4; ++index) {
+        unterminated[48 + index] =
+            static_cast<std::uint8_t>((checksum >> (index * 8)) & 0xFF);
+    }
+    payload = {};
+    error.clear();
+    CHECK_FALSE(krc::image::read_k232_section(unterminated, ".kdbg", payload, error));
+    CHECK(error.find("terminated") != std::string::npos);
+
+    // A header/file-size mismatch is refused before any table is scanned.
+    auto truncated = bytes;
+    truncated.pop_back();
+    payload = {};
+    error.clear();
+    CHECK_FALSE(krc::image::read_k232_section(truncated, ".kdbg", payload, error));
+    CHECK(error.find("file size") != std::string::npos);
+}
+
 TEST_CASE("a kr232 nobits section records its extent and contributes no payload") {
     // L4: a .bss is a nobits record (type 8) whose size at record+16 is the
     // in-memory extent. Before the fix the record carried data.size() (zero) and
