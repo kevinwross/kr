@@ -527,6 +527,12 @@ int run_image(int argc, char** argv) {
     if (print_size) {
         toolcli::print_section_sizes(std::cout, linked.sections);
     }
+    // `--sym` is a kr32 sidecar. Check the request before creating the image, map
+    // or listing, so a failed run does not leave a partial set of outputs (H-07).
+    if (!sym_path.empty() && linked.sidecar.empty()) {
+        std::cerr << "krc image: --sym is defined for kr32 images; this target wrote none\n";
+        return 1;
+    }
     const auto bytes = flat ? toolchain::flatten(linked) : linked.image;
     std::ofstream image(output_path, std::ios::binary);
     if (!image) {
@@ -548,10 +554,6 @@ int run_image(int argc, char** argv) {
         }
     }
     if (!sym_path.empty()) {
-        if (linked.sidecar.empty()) {
-            std::cerr << "krc image: --sym is defined for kr32 images; this target wrote none\n";
-            return 1;
-        }
         std::ofstream sidecar(sym_path, std::ios::binary);
         sidecar.write(reinterpret_cast<const char*>(linked.sidecar.data()),
                       static_cast<std::streamsize>(linked.sidecar.size()));

@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "asm/kr232_object.h"
 #include "krc/debug/kdbg.h"
 #include "krc/toolchain.h"
 #include "linker/kro_object.h"
@@ -881,4 +883,95 @@ TEST_CASE("a malformed .debug_info record names its input object") {
     CHECK(linked.error.find("bad-debug.o") != std::string::npos);
     CHECK(linked.error.find("S x y") != std::string::npos);
     CHECK(linked.error.find("source id") != std::string::npos);
+}
+
+TEST_CASE("flatten skips a section that does not fit the image span") {
+    // L2 hardening: even when a LinkResult reaches flatten() with a section below
+    // the image base (or an extent that wraps), the flat image must not receive a
+    // wrapped offset or an out-of-bounds copy.
+    krc::toolchain::LinkResult linked;
+    linked.base = 0x1000;
+    krc::toolchain::SectionInfo low;
+    low.name = ".data";
+    low.address = 0x0800;
+    low.size = 4;
+    low.alignment = 4;
+    low.bytes = {1, 2, 3, 4};
+    linked.sections.push_back(low);
+    CHECK(krc::toolchain::flatten(linked).empty());
+
+    // A valid section beside the below-base one still flattens at its own offset;
+    // the bad section contributes nothing.
+    krc::toolchain::SectionInfo text;
+    text.name = ".text";
+    text.address = 0x1000;
+    text.size = 2;
+    text.alignment = 4;
+    text.bytes = {0xAA, 0xBB};
+    linked.sections.push_back(text);
+    const auto mixed = krc::toolchain::flatten(linked);
+    REQUIRE(mixed.size() == 2);
+    CHECK(mixed[0] == 0xAA);
+    CHECK(mixed[1] == 0xBB);
+
+    krc::toolchain::LinkResult wrapping;
+    wrapping.base = 0;
+    krc::toolchain::SectionInfo near_end;
+    near_end.name = ".bss";
+    near_end.address = std::numeric_limits<std::uint64_t>::max() - 2;
+    near_end.size = 8;
+    near_end.bytes = {1, 2, 3, 4, 5, 6, 7, 8};
+    wrapping.sections.push_back(near_end);
+    CHECK(krc::toolchain::flatten(wrapping).empty());
+}
+
+TEST_CASE("a layout below the image base is refused by the link facade") {
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr32;
+    options.entry = "_start";
+    options.base = 0x1000;
+    options.section_addresses.push_back({".data", 0x0});
+    const std::string text =
+        ".text\n"
+        ".global _start\n"
+        "_start:\n"
+        "  MOV R2, #7\n"
+        ".data\n"
+        ".global value\n"
+        "value:\n"
+        "  .WORD 0x11223344\n";
+    const auto assembled = krc::toolchain::assemble(text, options);
+    REQUIRE(assembled.ok);
+    std::vector<krc::toolchain::Object> inputs;
+    inputs.push_back(krc::toolchain::Object{"below.s", assembled.object});
+    const auto linked = krc::toolchain::link(inputs, options);
+    CHECK_FALSE(linked.ok);
+    CHECK(linked.image.empty());
+    CHECK(linked.error.find("below the image base") != std::string::npos);
+}
+
+TEST_CASE("a --sym request for a non-kr32 link is refused before an image exists") {
+    // H-07: the krld/krc image paths only write once `link` returns ok. Refusing
+    // the kr32-only sidecar request inside the facade leaves result.image empty,
+    // so a failed --sym run cannot leave a container on disk.
+    krc::asm_kr232::Program program;
+    program.sections.push_back(krc::asm_kr232::Section{".text", {0x73}, 4});  // sys
+    program.symbols.push_back(krc::asm_kr232::Symbol{"main", 0, 0, true});
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    std::string error;
+    REQUIRE_MESSAGE(krc::asm_kr232::make_object(program, profile, object, error), error);
+    std::vector<std::uint8_t> object_bytes;
+    REQUIRE_MESSAGE(krc::linker::write_object(object, object_bytes, error), error);
+
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr232;
+    options.symbol_sidecar = true;
+    std::vector<krc::toolchain::Object> inputs;
+    inputs.push_back(krc::toolchain::Object{"start.o", object_bytes});
+    const auto linked = krc::toolchain::link(inputs, options);
+    CHECK_FALSE(linked.ok);
+    CHECK(linked.image.empty());
+    CHECK(linked.sidecar.empty());
+    CHECK(linked.error.find("--sym is defined for kr32 images") != std::string::npos);
 }

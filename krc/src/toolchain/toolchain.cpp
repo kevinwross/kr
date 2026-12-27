@@ -449,6 +449,14 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
         return output;
     }
 
+    // `--sym` is a kr32 sidecar. Refuse the request before any container writer
+    // runs, so a caller that only learns about the empty sidecar after `link`
+    // returns cannot have written an image on disk first (H-07).
+    if (options.symbol_sidecar && options.target != Target::Kr32) {
+        result.error = "--sym is defined for kr32 images; this target wrote none";
+        return output;
+    }
+
     if (target_id == 4) {
         linker::LinkedImage filtered = image;
         filtered.sections.clear();
@@ -991,21 +999,37 @@ LinkResult link_with_listing(std::span<const Object> objects,
 }
 
 std::vector<std::uint8_t> flatten(const LinkResult& linked) {
+    // A model built by hand can carry a section that does not fit [base, end).
+    // Bound every section before copying, so a below-base or wrapping section is
+    // skipped rather than turning into a wrapped offset and an out-of-bounds
+    // write (L2). Link-generated models have already discarded such placements.
+    const auto copy_extent = [&](const SectionInfo& section) -> std::uint64_t {
+        if (section.bytes.empty() || section.address < linked.base ||
+            section.size > std::numeric_limits<std::uint64_t>::max() - section.address) {
+            return 0;
+        }
+        return std::min<std::uint64_t>(section.size, section.bytes.size());
+    };
     std::uint64_t end = linked.base;
     for (const auto& section : linked.sections) {
-        if (section.bytes.empty()) {
+        const auto extent = copy_extent(section);
+        if (extent == 0) {
             continue;
         }
-        end = std::max(end, section.address + section.size);
+        end = std::max(end, section.address + extent);
     }
     std::vector<std::uint8_t> image(static_cast<std::size_t>(end - linked.base), 0);
     for (const auto& section : linked.sections) {
-        if (section.bytes.empty()) {
+        const auto extent = copy_extent(section);
+        if (extent == 0) {
             continue;
         }
-        const auto offset = static_cast<std::size_t>(section.address - linked.base);
-        std::copy(section.bytes.begin(), section.bytes.begin() +
-                                            static_cast<std::ptrdiff_t>(section.size),
+        const auto offset = static_cast<std::uint64_t>(section.address - linked.base);
+        if (offset > image.size() || extent > image.size() - offset) {
+            continue;
+        }
+        std::copy(section.bytes.begin(),
+                  section.bytes.begin() + static_cast<std::ptrdiff_t>(extent),
                   image.begin() + static_cast<std::ptrdiff_t>(offset));
     }
     return image;

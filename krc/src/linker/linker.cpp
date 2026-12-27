@@ -1037,12 +1037,24 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
             output.address = 0;
         } else {
             const auto placement = options.section_addresses.find(section.name);
-            const auto requested = placement == options.section_addresses.end()
-                                       ? cursor
-                                       : placement->second;
-            cursor = align_up(requested, std::max<std::uint64_t>(1, section.alignment));
-            output.address = cursor;
-            cursor += section.size;
+               const auto requested = placement == options.section_addresses.end()
+                                          ? cursor
+                                          : placement->second;
+               cursor = align_up(requested, std::max<std::uint64_t>(1, section.alignment));
+               // A placement below the image base gives the flat image a negative
+               // section offset; reject it where the placement is known rather than
+               // let flatten() compute a wrapped offset and copy out of bounds (L2).
+               if (cursor < options.base) {
+                   error = "section '" + section.name +
+                           "' is placed below the image base";
+                   return false;
+               }
+               if (section.size > std::numeric_limits<std::uint64_t>::max() - cursor) {
+                   error = "section '" + section.name + "' address range wraps";
+                   return false;
+               }
+               output.address = cursor;
+               cursor += section.size;
         }
         image.sections.push_back(std::move(output));
     }

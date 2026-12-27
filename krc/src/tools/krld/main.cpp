@@ -290,6 +290,15 @@ int main(int argc, char** argv) {
     if (print_size) {
         toolcli::print_section_sizes(std::cout, linked.sections);
     }
+    // Refuse an unsupported sidecar request before creating the image or map, so
+    // a failed --sym run leaves no output behind (H-07). The link facade already
+    // refuses this case; the guard also protects a model that reaches here with
+    // an empty sidecar for any other reason.
+    if (!sym_path.empty() && linked.sidecar.empty()) {
+        std::cerr << "krld: --sym is defined for kr32 images; this target wrote none\n";
+        return 1;
+    }
+    const auto bytes = flat ? krc::toolchain::flatten(linked) : linked.image;
     if (!map_path.empty()) {
         std::ofstream map(map_path);
         if (!map) {
@@ -308,7 +317,6 @@ int main(int argc, char** argv) {
         std::cerr << "krld: cannot open output '" << output << "'\n";
         return 1;
     }
-    const auto bytes = flat ? krc::toolchain::flatten(linked) : linked.image;
     file.write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
     if (!file) {
@@ -316,10 +324,6 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!sym_path.empty()) {
-        if (linked.sidecar.empty()) {
-            std::cerr << "krld: --sym is defined for kr32 images; this target wrote none\n";
-            return 1;
-        }
         std::ofstream sidecar(sym_path, std::ios::binary);
         if (!sidecar) {
             std::cerr << "krld: cannot write sidecar '" << sym_path << "'\n";

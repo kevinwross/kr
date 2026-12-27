@@ -1120,3 +1120,46 @@ TEST_CASE("malformed .debug_info source ids are diagnosed, not thrown") {
         CHECK(error.find("source id") != std::string::npos);
     }
 }
+
+TEST_CASE("a section placed below the image base is refused at layout time") {
+    using namespace krc::linker;
+    // L2: a --layout placement below --base used to reach flatten(), where
+    // `address - base` wrapped and the copy wrote past the flat image.
+    std::vector<KroObject> objects{make_gc_object(
+        1, 32,
+        {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0}),
+         make_section(".data", KroSectionType::Data, 0x1 | 0x2, 4, {1, 2, 3, 4})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0)})};
+
+    LinkOptions options;
+    options.base = 0x1000;
+    options.section_addresses[".data"] = 0x0;
+    LinkedImage image;
+    std::string error;
+    CHECK_FALSE(link_objects(objects, options, image, error));
+    CHECK(error.find(".data") != std::string::npos);
+    CHECK(error.find("below the image base") != std::string::npos);
+
+    // The same placement at or above the base still links and lands there.
+    options.section_addresses[".data"] = 0x1100;
+    error.clear();
+    REQUIRE_MESSAGE(link_objects(objects, options, image, error), error);
+    const auto* data = find_linked_section(image, ".data");
+    REQUIRE(data != nullptr);
+    CHECK(data->address == 0x1100);
+
+    // A section whose extent wraps the 64-bit address space is refused too.
+    KroObject huge = make_gc_object(
+        1, 32, {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0)});
+    KroSection bss = make_section(".bss", KroSectionType::Bss, 0x1 | 0x2, 4, {});
+    bss.size = std::numeric_limits<std::uint64_t>::max();
+    huge.sections.push_back(bss);
+    const std::vector<KroObject> wrapped{huge};
+    LinkOptions wrap_options;
+    wrap_options.base = 0x1000;
+    LinkedImage wrap_image;
+    error.clear();
+    CHECK_FALSE(link_objects(wrapped, wrap_options, wrap_image, error));
+    CHECK(error.find("wraps") != std::string::npos);
+}
