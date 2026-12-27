@@ -111,3 +111,54 @@ TEST_CASE("KRO reader rejects bad magic") {
     CHECK_FALSE(krc::linker::read_object(bytes, decoded, error));
     CHECK(error.find("magic") != std::string::npos);
 }
+
+TEST_CASE("KRO reader refuses a section payload whose end wraps 64 bits") {
+    // H-11/L1: payload and size are attacker-controlled u64s. A payload near the
+    // top of the range plus a size that wraps their sum back below the file size
+    // passed the old `payload + size > bytes.size()` check, and the copy then read
+    // past the vector. Recompute the CRC so the bounds check, not the checksum, is
+    // what rejects the object.
+    const auto original = sample_object();
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::write_object(original, bytes, error), error);
+
+    constexpr std::size_t kSectionTable = 120;
+    const auto put_u64 = [](std::vector<std::uint8_t>& target, std::size_t at,
+                            std::uint64_t value) {
+        for (unsigned index = 0; index < 8; ++index) {
+            target[at + index] = static_cast<std::uint8_t>((value >> (index * 8)) & 0xFF);
+        }
+    };
+    put_u64(bytes, kSectionTable + 16, 0xFFFFFFFFFFFFFFF0ull);  // payload
+    put_u64(bytes, kSectionTable + 24, 0x20);                    // size; sum wraps to 0x10
+    for (std::size_t index = 108; index < 112; ++index) {
+        bytes[index] = 0;
+    }
+    const auto checksum = krc::linker::crc32(bytes);
+    for (unsigned index = 0; index < 4; ++index) {
+        bytes[108 + index] = static_cast<std::uint8_t>((checksum >> (index * 8)) & 0xFF);
+    }
+
+    krc::linker::KroObject decoded;
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(bytes, decoded, error));
+    CHECK(error.find("payload") != std::string::npos);
+
+    // A payload that is simply too long near the end is still refused, and a
+    // payload at the very end with a zero size stays valid.
+    auto direct = bytes;
+    put_u64(direct, kSectionTable + 16, static_cast<std::uint64_t>(direct.size() - 4));
+    put_u64(direct, kSectionTable + 24, 8);
+    for (std::size_t index = 108; index < 112; ++index) {
+        direct[index] = 0;
+    }
+    const auto direct_checksum = krc::linker::crc32(direct);
+    for (unsigned index = 0; index < 4; ++index) {
+        direct[108 + index] =
+            static_cast<std::uint8_t>((direct_checksum >> (index * 8)) & 0xFF);
+    }
+    error.clear();
+    CHECK_FALSE(krc::linker::read_object(direct, decoded, error));
+    CHECK(error.find("payload") != std::string::npos);
+}

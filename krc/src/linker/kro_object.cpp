@@ -469,7 +469,11 @@ bool read_object(std::span<const std::uint8_t> bytes, KroObject& object, std::st
         section.size = read_u64(bytes, base + 24);
         const auto payload = read_u64(bytes, base + 16);
         if (payload != 0) {
-            if (payload + section.size > bytes.size()) {
+            // Both operands come from the file. Checking their sum first lets a
+            // hostile pair (payload near 2^64 plus a size that wraps it back under
+            // the file size) pass and turns the copy below into an out-of-bounds
+            // heap read. Bound the start first, then the remaining extent.
+            if (payload > bytes.size() || section.size > bytes.size() - payload) {
                 error = "KRO section payload is out of bounds";
                 return false;
             }
