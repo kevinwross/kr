@@ -8482,3 +8482,194 @@ int in_logical() { Counter c; c.value = 0; return (c && 1) + c.value; }
     CHECK(count_calls(*generated.module, "in_if", "Counter_op_bool") == 1);
     CHECK(count_calls(*generated.module, "in_logical", "Counter_op_bool") == 1);
 }
+
+
+namespace {
+
+std::size_t occurrences_of(const std::string& text, std::string_view needle) {
+    std::size_t count = 0;
+    for (auto at = text.find(needle); at != std::string::npos;
+         at = text.find(needle, at + needle.size())) {
+        ++count;
+    }
+    return count;
+}
+
+}  // namespace
+
+TEST_CASE("KR32 memory-class aggregate copies keep a 10-byte struct's tail inside the object") {
+    // Ten is ten bytes: two full words plus a two-byte tail at offset 8. The
+    // word loop used to write four bytes at offset 8 through R1, overrunning the
+    // caller's object (sret / struct store) and over-reading the source on a
+    // struct load. Every tail must now be a 16-bit move.
+    const auto generated = generate(R"SRC(
+struct Ten { short a; short b; short c; short d; short e; };
+struct Ten make(struct Ten x) { return x; }
+struct Ten load(struct Ten *p) { return *p; }
+struct Ten copy(struct Ten *p) { struct Ten s = make(*p); return s; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    const auto text = *assembly;
+
+    // The tail at offset 8 never moves as a whole word.
+    CHECK(occurrences_of(text, "LOAD R0, [R1 + 8]") == 0u);
+    CHECK(occurrences_of(text, "STORE [R1 + 8], R0") == 0u);
+    // Struct loads and the sret/struct stores through R1 use the 16-bit tail.
+    CHECK(occurrences_of(text, "LOAD16U R0, [R1 + 8]") >= 2u);
+    CHECK(occurrences_of(text, "STORE16 [R1 + 8], R0") >= 2u);
+    // A struct load/store to a frame slot writes the tail with STORE16 [R7 + ...].
+    CHECK(occurrences_of(text, "LOAD16U R0, [R7 + 32]") == 1u);
+    CHECK(occurrences_of(text, "STORE16 [R7 + 32], R0") == 1u);
+}
+
+TEST_CASE("KR32 register-class aggregate moves keep a 6-byte struct's tail inside its slot") {
+    // Six is one full word plus a two-byte tail. The register-class sites are the
+    // callee's parameter store, the caller's argument load, the callee's return
+    // load and the caller's call-result store; a 4-byte final move over-read or
+    // overwrote two bytes in each.
+    const auto generated = generate(R"SRC(
+struct Six { short a; short b; short c; };
+struct Six make6(struct Six x) { return x; }
+struct Six load6(struct Six *p) { return *p; }
+short call6(struct Six *p) { struct Six s = make6(*p); return s.c; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    const auto text = *assembly;
+
+    // Callee prologue: R0 holds word 0, R1 holds the 16-bit tail.
+    CHECK(text.find("        STORE [R7 + 8], R0\n        STORE16 [R7 + 12], R1\n") !=
+          std::string::npos);
+    CHECK(text.find("        STORE [R7 + 12], R1\n") == std::string::npos);
+    // Return load (make6 and load6) and caller argument load use LOAD16U.
+    CHECK(occurrences_of(text, "        LOAD R0, [R7 + 24]\n        LOAD16U R1, [R7 + 28]\n") == 2u);
+    CHECK(occurrences_of(text, "        LOAD R1, [R7 + 28]\n") == 0u);
+    CHECK(text.find("        LOAD R0, [R7 + 36]\n        LOAD16U R1, [R7 + 40]\n        CALL make6\n") !=
+          std::string::npos);
+    CHECK(text.find("        LOAD R1, [R7 + 40]\n        CALL make6\n") == std::string::npos);
+    // Caller result store: R0 word 0, R1 the 16-bit tail.
+    CHECK(text.find("        CALL make6\n        STORE [R7 + 42], R0\n        STORE16 [R7 + 46], R1\n") !=
+          std::string::npos);
+    CHECK(text.find("        STORE [R7 + 46], R1\n") == std::string::npos);
+}
+
+TEST_CASE("KR32 register-class aggregate 3- and 7-byte tails compose through a scratch register") {
+    // A 3-byte tail in one register needs its third byte at bits 16-23: the
+    // low 16 bits come from LOAD16U and the high byte from LOAD8U shifted into
+    // place; storing shifts the byte back. Both a 3-byte record and the tail of
+    // a 7-byte record exercise the scratch register (R4 in the prologue/argument
+    // slots, R2 in the return/result slots).
+    const auto generated = generate(R"SRC(
+struct Seven { char b[7]; };
+struct Seven make7(struct Seven x) { return x; }
+short call7(struct Seven *p) { struct Seven s = make7(*p); return s.b[6]; }
+struct Three { char a; char b; char c; };
+struct Three make3(struct Three x) { return x; }
+short call3(struct Three *p) { struct Three s = make3(*p); return s.c; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    const auto text = *assembly;
+
+    // Seven prologue: R0 word, R1 tail (16 bits + high byte from R4).
+    CHECK(text.find("        STORE [R7 + 8], R0\n        STORE16 [R7 + 12], R1\n"
+                    "        MOV R4, R1\n        SHR R4, R4, #16\n"
+                    "        STORE8 [R7 + 14], R4\n") != std::string::npos);
+    // Seven return load composes R1 from a 16-bit and an 8-bit load.
+    CHECK(text.find("        LOAD16U R1, [R7 + 32]\n        LOAD8U R2, [R7 + 34]\n"
+                    "        SHL R2, R2, #16\n        OR R1, R1, R2\n") !=
+          std::string::npos);
+    // Seven call-result store splits R1 into a 16-bit store and byte 2 via R2.
+    CHECK(text.find("        STORE [R7 + 43], R0\n        STORE16 [R7 + 47], R1\n"
+                    "        MOV R2, R1\n        SHR R2, R2, #16\n"
+                    "        STORE8 [R7 + 49], R2\n") != std::string::npos);
+    // Three prologue and return load use the same composition in one register.
+    CHECK(text.find("        STORE16 [R7 + 8], R0\n        MOV R4, R0\n"
+                    "        SHR R4, R4, #16\n        STORE8 [R7 + 10], R4\n") !=
+          std::string::npos);
+    CHECK(text.find("        LOAD16U R0, [R7 + 20]\n        LOAD8U R2, [R7 + 22]\n"
+                    "        SHL R2, R2, #16\n        OR R0, R0, R2\n") !=
+          std::string::npos);
+    // No 4-byte word reaches byte 4 of a Seven register-class move.
+    CHECK(text.find("        STORE [R7 + 47], R1\n") == std::string::npos);
+}
+
+TEST_CASE("KR32 phi aggregate copies keep a 10-byte struct's tail inside the destination slot") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i16 = module.types().int_type(16);
+    const auto record = module.types().struct_type(
+        "Ten", {i16, i16, i16, i16, i16}, {"a", "b", "c", "d", "e"});
+    const auto record_pointer = module.types().pointer_type(record);
+    auto* function = module.add_function(
+        "pick",
+        module.types().function_type(
+            module.types().void_type(),
+            {i16, record_pointer, record_pointer, record_pointer}),
+        krc::ir::Linkage::External);
+    auto* flag = function->add_parameter(i16, "flag");
+    auto* left = function->add_parameter(record_pointer, "left");
+    auto* right = function->add_parameter(record_pointer, "right");
+    auto* out = function->add_parameter(record_pointer, "out");
+    auto* entry = function->add_block("entry");
+    auto* take_left = function->add_block("take.left");
+    auto* take_right = function->add_block("take.right");
+    auto* join = function->add_block("join");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* condition =
+        builder.create_icmp(krc::ir::ICmpPredicate::Ne, flag,
+                            module.constant_int(i16, 0), "cond");
+    builder.create_cond_br(condition, take_left, take_right);
+    builder.set_insert_point(take_left);
+    auto* left_value = builder.create_load(record, left, false, 0, "left.value");
+    builder.create_br(join);
+    builder.set_insert_point(take_right);
+    auto* right_value = builder.create_load(record, right, false, 0, "right.value");
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* result = builder.create_phi(record, "result");
+    result->incoming.push_back({left_value, take_left});
+    result->incoming.push_back({right_value, take_right});
+    builder.create_store(result, out);
+    builder.create_ret();
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    const auto text = *assembly;
+
+    // Each arm's struct load writes its 2-byte tail to a frame slot, and each
+    // phi copy then moves that tail frame-to-frame: four 16-bit frame stores in
+    // all. The old word copies wrote four bytes at offset 8 into both slots and
+    // corrupted the slot after the phi destination.
+    CHECK(occurrences_of(text, "STORE16 [R7 + ") == 4u);
+    CHECK(occurrences_of(text, "LOAD16U R0, [R1 + 8]") == 2u);
+    CHECK(occurrences_of(text, "STORE16 [R1 + 8], R0") == 1u);
+    CHECK(occurrences_of(text, "LOAD R0, [R1 + 8]") == 0u);
+    CHECK(occurrences_of(text, "STORE [R1 + 8], R0") == 0u);
+}

@@ -186,6 +186,23 @@ private:
     void emit_phi_copies(std::string& out, const ir::Function& function,
                          const FrameLayout& layout, const ir::BasicBlock& block,
                          const ir::Instruction& terminator) const;
+    // Copies an aggregate of `size` bytes between two frame or register-relative
+    // memory operands: full 4-byte words first, then a 16-bit and/or 8-bit tail.
+    // The final partial word never reads or writes past the object (H-06).
+    void emit_aggregate_copy(std::string& out, machine::Operand destination,
+                             machine::Operand source, std::uint64_t size) const;
+    // Register-class aggregate moves: full words in consecutive argument or
+    // return registers with a 16/8-bit tail, so a 3-, 5-, 6- or 7-byte record
+    // is moved without reading or writing past its frame slot. The scratch
+    // register must be caller-saved and outside the target register range.
+    void emit_aggregate_register_load(std::string& out, std::uint32_t slot,
+                                      std::size_t first_register,
+                                      std::uint64_t size,
+                                      unsigned scratch_register) const;
+    void emit_aggregate_register_store(std::string& out, std::uint32_t slot,
+                                       std::size_t first_register,
+                                       std::uint64_t size,
+                                       unsigned scratch_register) const;
     // `following_block` is the block the emitter prints next, which is the block
     // control falls into when a terminator does not branch. The order is
     // `plan_block_layout`'s; nothing is emitted between one block's last instruction

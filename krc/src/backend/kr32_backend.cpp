@@ -2627,6 +2627,121 @@ void Kr32Backend::emit_load_opcode(std::string& out, std::string_view mnemonic,
     emit_machine(out, load);
 }
 
+// Both frame slots and register-relative addresses are FrameOffset operands, so
+// the byte offset is added to the operand's displacement. Copying full words is
+// safe only while a whole word fits in the object; the tail is moved in 16- and
+// 8-bit pieces so a 9-, 10- or 11-byte aggregate never over-reads its source or
+// over-writes the object after its destination.
+void Kr32Backend::emit_aggregate_copy(std::string& out,
+                                      machine::Operand destination,
+                                      machine::Operand source,
+                                      std::uint64_t size) const {
+    const auto at = [](machine::Operand operand, std::uint64_t offset) {
+        operand.value += static_cast<std::int64_t>(offset);
+        return operand;
+    };
+    std::uint64_t offset = 0;
+    for (; offset + 4 <= size; offset += 4) {
+        emit_load_opcode(out, "LOAD", machine::Operand::physical(0),
+                         at(source, offset));
+        emit_store(out, at(destination, offset), machine::Operand::physical(0));
+    }
+    if (size - offset >= 2) {
+        emit_load_opcode(out, "LOAD16U", machine::Operand::physical(0),
+                         at(source, offset));
+        emit_store_opcode(out, "STORE16", at(destination, offset),
+                          machine::Operand::physical(0));
+        offset += 2;
+    }
+    if (offset < size) {
+        emit_load_opcode(out, "LOAD8U", machine::Operand::physical(0),
+                         at(source, offset));
+        emit_store_opcode(out, "STORE8", at(destination, offset),
+                          machine::Operand::physical(0));
+    }
+}
+
+// A register-class aggregate travels in consecutive argument or return registers.
+// A whole word per register is safe only while a whole word remains; the tail is
+// loaded or stored in 16- and 8-bit pieces. A 3-byte tail needs its third byte at
+// bits 16-23, which composes through one scratch register.
+void Kr32Backend::emit_aggregate_register_load(std::string& out,
+                                               std::uint32_t slot,
+                                               std::size_t first_register,
+                                               std::uint64_t size,
+                                               unsigned scratch_register) const {
+    std::uint64_t offset = 0;
+    std::size_t index = 0;
+    while (offset < size) {
+        const auto target = machine::Operand::physical(
+            static_cast<int>(first_register + index));
+        const auto remaining = size - offset;
+        if (remaining >= 4) {
+            emit_load_opcode(out, "LOAD", target,
+                             machine::Operand::frame_offset(slot + offset));
+            offset += 4;
+        } else if (remaining >= 2) {
+            emit_load_opcode(out, "LOAD16U", target,
+                             machine::Operand::frame_offset(slot + offset));
+            offset += 2;
+            if (offset < size) {
+                const auto scratch = machine::Operand::physical(
+                    static_cast<int>(scratch_register));
+                emit_load_opcode(out, "LOAD8U", scratch,
+                                 machine::Operand::frame_offset(slot + offset));
+                emit_binary(out, machine::Opcode::Shl, scratch, scratch,
+                            machine::Operand::immediate(16));
+                emit_binary(out, machine::Opcode::Or, target, target, scratch);
+                offset += 1;
+            }
+        } else {
+            emit_load_opcode(out, "LOAD8U", target,
+                             machine::Operand::frame_offset(slot + offset));
+            offset += 1;
+        }
+        ++index;
+    }
+}
+
+void Kr32Backend::emit_aggregate_register_store(std::string& out,
+                                                std::uint32_t slot,
+                                                std::size_t first_register,
+                                                std::uint64_t size,
+                                                unsigned scratch_register) const {
+    std::uint64_t offset = 0;
+    std::size_t index = 0;
+    while (offset < size) {
+        const auto source = machine::Operand::physical(
+            static_cast<int>(first_register + index));
+        const auto remaining = size - offset;
+        if (remaining >= 4) {
+            emit_store_opcode(out, "STORE",
+                              machine::Operand::frame_offset(slot + offset), source);
+            offset += 4;
+        } else if (remaining >= 2) {
+            emit_store_opcode(out, "STORE16",
+                              machine::Operand::frame_offset(slot + offset), source);
+            offset += 2;
+            if (offset < size) {
+                const auto scratch = machine::Operand::physical(
+                    static_cast<int>(scratch_register));
+                emit_move(out, scratch, source);
+                emit_binary(out, machine::Opcode::Shr, scratch, scratch,
+                            machine::Operand::immediate(16));
+                emit_store_opcode(out, "STORE8",
+                                  machine::Operand::frame_offset(slot + offset),
+                                  scratch);
+                offset += 1;
+            }
+        } else {
+            emit_store_opcode(out, "STORE8",
+                              machine::Operand::frame_offset(slot + offset), source);
+            offset += 1;
+        }
+        ++index;
+    }
+}
+
 void Kr32Backend::emit_call(std::string& out, const std::string& symbol) const {
     machine::Instruction call;
     call.opcode = machine::Opcode::Call;
@@ -2814,11 +2929,8 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                 out += "        ; aggregate parameter unavailable\n";
                 continue;
             }
-            for (std::uint64_t word = 0; word < words; ++word) {
-                out += "        STORE [R7 + " +
-                       std::to_string(slot->second + word * 4) + "], " +
-                       std::string(register_name(integer_parameter + word)) + "\n";
-            }
+            emit_aggregate_register_store(out, slot->second, integer_parameter, size,
+                                          4);
             integer_parameter += words;
         } else if (is_wide(parameter->type)) {
             for (std::uint64_t word = 0; word < 2; ++word) {
@@ -4377,12 +4489,9 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
                         out += "        HALT ; phi aggregate copy unavailable\n";
                         continue;
                     }
-                    for (std::uint64_t offset = 0; offset < size; offset += 4) {
-                        out += "        LOAD R0, [R7 + " +
-                               std::to_string(*source + offset) + "]\n";
-                        out += "        STORE [R7 + " +
-                               std::to_string(*destination + offset) + "], R0\n";
-                    }
+                    emit_aggregate_copy(
+                        out, machine::Operand::frame_offset(*destination),
+                        machine::Operand::frame_offset(*source), size);
                 } else {
                     load_value(out, function, layout, incoming.first, "R0");
                     store_value(out, function, layout, *instruction, "R0");
@@ -5663,13 +5772,9 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 break;
             }
             emit_move(out, machine::Operand::physical(1), machine::Operand::physical(0));
-            for (std::uint64_t offset = 0; offset < size; offset += 4) {
-                emit_load_opcode(out, "LOAD", machine::Operand::physical(0),
-                                 machine::Operand::address(
-                                     "R1", static_cast<std::int64_t>(offset)));
-                emit_store(out, machine::Operand::frame_offset(slot->second + offset),
-                           machine::Operand::physical(0));
-            }
+            emit_aggregate_copy(
+                out, machine::Operand::frame_offset(slot->second),
+                machine::Operand::address("R1", 0), size);
         } else {
             // The address is in R0 and the result may go straight to its own
             // register, which is one instruction either way to compute and one
@@ -5748,14 +5853,9 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 break;
             }
             load_value(out, function, layout, instruction.operands[1], "R1");
-            for (std::uint64_t offset = 0; offset < size; offset += 4) {
-                emit_load_opcode(out, "LOAD", machine::Operand::physical(0),
-                                 machine::Operand::frame_offset(slot->second + offset));
-                emit_store(out,
-                           machine::Operand::address("R1",
-                                                     static_cast<std::int64_t>(offset)),
-                           machine::Operand::physical(0));
-            }
+            emit_aggregate_copy(
+                out, machine::Operand::address("R1", 0),
+                machine::Operand::frame_offset(slot->second), size);
         } else if (is_wide(instruction.operands[0]->type)) {
             load_wide(out, function, layout, instruction.operands[0]);
             load_value(out, function, layout, instruction.operands[1], "R2");
@@ -6078,24 +6178,16 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     } else {
                         out += "        LOAD R1, [R7 + " +
                                std::to_string(layout.return_pointer) + "]\n";
-                        for (std::uint64_t return_offset = 0; return_offset < size;
-                             return_offset += 4) {
-                            out += "        LOAD R0, [R7 + " +
-                                   std::to_string(slot->second + return_offset) + "]\n";
-                            out += "        STORE [R1 + " +
-                                   std::to_string(return_offset) + "], R0\n";
-                        }
+                        emit_aggregate_copy(
+                            out, machine::Operand::address("R1", 0),
+                            machine::Operand::frame_offset(slot->second), size);
                     }
                 } else {
                     const auto words = (size + 3) / 4;
                     if (words > 2) {
                         out += "        ; aggregate return unavailable\n";
                     } else {
-                        for (std::uint64_t word = 0; word < words; ++word) {
-                            out += "        LOAD " +
-                                   std::string(register_name(word)) + ", [R7 + " +
-                                   std::to_string(slot->second + word * 4) + "]\n";
-                        }
+                        emit_aggregate_register_load(out, slot->second, 0, size, 2);
                     }
                 }
             } else {
@@ -6181,13 +6273,9 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     out += "        ; aggregate argument unavailable\n";
                     continue;
                 }
-                for (std::uint64_t word = 0; word < words; ++word) {
-                    out += "        LOAD " +
-                           std::string(register_name(integer_index)) +
-                           ", [R7 + " +
-                           std::to_string(slot->second + word * 4) + "]\n";
-                    integer_index++;
-                }
+                emit_aggregate_register_load(out, slot->second, integer_index, size,
+                                             4);
+                integer_index += words;
             } else if (argument->type && is_wide(argument->type)) {
                 // Each word of a 64-bit argument consumes one argument word.
                 // The pair is moved a word at a time so that the argument
@@ -6291,11 +6379,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     words > 2) {
                     out += "        ; aggregate result unavailable\n";
                 } else {
-                    for (std::uint64_t word = 0; word < words; ++word) {
-                        out += "        STORE [R7 + " +
-                               std::to_string(slot->second + word * 4) + "], " +
-                               std::string(register_name(word)) + "\n";
-                    }
+                    emit_aggregate_register_store(out, slot->second, 0, size, 2);
                 }
             } else {
                 store_value(out, function, layout, instruction, "R0");
