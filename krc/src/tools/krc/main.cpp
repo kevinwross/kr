@@ -954,12 +954,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // -S and -c each write their whole output to -o, so one path cannot hold
-    // both: the object would overwrite the assembly it was assembled from.
-    if (emit_assembly && emit_object && !output_path.empty()) {
-        return fail("-S and -c both write to -o; run them separately");
-    }
-
     if (dump_symbols) {
         if (inputs.empty()) {
             return fail("--dump-symbols requires a file");
@@ -1049,6 +1043,21 @@ int main(int argc, char** argv) {
             emit_assembly = true;
         } else {
             emit_object = true;
+        }
+    }
+    // -S and -c each write their whole output to -o, so one path cannot hold both
+    // (the object would overwrite the assembly), nor can several sources share
+    // one -o: every source would write the same file and the last would win with
+    // no diagnostic (M-35). Check after the bare-kr216 stage upgrade above, which
+    // can select an emitter without the flags.
+    if ((emit_assembly || emit_object) && !output_path.empty()) {
+        if (emit_assembly && emit_object) {
+            return fail("-S and -c both write to -o; run them separately");
+        }
+        if (inputs.size() > 1) {
+            return fail(
+                "cannot use one -o with multiple inputs when writing assembly or an "
+                "object; pass one -o per source or omit -o");
         }
     }
 
