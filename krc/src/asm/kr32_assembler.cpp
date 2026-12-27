@@ -1109,7 +1109,13 @@ bool Assembler::layout(std::string& error) {
             return (value + alignment - 1) / alignment * alignment;
         };
         if (item.kind == ItemKind::Label) {
-            labels_.emplace(item.name, item.section);
+            // One definition per name: the label table, the address map and the
+            // symbol listing must agree on which definition a reference means.
+            if (!labels_.emplace(item.name, item.section).second) {
+                error = "line " + std::to_string(item.line) + ": duplicate label '" +
+                        item.name + "'";
+                return false;
+            }
             item.offset = section_offset(item.section);
             continue;
         }

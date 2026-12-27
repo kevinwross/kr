@@ -601,3 +601,29 @@ main:
     CHECK(plain_object.sections[2].name == ".cpp_except");
 }
 
+TEST_CASE("KR32 assembler rejects duplicate label definitions") {
+    // The label table and the address map used to disagree: the first label
+    // definition won in one and the last in the other, so a duplicate produced
+    // an inconsistent symbol table and silently resolved to one of the two
+    // addresses. A duplicate is a source error, as it is for the other targets.
+    AssemblyResult result;
+    std::string error;
+    CHECK_FALSE(krc::asmkr32::assemble(
+        "dup:\n        RET\ndup:\n        HALT\n", result, error));
+    CHECK(error.find("duplicate label") != std::string::npos);
+    CHECK(error.find("dup") != std::string::npos);
+
+    // Local labels follow the same rule.
+    result = AssemblyResult{};
+    error.clear();
+    CHECK_FALSE(krc::asmkr32::assemble(
+        ".Llocal:\n        MOV R0, #0\n.Llocal:\n        RET\n", result, error));
+    CHECK(error.find("duplicate label") != std::string::npos);
+
+    // Different names in different sections remain valid.
+    result = AssemblyResult{};
+    error.clear();
+    CHECK(krc::asmkr32::assemble(
+        ".data\nvalue:\n        .word 1\n.text\nvalue2:\n        RET\n",
+        result, error));
+}
