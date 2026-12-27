@@ -571,6 +571,36 @@ TEST_CASE("kr216 relaxes an unconditional branch into an absolute jump") {
     CHECK(program.bytes[2] == 0x01);
 }
 
+TEST_CASE("kr216 relaxes an out-of-range BAL into an absolute jump") {
+    // BAL is the always-branch condition (14): when its disp9 field cannot reach
+    // the label it stands for an unconditional branch and relaxes to the same
+    // absolute JMP as BRA, never to CALL (which would push a return address).
+    AssembledProgram program;
+    std::string error;
+    REQUIRE(assemble_text("bal far\n.space 300\nfar:\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 304);
+    CHECK(program.bytes[0] == 0xCF);  // BAL becomes JMP addr16
+    CHECK(program.bytes[1] == 0x2F);
+    CHECK(program.bytes[2] == 0x01);
+    CHECK(program.bytes[0] != 0xD0);  // never CALL addr16
+    const auto row = std::find_if(
+        program.listing.begin(), program.listing.end(),
+        [](const krc::toolchain::ListingRow& line) { return line.text == "bal far"; });
+    REQUIRE(row != program.listing.end());
+    REQUIRE(row->bytes.size() == 3);
+    CHECK(row->bytes[0] == 0xCF);
+}
+
+TEST_CASE("kr216 relaxes a backward BAL into an absolute jump") {
+    AssembledProgram program;
+    std::string error;
+    REQUIRE(assemble_text("near:\n.space 255\nbal near\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 259);
+    CHECK(program.bytes[255] == 0xCF);
+    CHECK(program.bytes[256] == 0x00);
+    CHECK(program.bytes[257] == 0x00);
+}
+
 TEST_CASE("kr216 keeps a branch that fits at two bytes") {
     AssembledProgram program;
     std::string error;

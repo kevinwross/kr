@@ -1527,7 +1527,9 @@ bool assemble_text(std::string_view source, AssembledProgram& out, std::string& 
         if (!encoding.label.empty() && encoding.relative &&
             relaxed.count(line_index) != 0) {
             // Too far for disp9: invert the branch and jump over an absolute JMP.
-            // BRA becomes the JMP itself, and a far CALL becomes CALL addr16.
+            // BAL (condition 14) is always taken, exactly like BRA (15), so both
+            // become the JMP itself rather than CALL; a far CALL becomes CALL
+            // addr16.
             auto& bytes = section_bytes();
             const std::size_t offset = bytes.size();
             if (encoding.condition <= 13) {
@@ -1539,7 +1541,7 @@ bool assemble_text(std::string_view source, AssembledProgram& out, std::string& 
                 bytes.push_back(0);
                 fixups.push_back({offset + 3, std::move(encoding.label), 2, false, 0,
                                   current_section, line_index});
-            } else if (encoding.condition == 15) {
+            } else if (encoding.condition >= 14) {
                 bytes.push_back(0xCF);
                 bytes.push_back(0);
                 bytes.push_back(0);
