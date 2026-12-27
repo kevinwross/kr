@@ -19,7 +19,9 @@ TEST_CASE("KR232 descriptor names every register role") {
     CHECK(descriptor.public_call_alignment == 4);
     CHECK(descriptor.return_register == 2);
     CHECK(descriptor.sret_register == 6);
-    CHECK(descriptor.this_register == 10);
+    // `this` travels as argument 0 in R2; no register is reserved for it.
+    CHECK(descriptor.this_register == krc::backend::kInvalidRegister);
+    CHECK(descriptor.this_register > 15);
     CHECK(descriptor.flags_register == 11);
     CHECK(descriptor.frame_pointer == 13);
     CHECK(descriptor.program_counter == 14);

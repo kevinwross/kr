@@ -11,7 +11,7 @@ constexpr Kr232Descriptor kKr232Descriptor{
     4,   // public_call_alignment
     2,   // return_register
     6,   // sret_register
-    10,  // this_register
+    kInvalidRegister,  // this_register: no dedicated register; `this` is argument 0 in R2
     11,  // flags_register
     13,  // frame_pointer
     14,  // program_counter
