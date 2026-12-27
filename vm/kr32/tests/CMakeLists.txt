@@ -112,6 +112,7 @@ kr32_add_test_image(runtime_stdio_math ${PROJECT_SOURCE_DIR}/tests/fixtures/runt
 kr32_add_test_image(runtime_quick_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_quick_exit.c FALSE)
 kr32_add_test_image(runtime_underscore_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_underscore_exit.c FALSE)
 kr32_add_test_image(runtime_abort ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_abort.c FALSE)
+kr32_add_test_image(runtime_printf ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_printf.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -179,6 +180,16 @@ add_test(NAME kr32_runtime_abort
             -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_abort.kr32
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_abort
             -DEXPECT_EXIT=134
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+
+# RT-02: fixed-point conversion, inf/nan, length modifiers, vfprintf/vdprintf.
+add_test(NAME kr32_runtime_printf
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_printf.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_printf
+            -DEXPECT_EXIT=0
+            -DEXPECT_OUTPUT=printf ok
             -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
 
 

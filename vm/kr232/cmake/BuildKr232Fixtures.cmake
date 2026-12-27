@@ -190,6 +190,13 @@ link("runtime-stdio-math.kr232" --entry=_start
      "${OUT}/display_stdio_crt0.o" "${OUT}/rt_stdio_math.o"
      "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
 
+# RT-02: printf fixed-point/length/vfprintf-vdprintf regression on the full
+# runtime.
+compile("${OUT}/rt_printf.o" "${fixtures}/runtime-printf.c" --far-calls)
+link("runtime-printf.kr232" --entry=_start
+     "${OUT}/display_stdio_crt0.o" "${OUT}/rt_printf.o"
+     "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
+
 # RT-02: the exit family -- quick_exit, _Exit and abort must not run atexit
 # handlers. One source, three EXIT_CASE builds.
 foreach(_exit_case IN ITEMS 1 2 3)

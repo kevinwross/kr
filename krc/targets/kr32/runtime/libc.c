@@ -239,7 +239,7 @@ static void emit_char(int character) {
         if (format_limit < 0 || format_count < format_limit - 1) {
             format_buffer[format_count] = (char)character;
         }
-    } else {
+    } else if (format_limit != 0) {
         putchar(character);
     }
     format_count++;
@@ -263,29 +263,6 @@ static void print_unsigned(unsigned int value) {
     }
 }
 
-static void print_hex(unsigned int value) {
-    char digits[16];
-    int count = 0;
-    if (value == 0) {
-        emit_char('0');
-        return;
-    }
-    while (value > 0) {
-        unsigned int digit = value & 15u;
-        if (digit < 10) {
-            digits[count] = (char)('0' + digit);
-        } else {
-            digits[count] = (char)('a' + (digit - 10));
-        }
-        value = value >> 4;
-        count++;
-    }
-    while (count > 0) {
-        count--;
-        emit_char(digits[count]);
-    }
-}
-
 #define PRINT_UPPER 1
 #define PRINT_NEGATIVE 2
 #define PRINT_ZERO_PAD 4
@@ -294,18 +271,14 @@ static void print_hex(unsigned int value) {
 #define PRINT_PLUS 32
 #define PRINT_SPACE 64
 #define PRINT_ALT_OCTAL 128
-#define PRINT_PRECISION_SET 256
-#define PRINT_PRECISION_SHIFT 9
 
 static void print_integer(unsigned long long value, int base, int width,
-                          int flags) {
+                          int flags, int precision_set, int precision) {
     char digits[32];
     int count = 0;
     int negative = (flags & PRINT_NEGATIVE) != 0;
     int uppercase = (flags & PRINT_UPPER) != 0;
     int prefix = (flags & PRINT_PREFIX) != 0;
-    int precision_set = (flags & PRINT_PRECISION_SET) != 0;
-    int precision = flags >> PRINT_PRECISION_SHIFT;
     if (!(value == 0 && precision_set && precision == 0)) {
         while (value > 0) {
             unsigned long long digit = value % (unsigned long long)base;
@@ -409,59 +382,277 @@ static int double_is_negative(double value) {
     return (words[3] & 0x8000u) != 0;
 }
 
-static void print_fixed(double value, int precision, int trim) {
-    if (value < 0.0 || (value == 0.0 && double_is_negative(value))) {
-        emit_char('-');
-        value = 0.0 - value;
+/*
+ * Fixed-point conversion (family parity with KR216's limb implementation).
+ * The double is decomposed into its 53-bit significand m and exponent e
+ * (|value| = m * 2^e), and |value| * 10^precision is computed exactly as
+ * m * 5^precision * 2^(e + precision) in 16-bit limbs, rounded half-to-even
+ * when the binary shift is right. This avoids both the 32-bit `unsigned int`
+ * whole/scale truncation and the 10^precision overflow of the old double
+ * arithmetic, and it handles every finite magnitude up to the format cap of 15
+ * fractional digits. Infinity and NaN are read from the exponent bits first.
+ */
+static const unsigned short five_power_table[57] = {
+    1u, 0u, 0u, 5u, 0u, 0u, 25u, 0u,
+    0u, 125u, 0u, 0u, 625u, 0u, 0u, 3125u,
+    0u, 0u, 15625u, 0u, 0u, 12589u, 1u, 0u,
+    62945u, 5u, 0u, 52581u, 29u, 0u, 761u, 149u,
+    0u, 3805u, 745u, 0u, 19025u, 3725u, 0u, 29589u,
+    18626u, 0u, 16873u, 27596u, 1u, 18829u, 6909u, 7u,
+    28609u, 34546u, 35u, 11973u, 41660u, 177u, 59865u, 11692u, 888u,
+};
+
+static unsigned int multiply_add_16(unsigned int left, unsigned int right,
+                                    unsigned int addend, unsigned int *high) {
+    const unsigned long result = (unsigned long)left * right + addend;
+    *high = (unsigned int)(result >> 16);
+    return (unsigned int)(result & 0xFFFFu);
+}
+
+static void float_shift_left(const unsigned short *product, int shift,
+                             unsigned short *scaled) {
+    const int word_shift = shift / 16;
+    const int bit_shift = shift % 16;
+    for (int i = 0; i < 9; i++) {
+        if (product[i] == 0) {
+            continue;
+        }
+        const unsigned long moved = (unsigned long)product[i] << bit_shift;
+        if (i + word_shift < 80) {
+            scaled[i + word_shift] |= (unsigned short)(moved & 0xFFFFu);
+        }
+        if (bit_shift != 0 && i + word_shift + 1 < 80) {
+            scaled[i + word_shift + 1] |= (unsigned short)(moved >> 16);
+        }
+    }
+}
+
+static void float_shift_right_bits(const unsigned short *product, int right,
+                                   unsigned short *scaled) {
+    const int word_shift = right / 16;
+    const int bit_shift = right % 16;
+    for (int i = 0; i < 9; i++) {
+        const int source_index = i + word_shift;
+        unsigned long moved = 0;
+        if (source_index < 9) {
+            moved = (unsigned long)product[source_index] >> bit_shift;
+            if (bit_shift != 0 && source_index + 1 < 9) {
+                moved |= (unsigned long)product[source_index + 1]
+                         << (16 - bit_shift);
+            }
+        }
+        scaled[i] = (unsigned short)(moved & 0xFFFFu);
+    }
+}
+
+static void float_round_right(const unsigned short *product, int right,
+                              unsigned short *scaled) {
+    const int bit_index = right - 1;
+    int round_bit = 0;
+    int sticky = 0;
+    if (bit_index >= 0 && bit_index < 9 * 16) {
+        const int sticky_word = bit_index / 16;
+        const int sticky_bit = bit_index % 16;
+        round_bit = (product[sticky_word] >> sticky_bit) & 1;
+        for (int limb = 0; limb < sticky_word; limb++) {
+            if (product[limb] != 0) {
+                sticky = 1;
+            }
+        }
+        if (sticky_bit > 0 &&
+            (product[sticky_word] & ((1u << sticky_bit) - 1u)) != 0) {
+            sticky = 1;
+        }
+    }
+    if (round_bit != 0 && (sticky != 0 || (scaled[0] & 1u) != 0)) {
+        unsigned int carry = 1;
+        for (int i = 0; i < 10 && carry != 0; i++) {
+            const unsigned int old = scaled[i];
+            scaled[i] = (unsigned short)(old + carry);
+            carry = scaled[i] < old ? 1u : 0u;
+        }
+    }
+}
+
+static void float_shift_round(const unsigned short *product,
+                              int binary_exponent, unsigned int precision,
+                              unsigned short *scaled) {
+    for (int i = 0; i < 80; i++) {
+        scaled[i] = 0;
+    }
+    const int shift = binary_exponent + (int)precision;
+    if (shift >= 0) {
+        float_shift_left(product, shift, scaled);
+    } else {
+        float_shift_right_bits(product, 0 - shift, scaled);
+        float_round_right(product, 0 - shift, scaled);
+    }
+}
+
+static void float_multiply_power(const unsigned short *mantissa,
+                                 unsigned int precision,
+                                 unsigned short *product) {
+    for (int i = 0; i < 9; i++) {
+        product[i] = 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        unsigned int carry = 0;
+        for (int limb = 0; limb < 3; limb++) {
+            unsigned int high = 0;
+            const unsigned int low = multiply_add_16(
+                mantissa[i], five_power_table[precision * 3 + limb],
+                product[i + limb], &high);
+            unsigned int sum = low + carry;
+            if (sum < low) {
+                high++;
+            }
+            product[i + limb] = (unsigned short)sum;
+            carry = high;
+        }
+        int carry_index = i + 3;
+        while (carry != 0 && carry_index < 9) {
+            const unsigned int sum = product[carry_index] + carry;
+            carry = sum < product[carry_index] ? 1u : 0u;
+            product[carry_index] = (unsigned short)sum;
+            carry_index++;
+        }
+    }
+}
+
+static unsigned int float_decimal_from_scaled(unsigned short *scaled,
+                                              char *decimal) {
+    int top = 79;
+    while (top > 0 && scaled[top] == 0) {
+        top--;
+    }
+    unsigned int digit_count = 0;
+    if (top == 0 && scaled[0] == 0) {
+        decimal[0] = '0';
+        return 1;
+    }
+    for (;;) {
+        unsigned int remainder = 0;
+        for (int i = top; i >= 0; i--) {
+            const unsigned long current =
+                ((unsigned long)remainder << 16) | scaled[i];
+            scaled[i] = (unsigned short)(current / 10UL);
+            remainder = (unsigned int)(current % 10UL);
+        }
+        decimal[digit_count++] = (char)('0' + remainder);
+        while (top > 0 && scaled[top] == 0) {
+            top--;
+        }
+        if (top == 0 && scaled[0] == 0) {
+            break;
+        }
+    }
+    while (digit_count > 1 && decimal[digit_count - 1] == '0') {
+        digit_count--;
+    }
+    return digit_count;
+}
+
+static void print_fixed(double value, int precision, int trim, int upper) {
+    unsigned short *bits = (unsigned short *)&value;
+    const int negative = (bits[3] >> 15) & 1;
+    const unsigned int exponent_bits = (bits[3] >> 4) & 0x7FFu;
+    const unsigned int mantissa_bits =
+        bits[0] | bits[1] | bits[2] | (bits[3] & 0xFu);
+    if (exponent_bits == 0x7FFu) {
+        if (negative) {
+            emit_char('-');
+        }
+        if (mantissa_bits != 0) {
+            emit_char(upper ? 'N' : 'n');
+            emit_char(upper ? 'A' : 'a');
+            emit_char(upper ? 'N' : 'n');
+        } else {
+            emit_char(upper ? 'I' : 'i');
+            emit_char(upper ? 'N' : 'n');
+            emit_char(upper ? 'F' : 'f');
+        }
+        return;
     }
     if (precision > 15) {
         precision = 15;
     }
-    unsigned int whole = (unsigned int)value;
-    double fraction = value - (double)whole;
-    unsigned int scale = 1;
-    for (int index = 0; index < precision; index++) {
-        scale = scale * 10;
+    if (precision < 0) {
+        precision = 0;
     }
-    unsigned int fractional = (unsigned int)(fraction * (double)scale + 0.5);
-    if (fractional >= scale) {
-        whole++;
-        fractional = fractional - scale;
+    unsigned short mantissa[4];
+    int binary_exponent;
+    if (exponent_bits == 0) {
+        mantissa[0] = bits[0];
+        mantissa[1] = bits[1];
+        mantissa[2] = bits[2];
+        mantissa[3] = (unsigned short)(bits[3] & 0xFu);
+        binary_exponent = -1074;
+    } else {
+        mantissa[0] = bits[0];
+        mantissa[1] = bits[1];
+        mantissa[2] = bits[2];
+        mantissa[3] = (unsigned short)((bits[3] & 0xFu) | 0x10u);
+        binary_exponent = (int)exponent_bits - 1075;
     }
-    print_unsigned(whole);
-    if (precision > 0) {
-        char digits[16];
-        int count = 0;
-        unsigned int divisor = scale / 10;
-        while (divisor > 0) {
-            digits[count] = (char)('0' + ((fractional / divisor) % 10));
-            count++;
-            divisor = divisor / 10;
+    unsigned short product[9];
+    unsigned short scaled[80];
+    char decimal[340];
+    float_multiply_power(mantissa, (unsigned int)precision, product);
+    float_shift_round(product, binary_exponent, (unsigned int)precision, scaled);
+    unsigned int count = float_decimal_from_scaled(scaled, decimal);
+    const char *digits = decimal;
+    unsigned int fraction_digits = (unsigned int)precision;
+    if (trim) {
+        unsigned int zeros = 0;
+        while (zeros < fraction_digits) {
+            if (zeros < count && digits[zeros] != '0') {
+                break;
+            }
+            zeros++;
         }
-        if (trim) {
-            while (count > 0 && digits[count - 1] == '0') {
-                count--;
+        if (zeros > 0) {
+            const unsigned int drop = zeros < count ? zeros : count;
+            digits += drop;
+            count -= drop;
+            fraction_digits -= zeros;
+        }
+    }
+    if (negative) {
+        emit_char('-');
+    }
+    if (count > fraction_digits) {
+        for (unsigned int index = count; index > fraction_digits; index--) {
+            emit_char(digits[index - 1]);
+        }
+    } else {
+        emit_char('0');
+    }
+    if (fraction_digits > 0) {
+        emit_char('.');
+        if (fraction_digits > count) {
+            for (unsigned int index = 0; index < fraction_digits - count;
+                 index++) {
+                emit_char('0');
             }
         }
-        if (count > 0) {
-            emit_char('.');
-            for (int index = 0; index < count; index++) {
-                emit_char(digits[index]);
-            }
+        const unsigned int fractional =
+            count > fraction_digits ? fraction_digits : count;
+        for (unsigned int index = fractional; index > 0; index--) {
+            emit_char(digits[index - 1]);
         }
     }
 }
 
 static void print_float_formatted(double value, int precision, int width,
-                                  int flags) {
-    char buffer[96];
+                                  int flags, int upper) {
+    char buffer[400];
     char *saved_buffer = format_buffer;
     int saved_count = format_count;
     int saved_limit = format_limit;
     format_buffer = buffer;
     format_count = 0;
     format_limit = -1;
-    print_fixed(value, precision, 0);
+    print_fixed(value, precision, 0, upper);
     int length = format_count;
     if (length > (int)sizeof(buffer) - 1) {
         length = (int)sizeof(buffer) - 1;
@@ -509,7 +700,12 @@ static void print_float_formatted(double value, int precision, int width,
     }
 }
 
-static void print_exponent(double value, int precision) {
+static void print_exponent(double value, int precision, int upper) {
+    unsigned short *bits = (unsigned short *)&value;
+    if (((bits[3] >> 4) & 0x7FFu) == 0x7FFu) {
+        print_fixed(value, precision, 0, upper);
+        return;
+    }
     if (value < 0.0 || (value == 0.0 && double_is_negative(value))) {
         emit_char('-');
         value = 0.0 - value;
@@ -525,8 +721,8 @@ static void print_exponent(double value, int precision) {
             exponent--;
         }
     }
-    print_fixed(value, precision, 0);
-    emit_char('e');
+    print_fixed(value, precision, 0, upper);
+    emit_char(upper ? 'E' : 'e');
     if (exponent < 0) {
         emit_char('-');
         exponent = -exponent;
@@ -539,7 +735,12 @@ static void print_exponent(double value, int precision) {
     print_unsigned((unsigned int)exponent);
 }
 
-static void print_general(double value, int precision) {
+static void print_general(double value, int precision, int upper) {
+    unsigned short *bits = (unsigned short *)&value;
+    if (((bits[3] >> 4) & 0x7FFu) == 0x7FFu) {
+        print_fixed(value, precision, 0, upper);
+        return;
+    }
     double magnitude = value;
     if (magnitude < 0.0) {
         magnitude = -magnitude;
@@ -560,9 +761,9 @@ static void print_general(double value, int precision) {
         if (digits < 0) {
             digits = 0;
         }
-        print_exponent(value, digits);
+        print_exponent(value, digits, upper);
     } else {
-        print_fixed(value, precision - 1 - exponent, 1);
+        print_fixed(value, precision - 1 - exponent, 1, upper);
     }
 }
 
@@ -614,7 +815,9 @@ static int format_output(const char *format, va_list arguments) {
             format++;
         }
         while (*format >= '0' && *format <= '9') {
-            width = width * 10 + (*format - '0');
+            if (width < 1000000) {
+                width = width * 10 + (*format - '0');
+            }
             format++;
         }
         int precision = 6;
@@ -632,89 +835,174 @@ static int format_output(const char *format, va_list arguments) {
                 format++;
             }
             while (*format >= '0' && *format <= '9') {
-                precision = precision * 10 + (*format - '0');
+                if (precision < 1000000) {
+                    precision = precision * 10 + (*format - '0');
+                }
                 format++;
             }
         }
-        int long_count = 0;
-        while (*format == 'l') {
-            long_count++;
+        int length = 0; /* 0 none, 1 h, 2 hh, 3 l, 4 ll, 5 z, 6 j, 7 t, 8 L */
+        if (*format == 'h') {
             format++;
-        }
-        if (*format == 'z') {
+            if (*format == 'h') {
+                format++;
+                length = 2;
+            } else {
+                length = 1;
+            }
+        } else if (*format == 'l') {
             format++;
+            if (*format == 'l') {
+                format++;
+                length = 4;
+            } else {
+                length = 3;
+            }
+        } else if (*format == 'z') {
+            format++;
+            length = 5;
+        } else if (*format == 'j') {
+            format++;
+            length = 6;
+        } else if (*format == 't') {
+            format++;
+            length = 7;
+        } else if (*format == 'L') {
+            format++;
+            length = 8;
         }
-        const int precision_flags =
-            precision_set
-                ? (PRINT_PRECISION_SET | (precision << PRINT_PRECISION_SHIFT))
-                : 0;
         if (*format == '%') {
             emit_char('%');
         } else if (*format == 'd' || *format == 'i') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
                         (left_align ? PRINT_LEFT : 0) |
                         (plus ? PRINT_PLUS : 0) |
-                        (space ? PRINT_SPACE : 0) | precision_flags;
-            if (long_count >= 2) {
+                        (space ? PRINT_SPACE : 0);
+            if (length == 4 || length == 6) {
                 long long value = va_arg(arguments, long long);
                 unsigned long long magnitude =
                     value < 0 ? (unsigned long long)(-(value + 1)) + 1
                               : (unsigned long long)value;
                 print_integer(magnitude, 10, width,
-                              flags | (value < 0 ? PRINT_NEGATIVE : 0));
+                              flags | (value < 0 ? PRINT_NEGATIVE : 0),
+                              precision_set, precision);
+            } else if (length == 3 || length == 7) {
+                long value = va_arg(arguments, long);
+                unsigned long long magnitude =
+                    value < 0 ? (unsigned long long)(-(value + 1)) + 1
+                              : (unsigned long long)value;
+                print_integer(magnitude, 10, width,
+                              flags | (value < 0 ? PRINT_NEGATIVE : 0),
+                              precision_set, precision);
+            } else if (length == 1) {
+                short value = (short)va_arg(arguments, int);
+                unsigned long long magnitude =
+                    value < 0 ? (unsigned long long)(-(value + 1)) + 1
+                              : (unsigned long long)value;
+                print_integer(magnitude, 10, width,
+                              flags | (value < 0 ? PRINT_NEGATIVE : 0),
+                              precision_set, precision);
+            } else if (length == 2) {
+                signed char value = (signed char)va_arg(arguments, int);
+                unsigned long long magnitude =
+                    value < 0 ? (unsigned long long)(-(value + 1)) + 1
+                              : (unsigned long long)value;
+                print_integer(magnitude, 10, width,
+                              flags | (value < 0 ? PRINT_NEGATIVE : 0),
+                              precision_set, precision);
             } else {
                 int value = va_arg(arguments, int);
                 print_integer(value < 0 ? (unsigned int)(-value)
                                         : (unsigned int)value,
                               10, width,
-                              flags | (value < 0 ? PRINT_NEGATIVE : 0));
+                              flags | (value < 0 ? PRINT_NEGATIVE : 0),
+                              precision_set, precision);
             }
         } else if (*format == 'u') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) | precision_flags;
-            if (long_count >= 2) {
+                        (left_align ? PRINT_LEFT : 0);
+            if (length == 4 || length == 6) {
                 print_integer(va_arg(arguments, unsigned long long), 10,
-                              width, flags);
+                              width, flags, precision_set, precision);
+            } else if (length == 3 || length == 7) {
+                print_integer(va_arg(arguments, unsigned long), 10, width,
+                              flags, precision_set, precision);
+            } else if (length == 1) {
+                print_integer((unsigned short)va_arg(arguments, unsigned int),
+                              10, width, flags, precision_set, precision);
+            } else if (length == 2) {
+                print_integer((unsigned char)va_arg(arguments, unsigned int),
+                              10, width, flags, precision_set, precision);
             } else {
                 print_integer(va_arg(arguments, unsigned int), 10, width,
-                              flags);
+                              flags, precision_set, precision);
             }
         } else if (*format == 'o') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) | precision_flags |
+                        (left_align ? PRINT_LEFT : 0) |
                         (alternate ? PRINT_ALT_OCTAL : 0);
-            if (long_count >= 2) {
+            if (length == 4 || length == 6) {
                 print_integer(va_arg(arguments, unsigned long long), 8,
-                              width, flags);
+                              width, flags, precision_set, precision);
+            } else if (length == 3 || length == 7) {
+                print_integer(va_arg(arguments, unsigned long), 8, width,
+                              flags, precision_set, precision);
+            } else if (length == 1) {
+                print_integer((unsigned short)va_arg(arguments, unsigned int),
+                              8, width, flags, precision_set, precision);
+            } else if (length == 2) {
+                print_integer((unsigned char)va_arg(arguments, unsigned int),
+                              8, width, flags, precision_set, precision);
             } else {
                 print_integer(va_arg(arguments, unsigned int), 8, width,
-                              flags);
+                              flags, precision_set, precision);
             }
         } else if (*format == 'x' || *format == 'X') {
             int flags = (*format == 'X' ? PRINT_UPPER : 0) |
                         (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) | precision_flags;
-            if (long_count >= 2) {
+                        (left_align ? PRINT_LEFT : 0);
+            if (length == 4 || length == 6) {
                 const unsigned long long value =
                     va_arg(arguments, unsigned long long);
                 if (alternate && value != 0) {
                     flags |= PRINT_PREFIX;
                 }
-                print_integer(value, 16, width, flags);
+                print_integer(value, 16, width, flags, precision_set,
+                              precision);
+            } else if (length == 3 || length == 7) {
+                const unsigned long value = va_arg(arguments, unsigned long);
+                if (alternate && value != 0) {
+                    flags |= PRINT_PREFIX;
+                }
+                print_integer(value, 16, width, flags, precision_set,
+                              precision);
+            } else if (length == 1) {
+                const unsigned short value =
+                    (unsigned short)va_arg(arguments, unsigned int);
+                if (alternate && value != 0) {
+                    flags |= PRINT_PREFIX;
+                }
+                print_integer(value, 16, width, flags, precision_set,
+                              precision);
+            } else if (length == 2) {
+                const unsigned char value =
+                    (unsigned char)va_arg(arguments, unsigned int);
+                if (alternate && value != 0) {
+                    flags |= PRINT_PREFIX;
+                }
+                print_integer(value, 16, width, flags, precision_set,
+                              precision);
             } else {
                 const unsigned int value = va_arg(arguments, unsigned int);
                 if (alternate && value != 0) {
                     flags |= PRINT_PREFIX;
                 }
-                print_integer(value, 16, width, flags);
+                print_integer(value, 16, width, flags, precision_set,
+                              precision);
             }
         } else if (*format == 'p') {
             print_integer((unsigned int)va_arg(arguments, void *), 16, 0,
-                          PRINT_PREFIX);
-        } else if (*format == 'h') {
-            emit_char('0');
-            emit_char('x');
-            print_hex((unsigned int)va_arg(arguments, void *));
+                          PRINT_PREFIX, 0, 0);
         } else if (*format == 's') {
             int flags = (precision_set ? 2 : 0) |
                         (left_align ? 1 : 0);
@@ -726,12 +1014,30 @@ static int format_output(const char *format, va_list arguments) {
                         (left_align ? PRINT_LEFT : 0) |
                         (plus ? PRINT_PLUS : 0) |
                         (space ? PRINT_SPACE : 0);
-            print_float_formatted(va_arg(arguments, double), precision,
-                                  width, flags);
+            if (length == 8) {
+                print_float_formatted((double)va_arg(arguments, long double),
+                                      precision, width, flags,
+                                      *format == 'F');
+            } else {
+                print_float_formatted(va_arg(arguments, double), precision,
+                                      width, flags, *format == 'F');
+            }
         } else if (*format == 'e' || *format == 'E') {
-            print_exponent(va_arg(arguments, double), precision);
+            if (length == 8) {
+                print_exponent((double)va_arg(arguments, long double),
+                               precision, *format == 'E');
+            } else {
+                print_exponent(va_arg(arguments, double), precision,
+                               *format == 'E');
+            }
         } else if (*format == 'g' || *format == 'G') {
-            print_general(va_arg(arguments, double), precision);
+            if (length == 8) {
+                print_general((double)va_arg(arguments, long double),
+                              precision, *format == 'G');
+            } else {
+                print_general(va_arg(arguments, double), precision,
+                              *format == 'G');
+            }
         } else {
             emit_char('%');
             emit_char(*format);
@@ -2063,16 +2369,20 @@ int vfprintf(struct FILE *stream, const char *format, va_list arguments) {
     if (stream == 0 || format == 0) {
         return -1;
     }
-    char buffer[512];
-    const int length = vsnprintf(buffer, sizeof(buffer), format, arguments);
+    va_list measure = arguments;
+    const int length = vsnprintf(0, 0u, format, measure);
     if (length < 0) {
         return -1;
     }
-    const unsigned int written =
-        (unsigned int)length < sizeof(buffer) ? (unsigned int)length
-                                              : sizeof(buffer) - 1;
-    fwrite(buffer, 1, written, stream);
-    return (int)written;
+    char *buffer = (char *)malloc((unsigned int)length + 1u);
+    if (buffer == 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    vsnprintf(buffer, (unsigned int)length + 1u, format, arguments);
+    const int written = (int)fwrite(buffer, 1, (unsigned int)length, stream);
+    free(buffer);
+    return written;
 }
 
 int fprintf(struct FILE *stream, const char *format, ...) {
@@ -2992,13 +3302,20 @@ char *strsep(char **text, const char *delimiters) {
 }
 
 int vdprintf(int descriptor, const char *format, va_list arguments) {
-    char buffer[1024];
-    const int length = vsnprintf(buffer, sizeof(buffer), format, arguments);
+    va_list measure = arguments;
+    const int length = vsnprintf(0, 0u, format, measure);
     if (length < 0) {
         return -1;
     }
-    const int count = length < (int)sizeof(buffer) ? length : (int)sizeof(buffer);
-    return write(descriptor, buffer, count);
+    char *buffer = (char *)malloc((unsigned int)length + 1u);
+    if (buffer == 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    vsnprintf(buffer, (unsigned int)length + 1u, format, arguments);
+    const int count = write(descriptor, buffer, length);
+    free(buffer);
+    return count;
 }
 
 int dprintf(int descriptor, const char *format, ...) {

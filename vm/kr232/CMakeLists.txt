@@ -668,6 +668,14 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_abort
                 -DEXPECT_EXIT=134
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
+    add_test(NAME kr232_runtime_printf
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                -DIMAGE=${KR232_FIXTURE_DIR}/runtime-printf.kr232
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_printf
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=printf ok
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
 
     # The presentation font scale (--display-font-scale): the standalone presenter
     # ships the krdbg DISPLAY default (130%), 100 is the native 8x16 cell, and a
@@ -793,6 +801,7 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-convert-scan.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-stdio-math.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-exit-family.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-printf.c"
             "${KR232_RUNTIME_DIR}/crt0_user.s"
             "${KR232_RUNTIME_DIR}/crt0.s"
             "${KR232_RUNTIME_DIR}/libc_full.c"
