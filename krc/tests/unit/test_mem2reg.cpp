@@ -485,6 +485,71 @@ TEST_CASE("A loop body's second read of a recorded local reuses the first") {
     CHECK(again.instructions_removed == 0);
 }
 
+TEST_CASE("Load forwarding consults definite initialization at a join") {
+    // `if (flag) slot = left; return slot;`: only one store can reach the load,
+    // but the other arm never stores at all. Forwarding to `left` would name a
+    // value on a path that never wrote the slot, so the must-initialized fact
+    // (not just the reaching-store may analysis) has to gate the rewrite.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* stored = fixture.function->add_block("stored");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, stored, join);
+
+    builder.set_insert_point(stored);
+    builder.create_store(fixture.left, slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* read = builder.create_load(i32, slot, false, 0, "read");
+    builder.create_ret(read);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("= load") == 1);
+    CHECK(fixture.print().find("%read = load i32, %slot") != std::string::npos);
+}
+
+TEST_CASE("Load forwarding keeps a store that dominates a join") {
+    // The positive control for the case above: the store executes in the entry
+    // block, so it reaches the join on every path and remains the single
+    // reaching store. The must analysis must still permit the forwarding.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* then_block = fixture.function->add_block("then");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, then_block, join);
+
+    builder.set_insert_point(then_block);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* read = builder.create_load(i32, slot, false, 0, "read");
+    builder.create_ret(read);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed >= 1);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("= load") == 0);
+    CHECK(fixture.print().find("ret i32 %left") != std::string::npos);
+}
+
 TEST_CASE("A call between two reads keeps the second load for a register target") {
     // Forwarding a same-block read is only free while the earlier load stays in a
     // register. A call between the two would force it out of the register, so the

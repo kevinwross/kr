@@ -603,11 +603,13 @@ struct ReachingStores {
 // instructions it removed.
 //
 // The forwarding half is a reaching-store analysis over the CFG: a load may be
-// replaced only when exactly one store can reach it, which means every path into
-// the load ends at that store. That store's value dominates the store by SSA
-// rules, so the replacement dominates the load it replaces, a loop's back edge
-// included -- a loop that stores a different value on its back edge leaves two
-// reaching stores and nothing is forwarded. A load whose slot was already read
+// replaced only when exactly one store can reach it and the must-initialized
+// analysis proves a store executes on every path into the load, which together
+// mean every path into the load ends at that store. That store's value dominates
+// the store by SSA rules, so the replacement dominates the load it replaces, a
+// loop's back edge included -- a loop that stores a different value on its back
+// edge leaves two reaching stores and nothing is forwarded. A load whose slot
+// was already read
 // earlier in the same block and not stored since is replaced by that earlier
 // load: it is the same value, and the earlier load dominates it. The dead half
 // removes a load from a local slot whose result no instruction uses -- terminator
@@ -798,6 +800,12 @@ std::size_t eliminate_redundant_loads_once(Function& function,
             continue;
         }
         SlotFacts current = in[block.get()];
+        // The must-initialized state alongside the reaching stores: a store
+        // that only reaches from one arm of a branch says nothing about the
+        // path that never stored, so forwarding to its value is gated on the
+        // slot being definitely initialized at the load. `initialized_in` is
+        // empty for an unreachable block, which keeps its loads unforwarded.
+        std::map<const Value*, bool> initialized = initialized_in[block.get()];
         // The last surviving load of each slot in this block. Two loads of one
         // slot with no store between them read the same value, so the later load
         // is the earlier load's result. Only the earlier load stays, so a
@@ -815,6 +823,7 @@ std::size_t eliminate_redundant_loads_once(Function& function,
                     ReachingStores definition;
                     definition.add(instruction.get());
                     current[slot] = definition;
+                    initialized[slot] = true;
                     last_load.erase(slot);
                 }
                 continue;
@@ -832,8 +841,10 @@ std::size_t eliminate_redundant_loads_once(Function& function,
             }
             const Value* replacement = nullptr;
             const auto fact = current.find(slot);
+            const auto definite = initialized.find(slot);
             if (fact != current.end() && !fact->second.many &&
-                fact->second.single != nullptr) {
+                fact->second.single != nullptr &&
+                definite != initialized.end() && definite->second) {
                 const auto* stored = fact->second.single->operands.empty()
                                          ? nullptr
                                          : fact->second.single->operands[0];
