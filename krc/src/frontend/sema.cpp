@@ -7231,6 +7231,12 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter,
     if (from->kind == TypeKind::Enum && !is_integer(*to)) {
         return std::nullopt;
     }
+    // Any pointer (including a function pointer) converts to _Bool/bool as a
+    // standard conversion; C 6.3.1.2 and C++ [conv.bool] both allow the null
+    // pointer and every non-null pointer to test truthiness.
+    if (to->kind == TypeKind::Bool && from->kind == TypeKind::Pointer) {
+        return 2;
+    }
     if (!is_arithmetic(*from)) {
         return std::nullopt;
     }

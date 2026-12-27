@@ -2520,6 +2520,9 @@ TEST_CASE("Sema checks pointer conversions") {
     // is a pointer, not an integer.
     CHECK_FALSE(analyze("char* f(int c, char* p) { char* q = c ? 0 : p; return q; }\n").had_errors);
     CHECK_FALSE(analyze_cpp("char* f(int c, char* p) { char* q = c ? p : 0; return q; }\n").had_errors);
+    // Every pointer converts to _Bool/bool in C and C++ (C 6.3.1.2 / [conv.bool]).
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; _Bool b = p; return b; }\n").had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { int* p = nullptr; bool b = p; return b; }\n").had_errors);
 }
 
 TEST_CASE("Sema rejects unrelated record conversions") {
@@ -2793,4 +2796,17 @@ TEST_CASE("huge template value arguments do not throw from std::stoll") {
         "template <int N> int value() { return N; }\n"
         "int main() { return value<999999999999999999999999999>(); }\n");
     CHECK(result.had_errors);
+}
+
+TEST_CASE("template return type with a parameter pack remains a function template") {
+    // Regression: scoping template parameters (M-15) made `Box<T> make_box(...)`
+    // look like a constructor-initialized declaration because the pack parameter
+    // name was no longer in file-scope typedef_names_. paren_is_initializer must
+    // ask is_typedef_name so active template parameters still count as types.
+    const auto result = analyze_cpp(
+        "template <typename T> struct Box { T value; };\n"
+        "template <typename T, typename... Args> Box<T> make_box(Args... args) "
+        "{ return Box<T>(); }\n"
+        "int main() { return 0; }\n");
+    CHECK_FALSE(result.had_errors);
 }

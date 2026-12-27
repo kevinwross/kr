@@ -2263,7 +2263,7 @@ bool Parser::paren_is_initializer(const AstNode& specifiers,
                             return class_names_.contains(label);
                         });
         return class_specifier && !class_names_.contains(first.text) &&
-               !typedef_names_.contains(first.text);
+               !is_typedef_name(first.text);
     }
     default:
         return false;
