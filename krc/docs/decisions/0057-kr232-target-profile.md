@@ -139,3 +139,10 @@ object/image rules. It is a draft until the M3 freeze (kr232-plan §8).
 - **Put KR232's ABI in `docs/abi.md` only.** Rejected for ADR 0053's reason: the
   values that differ are target values, and every target with its own appendix
   keeps the comparison honest.
+
+## 2026-12-27 review update — `this_register`
+
+The KR232 descriptor now records `this_register` as invalid/unset
+(`kInvalidRegister`, 0xFF). KR232 `this` is argument 0 in R2; the historical
+`this_register = 10` value in the text above is superseded by
+`krc/docs/targets/schema.md` and the current descriptor.

@@ -93,3 +93,13 @@ classifies every aggregate as memory class whatever its size.
 - **Carry the frontend type into `ir_size_of` and ask `Sema::size_of`** — rejected
   for now: not every IR type has a frontend type at hand (a synthesized runtime
   call's parameters, for one), so the same function would need two paths.
+
+## 2026-12-27 review update — KR32 aggregate copies
+
+On KR32, aggregate copies are now byte-exact: a full-word loop followed by a
+16-bit and/or 8-bit tail moves records whose size is not a multiple of four
+without reading or writing past the object. This applies to struct load/store,
+phi copies, memory-class returns (sret), and register-class
+argument/parameter/return/call-result moves. The earlier three-byte round-up
+over-read/over-write note is superseded for KR32. The KR16 paragraph above
+remains historical.
