@@ -3616,6 +3616,9 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
                 out = before;
             }
         }
+        // Run once after the older text passes: they predate auto-increment
+        // operands and must not be asked to reason about the updated base.
+        out = fold_kr216_auto_increment_addresses(out);
     }
     return out;
 }
@@ -6433,6 +6436,366 @@ std::string fold_sp_arithmetic_to_lea(std::string_view assembly) {
             continue;
         }
         result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+namespace {
+
+std::string_view trim_auto_text(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+struct AutoTextInstruction {
+    std::string mnemonic;
+    std::vector<std::string> operands;
+};
+
+bool parse_auto_text_instruction(std::string_view line,
+                                 AutoTextInstruction& out) {
+    line = trim_auto_text(line);
+    const auto comment = line.find(';');
+    if (comment != std::string_view::npos) {
+        line = trim_auto_text(line.substr(0, comment));
+    }
+    if (line.empty() || line.front() == '.' || line.back() == ':') {
+        return false;
+    }
+    const auto space = line.find_first_of(" \t");
+    out.mnemonic = space == std::string_view::npos
+                       ? std::string(line)
+                       : std::string(line.substr(0, space));
+    out.operands.clear();
+    std::string_view rest =
+        space == std::string_view::npos ? std::string_view{}
+                                        : line.substr(space + 1);
+    while (!rest.empty()) {
+        const auto comma = rest.find(',');
+        const auto operand = trim_auto_text(
+            comma == std::string_view::npos ? rest : rest.substr(0, comma));
+        if (!operand.empty()) {
+            out.operands.emplace_back(operand);
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        rest = rest.substr(comma + 1);
+    }
+    return !out.mnemonic.empty();
+}
+
+bool parse_auto_register(std::string_view text, unsigned& reg) {
+    text = trim_auto_text(text);
+    if (text.size() < 2 || text.front() != 'R') {
+        return false;
+    }
+    unsigned value = 0;
+    for (std::size_t index = 1; index < text.size(); ++index) {
+        if (text[index] < '0' || text[index] > '9') {
+            return false;
+        }
+        value = value * 10 + static_cast<unsigned>(text[index] - '0');
+        if (value > 15) {
+            return false;
+        }
+    }
+    reg = value;
+    return true;
+}
+
+bool parse_auto_fp_register(std::string_view text) {
+    text = trim_auto_text(text);
+    return text.size() == 2 && text[0] == 'F' && text[1] >= '0' &&
+           text[1] <= '3';
+}
+
+bool parse_auto_bracketed_register(std::string_view text, unsigned& base) {
+    text = trim_auto_text(text);
+    if (text.size() < 3 || text.front() != '[' || text.back() != ']') {
+        return false;
+    }
+    return parse_auto_register(
+        trim_auto_text(text.substr(1, text.size() - 2)), base);
+}
+
+bool parse_auto_positive_immediate(std::string_view text, unsigned& value) {
+    text = trim_auto_text(text);
+    if (text.size() < 2 || text.front() != '#') {
+        return false;
+    }
+    value = 0;
+    for (std::size_t index = 1; index < text.size(); ++index) {
+        if (text[index] < '0' || text[index] > '9') {
+            return false;
+        }
+        value = value * 10 + static_cast<unsigned>(text[index] - '0');
+        if (value > 4096) {
+            return false;
+        }
+    }
+    return value != 0;
+}
+
+struct AutoMemoryAccess {
+    bool store = false;
+    bool fp = false;
+    std::string mnemonic;
+    std::string data;
+    unsigned data_register = 0;
+    unsigned base = 0;
+    unsigned size = 0;
+};
+
+bool parse_auto_memory_access(const AutoTextInstruction& instruction,
+                              AutoMemoryAccess& out) {
+    if (instruction.operands.size() != 2) {
+        return false;
+    }
+    out.mnemonic = instruction.mnemonic;
+    out.fp = false;
+    out.store = false;
+    out.data.clear();
+    if (instruction.mnemonic == "LD" || instruction.mnemonic == "LDBU" ||
+        instruction.mnemonic == "LDBS") {
+        out.store = false;
+        out.size = instruction.mnemonic == "LD" ? 2u : 1u;
+        out.data = std::string(trim_auto_text(instruction.operands[0]));
+        if (!parse_auto_register(instruction.operands[0],
+                                 out.data_register)) {
+            return false;
+        }
+        return parse_auto_bracketed_register(instruction.operands[1],
+                                             out.base);
+    }
+    if (instruction.mnemonic == "ST" || instruction.mnemonic == "STB") {
+        out.store = true;
+        out.size = instruction.mnemonic == "ST" ? 2u : 1u;
+        out.data = std::string(trim_auto_text(instruction.operands[1]));
+        if (!parse_auto_register(instruction.operands[1],
+                                 out.data_register)) {
+            return false;
+        }
+        return parse_auto_bracketed_register(instruction.operands[0],
+                                             out.base);
+    }
+    if (instruction.mnemonic == "FLD" || instruction.mnemonic == "FLDS" ||
+        instruction.mnemonic == "FST" || instruction.mnemonic == "FSTS") {
+        out.fp = true;
+        out.store = instruction.mnemonic == "FST" ||
+                    instruction.mnemonic == "FSTS";
+        out.size = (instruction.mnemonic == "FLD" ||
+                    instruction.mnemonic == "FST")
+                       ? 8u
+                       : 4u;
+        if (!parse_auto_fp_register(instruction.operands[0])) {
+            return false;
+        }
+        out.data = std::string(trim_auto_text(instruction.operands[0]));
+        return parse_auto_bracketed_register(instruction.operands[1],
+                                             out.base);
+    }
+    return false;
+}
+
+bool parse_auto_base_update(std::string_view line, bool& subtract,
+                            unsigned& base, unsigned& amount) {
+    AutoTextInstruction instruction;
+    if (!parse_auto_text_instruction(line, instruction) ||
+        (instruction.mnemonic != "ADD" && instruction.mnemonic != "SUB") ||
+        instruction.operands.size() != 2 ||
+        !parse_auto_register(instruction.operands[0], base) ||
+        !parse_auto_positive_immediate(instruction.operands[1], amount)) {
+        return false;
+    }
+    subtract = instruction.mnemonic == "SUB";
+    return true;
+}
+
+bool auto_conditional_branch(std::string_view mnemonic) {
+    static constexpr std::string_view kConditions[] = {
+        "BEQ", "BNE", "BCS", "BCC", "BMI", "BPL", "BVS",
+        "BVC", "BHI", "BLS", "BGE", "BLT", "BGT", "BLE"};
+    for (const auto condition : kConditions) {
+        if (mnemonic == condition) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool auto_reads_flags(std::string_view mnemonic) {
+    return auto_conditional_branch(mnemonic) || mnemonic == "ADDC" ||
+           mnemonic == "SUBB" ||
+           (mnemonic.size() >= 3 && mnemonic.rfind("SET", 0) == 0);
+}
+
+bool auto_writes_flags(std::string_view mnemonic) {
+    static constexpr std::string_view kWriters[] = {
+        "ADD", "ADDC", "SUB", "SUBB", "CMP",  "INC", "DEC",
+        "NEG", "AND",  "OR",  "XOR",  "NOT",  "MUL", "MULH",
+        "DIV", "DIVS", "SHL", "SHR",  "SAR",  "SXTB"};
+    for (const auto writer : kWriters) {
+        if (mnemonic == writer) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool auto_leaves_code(std::string_view mnemonic) {
+    return mnemonic == "JMP" || mnemonic == "BRA" || mnemonic == "BAL" ||
+           mnemonic == "CALL" || mnemonic == "RET" || mnemonic == "SYS" ||
+           mnemonic == "BRK" || mnemonic == "IRET" || mnemonic == "HLT" ||
+           auto_conditional_branch(mnemonic);
+}
+
+bool auto_flags_dead_after(const std::vector<std::string>& lines,
+                           std::size_t update_line) {
+    for (std::size_t index = update_line + 1; index < lines.size(); ++index) {
+        auto text = trim_auto_text(lines[index]);
+        const auto comment = text.find(';');
+        if (comment != std::string_view::npos) {
+            text = trim_auto_text(text.substr(0, comment));
+        }
+        if (text.empty() || text.back() == ':' || text.front() == '.') {
+            continue;
+        }
+        AutoTextInstruction instruction;
+        if (!parse_auto_text_instruction(text, instruction)) {
+            return false;
+        }
+        if (instruction.mnemonic == "RET" || instruction.mnemonic == "HLT") {
+            return true;
+        }
+        if (auto_leaves_code(instruction.mnemonic)) {
+            return false;
+        }
+        if (auto_reads_flags(instruction.mnemonic)) {
+            return false;
+        }
+        if (auto_writes_flags(instruction.mnemonic)) {
+            return true;
+        }
+    }
+    return true;
+}
+
+std::string auto_memory_line(const AutoMemoryAccess& access,
+                             bool decrement) {
+    const std::string address = (decrement ? "-[R" : "[R") +
+                                std::to_string(access.base) + "]" +
+                                (decrement ? "" : "+");
+    if (!access.store || access.fp) {
+        return "    " + access.mnemonic + " " + access.data + ", " + address;
+    }
+    return "    " + access.mnemonic + " " + address + ", " + access.data;
+}
+
+}  // namespace
+
+// Fuses a same-line zero-displacement KR216 load/store with its adjacent base
+// update. R7 is allowed because reuse_frame_addresses is the producer of the
+// profitable far-frame sequences; R2-R10 are the general registers. Word steps
+// are two bytes, byte steps one, FP steps eight/four. Labels (including
+// .Ldbg.*), debug directives, same-register base/data, displaced addresses and
+// live update flags are barriers.
+std::string fold_kr216_auto_increment_addresses(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto next_instruction = [&](std::size_t start) {
+        for (std::size_t index = start; index < lines.size(); ++index) {
+            auto text = trim_auto_text(lines[index]);
+            const auto comment = text.find(';');
+            if (comment != std::string_view::npos) {
+                text = trim_auto_text(text.substr(0, comment));
+            }
+            if (!text.empty()) {
+                return index;
+            }
+        }
+        return lines.size();
+    };
+    std::vector<bool> removed(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (removed[index] || !replacements[index].empty()) {
+            continue;
+        }
+        AutoTextInstruction instruction;
+        if (!parse_auto_text_instruction(lines[index], instruction)) {
+            continue;
+        }
+        AutoMemoryAccess access;
+        const bool memory = parse_auto_memory_access(instruction, access);
+        const bool base_allowed = access.base >= 2 && access.base <= 10;
+        const bool data_safe = access.fp ||
+                               access.data_register != access.base;
+        if (memory && base_allowed && data_safe) {
+            const std::size_t update = next_instruction(index + 1);
+            if (update < lines.size()) {
+                bool subtract = false;
+                unsigned base = 0;
+                unsigned amount = 0;
+                if (parse_auto_base_update(lines[update], subtract, base,
+                                           amount) &&
+                    !subtract && base == access.base &&
+                    amount == access.size &&
+                    auto_flags_dead_after(lines, update)) {
+                    replacements[index] =
+                        auto_memory_line(access, false);
+                    removed[update] = true;
+                    continue;
+                }
+            }
+        }
+        if (instruction.mnemonic == "SUB") {
+            bool subtract = false;
+            unsigned base = 0;
+            unsigned amount = 0;
+            if (parse_auto_base_update(lines[index], subtract, base, amount) &&
+                subtract && base >= 2 && base <= 10) {
+                const std::size_t access_line = next_instruction(index + 1);
+                if (access_line < lines.size()) {
+                    AutoTextInstruction memory_instruction;
+                    AutoMemoryAccess memory_access;
+                    if (parse_auto_text_instruction(lines[access_line],
+                                                    memory_instruction) &&
+                        parse_auto_memory_access(memory_instruction,
+                                                 memory_access) &&
+                        memory_access.base == base &&
+                        (memory_access.fp ||
+                         memory_access.data_register != base) &&
+                        amount == memory_access.size &&
+                        auto_flags_dead_after(lines, access_line)) {
+                        replacements[access_line] =
+                            auto_memory_line(memory_access, true);
+                        removed[index] = true;
+                    }
+                }
+            }
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (removed[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+        } else {
+            result += lines[index];
+        }
         result += '\n';
     }
     return result;

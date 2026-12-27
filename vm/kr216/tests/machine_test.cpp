@@ -260,6 +260,30 @@ void test_loads_and_stores() {
     f.run(1);  // lea r2, [r3+4]
     check(f.get(2) == 0x4004, "LEA forms the address");
 
+    // Byte auto-increment/decrement forms step by one and preserve the
+    // byte/sign-extension semantics of their non-indexed counterparts.
+    Fixture b({0x95, 0x23, 0x96, 0x23, 0x9B, 0x23, 0x97, 0x23, 0x9C, 0x23});
+    b.set(3, 0x4000);
+    b.machine.write_memory(0x4000, 0x7F);
+    b.machine.write_memory(0x4001, 0x81);
+    b.run(1);  // ldbu r2, [r3]+
+    check(b.get(2) == 0x7F && b.get(3) == 0x4001,
+          "LDBU post-increment steps one byte");
+    b.run(1);  // ldbs r2, [r3]+
+    check(b.get(2) == 0xFF81 && b.get(3) == 0x4002,
+          "LDBS post-increment sign-extends and steps one byte");
+    b.run(1);  // ldbs r2, -[r3]
+    check(b.get(2) == 0xFF81 && b.get(3) == 0x4001,
+          "LDBS pre-decrement steps before the load");
+    b.run(1);  // stb [r3]+, r2
+    check((b.machine.read_memory(0x4001) & 0xFF) == 0x81 &&
+              b.get(3) == 0x4002,
+          "STB post-increment stores the low byte and steps one byte");
+    b.run(1);  // stb -[r3], r2
+    check((b.machine.read_memory(0x4001) & 0xFF) == 0x81 &&
+              b.get(3) == 0x4001,
+          "STB pre-decrement steps before storing the low byte");
+
     // Displacement forms and byte sign extension.
     Fixture g({0xC1, 0x23, 0x02, 0xC0, 0x23, 0x02});
     g.set(2, 0xABCD);

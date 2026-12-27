@@ -417,6 +417,18 @@ TEST_CASE("kr216 assembles byte accesses, carry arithmetic and division") {
     CHECK(out.bytes[0] == 0x91);
     REQUIRE(assemble_line("stb [r3], r2", out, error));
     CHECK(out.bytes[0] == 0x92); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("ldbu r2, [r3]+", out, error));
+    CHECK(out.bytes[0] == 0x95); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("ldbu r2, -[r3]", out, error));
+    CHECK(out.bytes[0] == 0x9A); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("ldbs r2, [r3]+", out, error));
+    CHECK(out.bytes[0] == 0x96); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("ldbs r2, -[r3]", out, error));
+    CHECK(out.bytes[0] == 0x9B); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("stb [r3]+, r2", out, error));
+    CHECK(out.bytes[0] == 0x97); CHECK(out.bytes[1] == 0x23);
+    REQUIRE(assemble_line("stb -[r3], r2", out, error));
+    CHECK(out.bytes[0] == 0x9C); CHECK(out.bytes[1] == 0x23);
     REQUIRE(assemble_line("ldbu r2, [r3+1]", out, error));
     CHECK(out.bytes[0] == 0xC2); CHECK(out.bytes[1] == 0x23); CHECK(out.bytes[2] == 0x01);
     REQUIRE(assemble_line("stb [r3+1], r2", out, error));

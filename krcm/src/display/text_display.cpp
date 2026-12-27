@@ -69,6 +69,12 @@ bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
         // resize cannot leave the editor writing outside the new cells.
         cancel_editor_line();
     }
+    // Keep the cursor on the same relative cell of the viewport surface. The old
+    // absolute origin is still in viewport_ until the new rectangle is chosen below.
+    const std::uint16_t relative_row =
+        static_cast<std::uint16_t>(cursor_row_ - viewport_.row);
+    const std::uint16_t relative_col =
+        static_cast<std::uint16_t>(cursor_col_ - viewport_.col);
     std::vector<Cell> resized(static_cast<std::size_t>(rows) * cols,
                               Cell{0, foreground_, background_});
     const std::uint16_t copied_rows = std::min(rows, rows_);
@@ -93,7 +99,12 @@ bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
         viewport_.cols = static_cast<std::uint16_t>(
             std::min<std::uint32_t>(old_right, cols_) - viewport_.col);
     }
-    set_cursor(cursor_row_, cursor_col_);
+    const std::uint16_t clamped_row = std::min<std::uint16_t>(
+        relative_row, static_cast<std::uint16_t>(viewport_.rows - 1));
+    const std::uint16_t clamped_col = std::min<std::uint16_t>(
+        relative_col, static_cast<std::uint16_t>(viewport_.cols - 1));
+    set_cursor(static_cast<std::uint16_t>(viewport_.row + clamped_row),
+               static_cast<std::uint16_t>(viewport_.col + clamped_col));
     return true;
 }
 
@@ -111,8 +122,20 @@ bool TextDisplay::set_viewport(const Viewport& viewport) {
     if (editor_active_) {
         cancel_editor_line();
     }
+    // A viewport is an independent surface: a cursor on relative cell (r, c)
+    // stays on (r, c) when the rectangle moves, and only clamps when the new
+    // rectangle is too small to contain that relative cell.
+    const std::uint16_t relative_row =
+        static_cast<std::uint16_t>(cursor_row_ - viewport_.row);
+    const std::uint16_t relative_col =
+        static_cast<std::uint16_t>(cursor_col_ - viewport_.col);
     viewport_ = viewport;
-    set_cursor(cursor_row_, cursor_col_);
+    const std::uint16_t clamped_row = std::min<std::uint16_t>(
+        relative_row, static_cast<std::uint16_t>(viewport_.rows - 1));
+    const std::uint16_t clamped_col = std::min<std::uint16_t>(
+        relative_col, static_cast<std::uint16_t>(viewport_.cols - 1));
+    set_cursor(static_cast<std::uint16_t>(viewport_.row + clamped_row),
+               static_cast<std::uint16_t>(viewport_.col + clamped_col));
     return true;
 }
 
@@ -123,8 +146,15 @@ void TextDisplay::reset_viewport() {
     if (editor_active_) {
         cancel_editor_line();
     }
+    const std::uint16_t relative_row =
+        static_cast<std::uint16_t>(cursor_row_ - viewport_.row);
+    const std::uint16_t relative_col =
+        static_cast<std::uint16_t>(cursor_col_ - viewport_.col);
     viewport_ = Viewport{0, 0, rows_, cols_};
-    set_cursor(cursor_row_, cursor_col_);
+    set_cursor(std::min<std::uint16_t>(
+                   relative_row, static_cast<std::uint16_t>(rows_ - 1)),
+               std::min<std::uint16_t>(
+                   relative_col, static_cast<std::uint16_t>(cols_ - 1)));
 }
 
 bool TextDisplay::set_grid(std::uint16_t rows, std::uint16_t cols, bool locked) {
@@ -202,6 +232,9 @@ void TextDisplay::clear() {
 }
 
 void TextDisplay::clear_viewport() {
+    if (editor_active_) {
+        cancel_editor_line();
+    }
     const std::uint16_t right = viewport_right();
     const std::uint16_t bottom = viewport_bottom();
     for (std::uint16_t row = viewport_.row; row <= bottom; ++row) {
@@ -209,6 +242,8 @@ void TextDisplay::clear_viewport() {
             cells_[index(row, col)] = Cell{0, foreground_, background_};
         }
     }
+    cursor_row_ = viewport_.row;
+    cursor_col_ = viewport_.col;
 }
 
 void TextDisplay::reset() {

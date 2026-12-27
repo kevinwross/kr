@@ -1736,20 +1736,26 @@ the version-5 range-colour commands.
   `0x0A` (Line feed) and `0x0D` (Carriage return) are control actions, not cells.
   Writing past the viewport's last column moves to its first column of the next row;
   writing past its last row scrolls its rows up one. `CLEAR` clears the active
-  viewport with the current colours and leaves the cursor alone; cells outside it are
-  unchanged. `PUT_STRING` takes a byte address and count; each byte is a 16-bit cell
+  viewport with the current colours, cancels an active line editor and homes the cursor
+  to the viewport's top-left; cells outside it are unchanged. `PUT_STRING` takes a
+  byte address and count; each byte is a 16-bit cell
   code, and the bytes need not be NUL-terminated.
-- **Cursor and grid.** `CURSOR` sets row/column/visible; row and column are absolute
-  screen cells inside the active viewport, and an out-of-range value is `-1` and
-  changes nothing. `SET_GRID` asks for rows, columns and a lock flag; the host may
+- **Cursor and grid.** `CURSOR` sets row/column/visible; row and column are relative to
+  the active viewport's top-left (`0..viewport.rows-1`, `0..viewport.cols-1`), and an
+  out-of-range value is `-1` and changes nothing. `SET_GRID` asks for rows, columns and a lock flag; the host may
   refuse a geometry change with `-5` when its grid policy is fixed, while a lock-only
   change is accepted. `INFO` reports the actual geometry; a guest can always unlock
   with `locked = 0`. `CLEAR_CELLS` erases up to count cells from the cursor in the
   current row, clipped at the active viewport's last column; `CLEAR_TO_EOL` erases
   to that column; neither moves the cursor or wraps. `GET_CURSOR` returns the stored
-  absolute position, always inside the viewport, and visibility. A grid resize keeps
-  a full-grid viewport full; a custom viewport becomes the intersection with the new
-  grid, or the full new grid when that intersection is empty.
+  relative position, always inside the viewport, and visibility. Moving, resetting or
+  resizing the viewport preserves that relative cell and clamps only to a smaller new
+  viewport. A grid resize keeps a full-grid viewport full; a custom viewport becomes
+  the intersection with the new grid, or the full new grid when that intersection is empty.
+  Version 6 makes `CURSOR`/`GET_CURSOR` coordinates relative to the active viewport and
+  keeps that relative cell across viewport/grid changes; viewport and range-colour
+  rectangles and clicks remain absolute. Version 7 makes `CLEAR` cancel an active line
+  editor and home the cursor to the viewport's top-left.
 - **Input.** The host owns a line editor. The first `READ_LINE` that finds no
   completed line arms it and returns `-2`; while it is active every call returns
   `-2`; once a line is complete, the next call copies the bytes (no terminator),
@@ -1769,10 +1775,11 @@ the version-5 range-colour commands.
   `RESET_VIEWPORT` (17): an absolute rectangle `row, col, rows, cols` in 0-based
   screen cells, default the full grid. A zero extent or a rectangle outside the
   grid is `-1` and changes nothing; setting the identical rectangle is a no-op, and
-  a different valid rectangle cancels an active line editor and clamps the cursor
-  into it. `CLEAR`, erase, text output and its controls, `CURSOR` validation and the
-  line editor's row width are viewport-local; cursor and click coordinates remain
-  absolute, `INFO` still reports the full grid and `GET_VIEWPORT` the rectangle, and
+  a different valid rectangle cancels an active line editor and preserves the cursor's
+  relative row/column, clamping it to the new extents. `CLEAR`, erase, text output and
+  its controls, `CURSOR` validation and the line editor's row width are viewport-local;
+  cursor coordinates are viewport-relative, while click coordinates remain absolute.
+  `INFO` still reports the full grid and `GET_VIEWPORT` the rectangle, and
   `SET_COLOR`/`GET_COLOR`, `GET_KEY` and the input queues are unaffected.
   `RESET_VIEWPORT` — and a device reset — restores the full grid. The full rules are
   `krcm/docs/display-abi.md` §6.17–§6.20 and `../kr216-display.md` §4.15–§4.18.

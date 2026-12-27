@@ -14728,7 +14728,8 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
         if (display_code_printable(code)) {
             display_canvas->text(x, y,
                                  std::string(1, static_cast<char>(code)), color,
-                                 FontRole::MonoSmall, 1, FontScope::Display);
+                                 FontRole::MonoSmall, 1, FontScope::Display,
+                                 Rect{x, y, cell_width, cell_height});
         }
     };
     // Normal cell: the background block and the glyph in the foreground colour.

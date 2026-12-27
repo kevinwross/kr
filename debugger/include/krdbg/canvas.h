@@ -67,9 +67,11 @@ public:
     // Draws one line of text. A newline returns the cursor to `x` and advances
     // by the line height. Unknown bytes render as '?'. `font_scope` selects
     // which presentation scale's faces draw and measure the text.
+    // When `clip` is non-empty, ink is confined to that rectangle; a cell grid
+    // uses this so one cell's glyph overhang cannot leak into its neighbour.
     void text(int x, int y, std::string_view value, Color color,
               FontRole role = FontRole::Mono, int scale = 1,
-              FontScope font_scope = FontScope::Ui);
+              FontScope font_scope = FontScope::Ui, Rect clip = {});
     [[nodiscard]] static int text_width(std::string_view value,
                                         FontRole role = FontRole::Mono,
                                         int scale = 1,

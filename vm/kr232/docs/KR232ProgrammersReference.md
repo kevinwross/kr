@@ -26,7 +26,7 @@ Related documents, each the owner of its subject:
 | Device registers, display, framebuffer, keyboard, terminal, graphics, blitter, block device | [kr232-devices.md](../kr232-devices.md) (`vm/kr232/kr232-devices.md`) |
 | Guest ABI: data model, registers, calling convention, frames, aggregates, vtables, exceptions | [abi-kr232.md](../../../krc/docs/abi-kr232.md) (`krc/docs/abi-kr232.md`) |
 | Compiler, assembler, linker, sysroot and runtime recipes | [KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md) (current); [krc-user-manual.md](../../../krc/docs/krc-user-manual.md) is the imported pre-merge manual; [object.md](../../../krc/docs/object.md), [symbols.md](../../../krc/docs/symbols.md) |
-| Common display ABI (v5) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
+| Common display ABI (v6) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
 | CLI surface 2: grammar, option table, exit policy | [cli-contract.md](../../../cli-contract.md) |
 | In-VM debugger command, window, DAP endpoint | [KRDbgUserGuide.md](../../../debugger/docs/KRDbgUserGuide.md) (current guide), [dbg-command.md](../../../docs/dbg-command.md) (design), [dap.md](../../../debugger/docs/dap.md) |
 | Migration plan, gap register, release layout trial | [migration.md](../../../migration.md), [gaps.md](../../../gaps.md), the release tree's `examples/README.md`, `runtime/README.md`, `kros/README.md` and `docs/release-layout-trial.md` |
@@ -2148,7 +2148,7 @@ the command must be atomic. The blitter is kernel-only; user mode uses
 Reserved registers on a populated page read as zero and ignore writes; a read of
 an undefined offset on a populated page is an address error.
 
-### 10.7 Display ABI v5 and `<krc/display.h>`
+### 10.7 Display ABI v7 and `<krc/display.h>`
 
 The common guest display API lives in `<krc/display.h>` and is shared with
 kr216/kr32; [display-abi.md](../../../krcm/docs/display-abi.md) owns its command
@@ -2156,25 +2156,25 @@ semantics. Its KR232 binding is **`SYS 5`**: `R2` is the command and then the
 result, `R3` is the guest address of the canonical 32-bit word block, and `R4`
 is the block's byte length. A block of the wrong length, a bad pointer or a bad
 argument is `-1`. No-block commands (`CLEAR`, `GET_KEY`, `CLEAR_TO_EOL` and
-`RESET_VIEWPORT`) ignore `R3`/`R4`. The command set is version 5; the default
+`RESET_VIEWPORT`) ignore `R3`/`R4`. The command set is version 7; the default
 full-grid viewport keeps the version-3 behaviour.
 
 | Command | # | Block words | In / out |
 | --- | ---: | ---: | --- |
-| `INFO` | 0 | 4 | out: ABI version (5), rows, cols, reserved (0) |
+| `INFO` | 0 | 4 | out: ABI version (7), rows, cols, reserved (0) |
 | `CLEAR` | 1 | 0 | — |
 | `SET_COLOR` | 2 | 2 | in: foreground, background (XRGB8888) |
 | `GET_COLOR` | 3 | 2 | out: foreground, background |
 | `PUT_CHAR` | 4 | 1 | in: cell code (0–`0xFFFF`) |
 | `PUT_STRING` | 5 | 2 | in: guest address, byte count |
-| `CURSOR` | 6 | 3 | in: row, column, visible (0/1) |
+| `CURSOR` | 6 | 3 | in: viewport-relative row, column, visible (0/1) |
 | `READ_LINE` | 7 | 2 | in: buffer address, capacity; out: length or status |
 | `GET_KEY` | 8 | 0 | out: key code or status |
 | `GET_CLICK` | 9 | 3 | out: row, column, button mask |
 | `SET_GRID` | 10 | 3 | in: rows, cols, locked (0/1) |
 | `CLEAR_CELLS` | 11 | 1 | in: count |
 | `CLEAR_TO_EOL` | 12 | 0 | — |
-| `GET_CURSOR` | 13 | 3 | out: row, column, visible (0/1) |
+| `GET_CURSOR` | 13 | 3 | out: viewport-relative row, column, visible (0/1) |
 | `READ_LINE_PREFILL` | 14 | 3 | in: buffer address, capacity, prefill address (0 = none); out: length or status |
 | `SET_VIEWPORT` | 15 | 4 | in: row, col, rows, cols (absolute screen cells) |
 | `GET_VIEWPORT` | 16 | 4 | out: row, col, rows, cols |
@@ -2197,9 +2197,10 @@ Version 4 adds the absolute viewport (`display-abi.md` §6.17–§6.20). `SET_VI
 `GET_VIEWPORT` (16) writes the same four words out; `RESET_VIEWPORT` (17) has no block
 and restores the full grid. The rectangle must be non-empty and wholly inside the grid,
 otherwise the answer is `-1` and nothing changes. Re-applying the active rectangle is a
-no-op; a different valid rectangle cancels an active line editor and clamps the cursor
-into it. `CLEAR`, erase, text output (wrap, scroll, Backspace/Tab/CR/LF), `CURSOR`
-validation and the line editor's row width are viewport-local; cursor and click
+no-op; a different valid rectangle cancels an active line editor and keeps the cursor's
+viewport-relative row/column, clamping only to the new extents. `CLEAR`, erase, text
+output (wrap, scroll, Backspace/Tab/CR/LF), `CURSOR` validation and the line editor's
+row width are viewport-local; cursor coordinates are viewport-relative, while click
 coordinates stay absolute screen cells; `INFO` still reports the full grid, and
 `GET_KEY`, the input queues and `SET_COLOR`/`GET_COLOR` are unaffected. The viewport is
 shared with the terminal page (§10.3): the page's output, clear and cursor follow it,
@@ -2215,6 +2216,17 @@ the foreground. A zero rows or cols, or a rectangle wholly outside the grid, is 
 success no-op. `row`, `col`, `rows` and `cols` are 16-bit quantities in every binding,
 so a canonical word above `0xFFFF` is `-1`; the 32-bit colour is stored verbatim. The
 cursor, line editor, viewport, current colours and input queues are unchanged.
+
+Version 6 makes cursor coordinates viewport-relative (`display-abi.md` §6.6, §6.15).
+`CURSOR` row/column are relative to the active viewport's top-left and must be below
+`viewport.rows`/`viewport.cols`; `GET_CURSOR` returns those relative values. Moving,
+resetting or resizing the viewport preserves the relative cursor cell and clamps only
+when the new viewport is too small. Viewport and range-colour rectangles and click
+coordinates remain absolute.
+
+Version 7 makes `CLEAR` cancel an active line editor and home the cursor to the active
+viewport's top-left `(0, 0)` cell. It still clears only the viewport and leaves cursor
+visibility, input queues and cells outside the viewport unchanged.
 
 The C wrappers (`display_clear`, `display_rows`, `display_cols`,
 `display_get_grid`, `display_set_grid`, `display_set_viewport`, `display_get_viewport`,

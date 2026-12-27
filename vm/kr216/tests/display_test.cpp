@@ -153,8 +153,8 @@ void test_clear_and_colors() {
           "CLEAR paints the current foreground");
     check(h.machine.display().cell(12, 34).background == 0x55667788u,
           "CLEAR paints the current background");
-    check(h.machine.display().cursor_row() == 3 && h.machine.display().cursor_col() == 4,
-          "CLEAR leaves the cursor alone");
+    check(h.machine.display().cursor_row() == 0 && h.machine.display().cursor_col() == 0,
+          "CLEAR homes the cursor to the full-grid viewport origin");
 }
 
 void test_put_char() {

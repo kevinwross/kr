@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 #include "krdbg/canvas.h"
@@ -104,6 +105,46 @@ KRDBG_TEST(canvas_font_scopes_measure_and_draw_independently) {
         }
     }
     CHECK(painted_below_ui_cell);
+}
+
+KRDBG_TEST(canvas_text_clip_keeps_glyph_ink_inside_the_cell) {
+    using krdbg::FontScope;
+    Canvas::set_font_scale(100);
+    Canvas::set_display_font_scale(130);
+    const int cell_width = Canvas::text_width("M", FontRole::MonoSmall, 1,
+                                              FontScope::Display);
+    const int cell_height =
+        Canvas::text_height(FontRole::MonoSmall, FontScope::Display);
+    const Rect cell{cell_width, cell_height, cell_width, cell_height};
+    bool saw_overhang = false;
+    for (char code = 33; code < 127; ++code) {
+        const std::string glyph(1, code);
+
+        Canvas unclipped(cell_width * 3, cell_height * 3);
+        unclipped.clear(Color{0, 0, 0, 255});
+        unclipped.text(cell.x, cell.y, glyph, kRed, FontRole::MonoSmall, 1,
+                       FontScope::Display);
+
+        Canvas clipped(cell_width * 3, cell_height * 3);
+        clipped.clear(Color{0, 0, 0, 255});
+        clipped.text(cell.x, cell.y, glyph, kRed, FontRole::MonoSmall, 1,
+                     FontScope::Display, cell);
+        for (int y = 0; y < clipped.height(); ++y) {
+            for (int x = 0; x < clipped.width(); ++x) {
+                if (cell.contains(x, y)) {
+                    continue;
+                }
+                if (unclipped.pixel_at(x, y) != 0xFF000000U) {
+                    saw_overhang = true;
+                }
+                CHECK_EQ(clipped.pixel_at(x, y), 0xFF000000U);
+            }
+        }
+    }
+    // Some display-face glyphs have ink beyond their advance; without the
+    // clip that overhang leaked into an adjacent unchanged cell and stayed
+    // behind when a line scrolled.
+    CHECK(saw_overhang);
 }
 
 KRDBG_TEST(canvas_fill_sets_only_the_requested_rect) {

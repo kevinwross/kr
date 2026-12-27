@@ -19,7 +19,11 @@ namespace krcm::display {
 // GET_VIEWPORT and RESET_VIEWPORT; the default full-screen viewport preserves version-3
 // behaviour. Version 5 adds CHANGE_COLOR_BG and CHANGE_COLOR_FG, which recolour an
 // absolute grid rectangle of cells without changing their codes or the other colour.
-inline constexpr std::uint16_t kAbiVersion = 5;
+// Version 6 makes CURSOR/GET_CURSOR viewport-relative; a cursor keeps the same relative
+// cell when the viewport moves or resets, while viewport and range-colour rectangles
+// remain absolute grid coordinates. Version 7 makes CLEAR clear only the active viewport,
+// cancel an active line editor, and home the cursor to the viewport's top-left.
+inline constexpr std::uint16_t kAbiVersion = 7;
 
 // Reference geometry and colours. The surface is host state; these are the defaults a device
 // starts with and the values the reference machines use.
@@ -36,14 +40,14 @@ enum class Command : std::uint16_t {
     GetColor = 3,   // out: foreground, background
     PutChar = 4,    // in: code
     PutString = 5,  // in: address, byte count
-    Cursor = 6,     // in: row, column, visible
+    Cursor = 6,     // in: row, column, visible (row/column relative to the active viewport)
     ReadLine = 7,   // in/out: buffer address, capacity; result length, -2 or -4
     GetKey = 8,     // no block; result key code, -2 or -4
     GetClick = 9,   // out: row, column, buttons; result 0 or -2
     SetGrid = 10,   // in: rows, cols, locked
     ClearCells = 11,  // in: count
     ClearToEol = 12,  // no block
-    GetCursor = 13,   // out: row, column, visible
+    GetCursor = 13,   // out: row, column, visible (row/column relative to the active viewport)
     ReadLinePrefill = 14,  // in/out: buffer address, capacity, prefill address
     SetViewport = 15,  // in: row, col, rows, cols (absolute screen cells)
     GetViewport = 16,  // out: row, col, rows, cols

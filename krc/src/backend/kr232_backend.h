@@ -64,4 +64,11 @@ private:
 // liveness guard can be tested directly.
 [[nodiscard]] std::string coalesce_argument_moves(std::string_view assembly);
 
+// Fuses a zero-displacement integer load/store with an adjacent base-register
+// add/sub into a compact post-increment or pre-decrement addressing mode. The
+// pass is conservative: it refuses halfword accesses (no compact form),
+// same-register base/data, displaced addresses, debug-line boundaries and
+// cases where the removed update's flags are still needed.
+[[nodiscard]] std::string fold_auto_increment_addresses(std::string_view assembly);
+
 }  // namespace krc::backend

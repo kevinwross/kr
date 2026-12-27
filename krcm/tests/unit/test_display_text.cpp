@@ -551,8 +551,11 @@ TEST_CASE("viewport defaults full, validates, preserves identical and cancels on
     CHECK_FALSE(display.editor_active());
     CHECK(display.cell(5, 5).code == 0);
     CHECK(display.cell(5, 6).code == 0);
-    CHECK(display.cursor_row() == 5);
-    CHECK(display.cursor_col() == 5);
+    // Cancelling restores the arming cell (5, 5) in the old full-grid
+    // viewport; the viewport-relative position (5, 5) clamps to the new
+    // five-row rectangle and moves with its origin to absolute (6, 8).
+    CHECK(display.cursor_row() == 6);
+    CHECK(display.cursor_col() == 8);
 
     display.set_cursor(2, 3);
     display.arm_line_editor(8);
@@ -564,12 +567,30 @@ TEST_CASE("viewport defaults full, validates, preserves identical and cancels on
     CHECK(display.set_viewport(Viewport{2, 3, 4, 10}));
     CHECK_FALSE(display.editor_active());
     CHECK(display.cell(2, 3).code == 0);
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 3);
 
     display.set_cursor(99, 99);
     CHECK(display.cursor_row() == 5);
     CHECK(display.cursor_col() == 12);
     display.reset_viewport();
     CHECK(display.viewport_full());
+    // The cursor keeps its position relative to the old viewport: (3, 9)
+    // relative to {2, 3, 4, 10}, now (3, 9) on the full grid.
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 9);
+
+    // Moving the viewport moves the cursor with it; shrinking clamps the
+    // relative cell; resetting keeps the clamped relative cell.
+    CHECK(display.set_viewport(Viewport{4, 5, 10, 20}));
+    CHECK(display.cursor_row() == 7);
+    CHECK(display.cursor_col() == 14);
+    CHECK(display.set_viewport(Viewport{4, 5, 2, 3}));
+    CHECK(display.cursor_row() == 5);
+    CHECK(display.cursor_col() == 7);
+    display.reset_viewport();
+    CHECK(display.cursor_row() == 1);
+    CHECK(display.cursor_col() == 2);
     display.reset();
     CHECK(display.viewport_full());
 }
@@ -597,7 +618,20 @@ TEST_CASE("viewport clear and erase leave outside cells untouched") {
     CHECK(display.cell(2, 8).code == 'R');
     CHECK(display.cell(5, 3).code == 'X');
     CHECK(display.cursor_row() == 2);
-    CHECK(display.cursor_col() == 4);
+    CHECK(display.cursor_col() == 3);
+
+    // clear_viewport cancels an active editor and homes the cursor to the
+    // viewport origin, leaving cells outside the rectangle untouched.
+    display.set_cursor(2, 3);
+    display.arm_line_editor(4);
+    display.push_text("z");
+    CHECK(display.editor_active());
+    display.clear_viewport();
+    CHECK_FALSE(display.editor_active());
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 3);
+    CHECK(display.cell(2, 3).code == 0);
+    CHECK(display.cell(5, 3).code == 'X');
 
     display.set_cursor(2, 3);
     display.put('a');

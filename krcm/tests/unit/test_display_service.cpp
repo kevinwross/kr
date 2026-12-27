@@ -134,7 +134,7 @@ TEST_CASE("an unknown command or a wrong block size is a status") {
 TEST_CASE("INFO answers the abi version and geometry") {
     Fixture fixture;
     CHECK(fixture.call(Command::Info, 4) == kStatusOk);
-    CHECK(krcm::display::kAbiVersion == 5);
+    CHECK(krcm::display::kAbiVersion == 7);
     CHECK(fixture.block[0] == krcm::display::kAbiVersion);
     CHECK(fixture.block[1] == 30);
     CHECK(fixture.block[2] == 80);
@@ -809,17 +809,17 @@ TEST_CASE("viewport bounds CURSOR, CLEAR, erase and line editing") {
     fixture.block[3] = 4;
     CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
 
-    // CURSOR is absolute and must land inside the active rectangle.
+    // CURSOR is relative to the active rectangle's top-left.
     fixture.block[0] = 2;
     fixture.block[1] = 2;
     fixture.block[2] = 1;
     CHECK(fixture.call(Command::Cursor, 3) == kStatusBadArgument);
-    fixture.block[0] = 2;
-    fixture.block[1] = 4;
+    fixture.block[0] = 0;
+    fixture.block[1] = 1;
     CHECK(fixture.call(Command::Cursor, 3) == kStatusOk);
     CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
-    CHECK(fixture.block[0] == 2);
-    CHECK(fixture.block[1] == 4);
+    CHECK(fixture.block[0] == 0);
+    CHECK(fixture.block[1] == 1);
 
     // CLEAR only blanks the rectangle.
     CHECK(fixture.call(Command::Clear, 0) == kStatusOk);
@@ -827,6 +827,11 @@ TEST_CASE("viewport bounds CURSOR, CLEAR, erase and line editing") {
     CHECK(fixture.display.cell(2, 3).code == 0);
     CHECK(fixture.display.cell(2, 7).code == 'R');
     CHECK(fixture.display.cell(4, 0).code == 'X');
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 0);
+    CHECK(fixture.block[1] == 0);
+    CHECK(fixture.display.cursor_row() == 2);
+    CHECK(fixture.display.cursor_col() == 3);
 
     // CLEAR_TO_EOL clips at the viewport's right edge (column 6).
     fixture.display.set_cursor(2, 3);
@@ -862,4 +867,60 @@ TEST_CASE("viewport bounds CURSOR, CLEAR, erase and line editing") {
     CHECK(fixture.display.cell(2, 6).code == 'd');
     fixture.display.push_text("\n");
     CHECK(fixture.call(Command::ReadLinePrefill, 3) == 4);
+}
+
+TEST_CASE("CURSOR and GET_CURSOR use viewport-relative coordinates") {
+    Fixture fixture;
+    fixture.block[0] = 5;
+    fixture.block[1] = 7;
+    fixture.block[2] = 10;
+    fixture.block[3] = 20;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 1;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusOk);
+    CHECK(fixture.display.cursor_row() == 5);
+    CHECK(fixture.display.cursor_col() == 7);
+    fixture.block[0] = 'x';
+    CHECK(fixture.call(Command::PutChar, 1) == kStatusOk);
+    CHECK(fixture.display.cell(5, 7).code == 'x');
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 0);
+    CHECK(fixture.block[1] == 1);
+
+    fixture.block[0] = 9;
+    fixture.block[1] = 19;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusOk);
+    CHECK(fixture.display.cursor_row() == 14);
+    CHECK(fixture.display.cursor_col() == 26);
+
+    fixture.block[0] = 10;
+    fixture.block[1] = 0;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusBadArgument);
+    CHECK(fixture.display.cursor_row() == 14);
+    CHECK(fixture.display.cursor_col() == 26);
+
+    // Moving the viewport carries the relative cursor cell with it.
+    fixture.block[0] = 2;
+    fixture.block[1] = 3;
+    fixture.block[2] = 10;
+    fixture.block[3] = 20;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+    CHECK(fixture.display.cursor_row() == 11);
+    CHECK(fixture.display.cursor_col() == 22);
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 9);
+    CHECK(fixture.block[1] == 19);
+
+    // A smaller viewport clamps the relative row and column.
+    fixture.block[0] = 0;
+    fixture.block[1] = 0;
+    fixture.block[2] = 4;
+    fixture.block[3] = 5;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 3);
+    CHECK(fixture.block[1] == 4);
 }

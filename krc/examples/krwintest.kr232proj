@@ -21,7 +21,10 @@
       "input",
       "syscall6"
     ],
-    "kernel": "minimal"
+    "kernel": "minimal",
+    "user_runtime": [
+      "user"
+    ]
   },
   "output": "",
   "entry": "",

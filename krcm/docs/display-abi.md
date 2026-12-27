@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | **Current, version 5** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
+| Status | **Current, version 7** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
 | Date | 2026-11-27T21:56:53-08:00 |
-| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. Version 4 adds the absolute text-output viewport and its commands (ADR 0084). Version 5 adds the range-colour commands (ADR 0085). |
+| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. Version 4 adds the absolute text-output viewport and its commands (ADR 0084). Version 5 adds the range-colour commands (ADR 0085). Version 6 makes cursor coordinates viewport-relative and preserves the cursor's relative cell across viewport changes (ADR 0089); viewport and range-colour rectangles remain absolute. Version 7 makes `CLEAR` cancel an active line editor and home the cursor to the viewport's top-left cell (ADR 0090). |
 | Applies to | KRCompiler's `krcm::display` host library and `<krc/display.h>` guest header, each VM that binds the display family to a hypercall, and the debugger surfaces that render it |
 | Related | `../../vm/kr216/kr216-display.md` records the kr216 binding and its ISA 1.x extension proposal |
 
@@ -185,8 +185,10 @@ the last column of the active viewport rather than failing (§6.13).
 
 ### 6.1 `INFO`
 
-Answers the ABI version and geometry. Version 5 is this document; it adds the range-colour
-commands `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21), on top of the version-4 viewport
+Answers the ABI version and geometry. Version 7 is this document; it makes `CLEAR` home the
+cursor to the viewport origin and cancel an active line editor (§6.2), on top of the version-6
+viewport-relative `CURSOR` and `GET_CURSOR` (§6.6, §6.15), the version-5
+range-colour commands `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` (§6.21), the version-4 viewport
 commands (§6.17–§6.19) and their scope (§6.20). A guest MUST read the version and MUST NOT
 assume a layout it does not know. A new command or a changed block layout takes the next
 version; new key or cell codes do not.
@@ -194,7 +196,9 @@ version; new key or cell codes do not.
 ### 6.2 `CLEAR`
 
 Fills every cell inside the active viewport with the current colours and code 0. Cells outside
-the viewport are unchanged. The cursor, the line editor and the input queues are unchanged.
+the viewport are unchanged. An active line editor is cancelled and its echo is cleared. The
+cursor moves to the active viewport's top-left cell (`CURSOR`/`GET_CURSOR` coordinate `(0, 0)`);
+its visibility and the input queues are unchanged.
 The host library's full-screen `TextDisplay::clear()` is separate from this command (§7).
 
 ### 6.3 `SET_COLOR` / `GET_COLOR`
@@ -230,10 +234,11 @@ inside the active viewport.
 
 ### 6.6 `CURSOR`
 
-Sets the cursor position and visibility. `row` and `column` are absolute 0-based screen cells
-and must lie inside the active viewport; a position outside the viewport, or a visibility
-other than 0/1, is `-1` and leaves the cursor unchanged. The viewport is never an offset: the
-address is the same screen cell the command names.
+Sets the cursor position and visibility. `row` and `column` are 0-based coordinates on the
+active viewport surface: `(0, 0)` is the viewport's top-left screen cell, and the mouse-visible
+screen cell is `(viewport.row + row, viewport.col + column)`. They must satisfy
+`row < viewport.rows` and `column < viewport.cols`; an out-of-range position, or a visibility
+other than 0/1, is `-1` and leaves the cursor and visibility unchanged.
 
 ### 6.7 `READ_LINE`
 
@@ -283,7 +288,7 @@ ABI version change.
 Returns `0` with row, column and button mask when a click is queued, or `-2` with the block
 untouched. Row and column are absolute screen cell coordinates, and a click queued outside the
 grid is returned unchanged rather than clamped. The viewport does not clip, offset or filter a
-click. Buttons: left 1, right 2, middle 4. There is no wheel event in version 5.
+click. Buttons: left 1, right 2, middle 4. There is no wheel event in version 7.
 
 ### 6.10 Line editor
 
@@ -329,11 +334,11 @@ to the host's window policy: a guest can always unlock by sending `locked = 0`. 
 geometry is read back with `INFO`.
 
 Resizing preserves the overlapping top-left cells, blanks the newly exposed cells with the
-current colours, and clamps the cursor into the new grid. It cancels an active line editor so
-the echo cannot be left outside the new cells. The viewport follows the resize: a viewport
-that covered the full grid becomes the full new grid; otherwise it becomes the intersection
-of its old rectangle with the new grid, or the full new grid when that intersection is empty
-(§6.20). The cursor is then clamped into the resulting viewport.
+current colours, and cancels an active line editor so the echo cannot be left outside the new
+cells. The viewport follows the resize: a viewport that covered the full grid becomes the full
+new grid; otherwise it becomes the intersection of its old rectangle with the new grid, or the
+full new grid when that intersection is empty (§6.20). The cursor keeps its viewport-relative
+row and column from just after the editor cancellation, clamped to the resulting viewport.
 
 ### 6.13 `CLEAR_CELLS`
 
@@ -354,9 +359,9 @@ column it clears that one cell.
 ### 6.15 `GET_CURSOR`
 
 Returns the current row, column and visibility (0/1) in the three block words. Row and column
-are absolute 0-based screen cells, always inside the active viewport; they are never
-viewport-relative. The visibility is the stored device flag, not a claim that the cursor is
-inside the visible window.
+are 0-based coordinates relative to the active viewport's top-left (`0 <= row < viewport.rows`,
+`0 <= column < viewport.cols`); they are never absolute screen cells. The visibility is the
+stored device flag, not a claim that the cursor is inside the visible window.
 
 ### 6.16 `READ_LINE_PREFILL`
 
@@ -384,11 +389,12 @@ stay as they were.
 
 A valid request that names the rectangle already active is a no-op and answers `0`; an active
 line editor survives. A valid request that changes the rectangle sets the viewport, cancels an
-active line editor, and clamps the cursor into the new rectangle. Apart from erasing the echo
-of a cancelled line editor (as Escape does, §6.10), it stores or clears no cells: cells inside
-and outside the viewport keep their contents and colours until a later command changes them.
-The grid geometry and `INFO` are unchanged; read the active rectangle back with
-`GET_VIEWPORT`.
+active line editor and keeps the cursor on the same viewport-relative row and column: the
+cursor moves with the rectangle and is clamped only when the new rectangle's rows or columns
+are too small to contain that relative cell. Apart from erasing the echo of a cancelled line
+editor (as Escape does, §6.10), it stores or clears no cells: cells inside and outside the
+viewport keep their contents and colours until a later command changes them. The grid geometry
+and `INFO` are unchanged; read the active rectangle back with `GET_VIEWPORT`.
 
 ### 6.18 `GET_VIEWPORT`
 
@@ -403,9 +409,9 @@ No block. Restores the full-grid viewport `(0, 0, grid rows, grid cols)`. It cle
 recolours no cell itself; cancelling an active line editor erases that editor's echo, as Escape
 does (§6.10). When the viewport already covers the full grid the call is a no-op and an active
 line editor survives. Otherwise it is a viewport change: an active line editor is cancelled and
-the cursor is clamped into the full grid (it was already inside the grid, so its position is
-unchanged). It is not the device reset: the grid, colours, cursor visibility, input queues and
-any completed line are unchanged.
+the cursor keeps its viewport-relative row and column, now measured from the full grid's
+top-left (and clamped if necessary). It is not the device reset: the grid, colours, cursor
+visibility, input queues and any completed line are unchanged.
 
 ### 6.20 Viewport scope
 
@@ -415,14 +421,19 @@ grid geometry or the command set. Its effects are:
 
 - **Clear.** `CLEAR` clears only the active viewport. `CLEAR_CELLS` erases from the cursor to at
   most the viewport's last column in the cursor's row; `CLEAR_TO_EOL` erases through that
-  column. Erasing never touches a cell outside the viewport.
+  column. `CLEAR` also cancels an active line editor and homes the cursor to the viewport's
+  top-left; `CLEAR_CELLS` and `CLEAR_TO_EOL` do neither. Erasing never touches a cell outside
+  the viewport.
 - **Text output.** `PUT_CHAR` and `PUT_STRING` write, advance, wrap, scroll and apply their
   controls inside the viewport: Backspace stops at its left edge, Tab counts multiples of 8
   from its left edge, and Carriage return and a new row start at its first column. Scrolling
   moves only the viewport's rows; cells outside the viewport never change.
-- **Cursor.** Coordinates remain absolute screen cells. `CURSOR` rejects a position outside the
-  active viewport with `-1` and leaves the cursor unchanged; `GET_CURSOR` returns the absolute
-  stored position, which is always inside the viewport.
+- **Cursor.** Coordinates are relative to the active viewport's top-left: `CURSOR` rejects a
+  row at or beyond `viewport.rows` or a column at or beyond `viewport.cols` with `-1` and leaves
+  the cursor unchanged; `GET_CURSOR` returns that relative position, which is always inside the
+  viewport. Moving, resetting or resizing the viewport preserves the relative cell and clamps
+  only when the new surface is smaller. Changing the viewport to a different rectangle still
+  cancels an active editor and restores its arming cell first.
 - **Line editor.** `READ_LINE` and `READ_LINE_PREFILL` echo and edit only in the viewport row:
   the line is capped by the columns left in that row, the echo stops at the viewport's right
   edge, and Enter moves to the viewport's first column of the next row, scrolling the viewport
@@ -505,12 +516,16 @@ The active viewport is one `krcm::display::Viewport{row, col, rows, cols}` owned
 `TextDisplay::viewport()` returns it, `viewport_full()` reports whether it covers the whole
 grid, `set_viewport()` validates and applies a rectangle (false and nothing changed when it is
 invalid; an identical rectangle is a no-op; a changed one cancels an active line editor and
-clamps the cursor), `reset_viewport()` restores the full grid and `clear_viewport()` fills only
-the viewport. `TextDisplay::clear()` remains the host's full-screen clear and does not change the
-active viewport; the `CLEAR` command calls `clear_viewport()`, and `TextDisplay::reset()`
-restores the full-grid viewport. In
+keeps the cursor on its viewport-relative cell, clamping it to the new extents),
+`reset_viewport()` restores the full grid, and `clear_viewport()` fills only the viewport,
+cancels an active line editor and homes the cursor to the viewport's top-left.
+`TextDisplay::clear()` remains the host's full-screen clear and does not change the active
+viewport; the `CLEAR` command calls `clear_viewport()`, and `TextDisplay::reset()` restores the
+full-grid viewport. `TextDisplay`'s own `set_cursor`/`cursor_row`/`cursor_col` remain absolute
+host screen coordinates; `DisplayService` translates the guest-relative `CURSOR`/`GET_CURSOR`
+words. `reset_viewport()` and `resize()`/`set_grid()` likewise preserve the relative cursor. In
 `display_abi.h` the commands are `Command::SetViewport` (15), `Command::GetViewport` (16) and
-`Command::ResetViewport` (17), and `kAbiVersion` is 5 (`INFO` reports it). A front
+`Command::ResetViewport` (17), and `kAbiVersion` is 6 (`INFO` reports it). A front
 end that shares one `TextDisplay` between the command surface and a device page shares the
 viewport too: on kr232 the terminal page (page 8) is such a front end, so terminal output wraps
 and scrolls inside the viewport, the page's clear clears the active viewport and homes the
@@ -545,8 +560,8 @@ end of input (`-4`, the draft and completed-line rules, queued keys, validation)
 keys (ordering, code identity and the out-of-range drop), clicks (row/column/buttons, ordering, out-of-grid
 pass-through), the grid (`INFO`, `SET_GRID` resize and lock, cursor clamping, editor
 cancellation, `DISPLAY_GRID_FIXED`, host resize visibility) and — since ABI version 4 — the
-viewport (defaults, `SET_VIEWPORT` round trip and invalid/no-op/changed cases, absolute
-`CURSOR`/`GET_CURSOR`, viewport-local `CLEAR`, output wrap and scroll, control offsets,
+  viewport (defaults, `SET_VIEWPORT` round trip and invalid/no-op/changed cases, relative
+  `CURSOR`/`GET_CURSOR` and relative-position preservation, viewport-local `CLEAR`, output wrap and scroll, control offsets,
 erases, line-editor width and bottom scroll, the unaffected key/click paths, grid-resize
 follow and intersection, `RESET_VIEWPORT`, and a block carrying fields above one byte) and —
 since ABI version 5 — range colour (`CHANGE_COLOR_BG`/`CHANGE_COLOR_FG`: background and
@@ -660,10 +675,12 @@ call can produce. Nothing here changes the ABI.
   `row < display_rows()` and `col < display_cols()`. Geometry values are counts, not maximum
   indices: a grid with `cols` columns has column indices `0` through `cols - 1`. Block and
   struct fields are `uint16_t`, and §5.2 gives the 16-bit marshalling of each field. The
-  viewport is an absolute rectangle of that grid (§6.17): viewport fields, cursor coordinates
-  and clicks are absolute screen cells, never offsets relative to the viewport. Range colour
-  is absolute too: `range->row` and `range->col` are absolute grid cells and the active
-  viewport is ignored (§6.21). A cell is inside the active viewport while
+  viewport is an absolute rectangle of that grid (§6.17). Viewport fields, range-colour
+  rectangles and clicks are absolute screen cells. Cursor coordinates (`CURSOR`/
+  `GET_CURSOR`, `display_cursor_info`) are 0-based offsets from the viewport's top-left:
+  screen cell `(viewport.row + row, viewport.col + col)`. Range colour is absolute:
+  `range->row` and `range->col` are absolute grid cells and the active viewport is ignored
+  (§6.21). A cell is inside the active viewport while
   `viewport.row <= row < viewport.row + viewport.rows` and
   `viewport.col <= col < viewport.col + viewport.cols`.
 - **Cells and strings.** A cell is a 16-bit code; code 0 is blank. Guest strings are 8-bit
@@ -739,13 +756,13 @@ struct display_cursor_info {
 
 | Field | Type | Direction | Meaning | Valid range |
 |---|---|---|---|---|
-| `row` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based absolute cursor row. | In: `viewport.row` to `viewport.row + viewport.rows - 1`; out: inside the active viewport. |
-| `col` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based absolute cursor column. | In: `viewport.col` to `viewport.col + viewport.cols - 1`; out: inside the active viewport. |
+| `row` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based cursor row relative to the active viewport's top-left. | In: `0` to `viewport.rows - 1`; out: inside the active viewport. |
+| `col` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based cursor column relative to the active viewport's top-left. | In: `0` to `viewport.cols - 1`; out: inside the active viewport. |
 | `visible` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | Visibility: 0 hidden, 1 visible. | 0 or 1. |
 
 **Rules and edge cases.** The command block calls the column `column`; the C struct names it
-`col`; they are the same field (§3). `row` and `col` are absolute screen cells, never
-viewport-relative; the setter and the getter both use the active viewport (§6.6, §6.15).
+`col`; they are the same field (§3). `row` and `col` are viewport-relative surface cells, never
+absolute screen cells; the setter and the getter both use the active viewport (§6.6, §6.15).
 Position and visibility travel together: there is no separate visibility call. `display_cursor` maps an input `visible` other than 0 or 1 to 1, so
 through the C API any non-zero value means visible; the raw command rejects a visibility
 outside 0/1 with `-1` (§6.6). On output, `visible` is the stored device flag, not a claim that
@@ -1375,21 +1392,25 @@ viewport.
 
 ## 9. Capability and compatibility
 
-Version 5 is additive for every VM that adopts it:
+Version 7 changes `CLEAR` semantics and is not backward compatible with a version-6 guest that
+expects `CLEAR` to leave the cursor and line editor alone:
 
-- **Old guest, new host.** A program that never calls the display is unaffected. A version-4
-  guest sees `5` from `INFO`; the range-colour commands are additive, so every command it
-  knows behaves as it did in version 4: the default full-grid viewport remains, and only an
-  explicit `SET_VIEWPORT` narrows it. A guest that reads input and only knows version 1 sees
-  `-4` where version 1 documented only `-2`; it must treat any negative
+- **Old guest, new host.** A program that never calls the display is unaffected. A version-6
+  guest sees `7` from `INFO`; non-`CLEAR` commands behave as they did in version 6, but a guest
+  that expects `CLEAR` to preserve the cursor or an active line editor must be updated.
+  A guest that uses `CURSOR`/`GET_CURSOR` with an active non-full viewport must already follow
+  the version-6 viewport-relative rule. A guest that reads input
+  and only knows version 1 sees `-4` where version 1 documented only `-2`; it must treat any negative
   `READ_LINE`/`GET_KEY` answer as "no input" or check the `INFO` version before reading.
-- **New guest, old host.** `CHANGE_COLOR_BG` (18) and `CHANGE_COLOR_FG` (19) are new command
-  numbers; a version-4 host answers `-3` (`DISPLAY_UNKNOWN_COMMAND`) for them, and a version-3
-  host answers `-3` for the viewport commands as well. A guest reads `INFO` and uses the
-  viewport family only when the version is at least 4 and the range-colour commands only when
-  it is at least 5. A VM without the display family leaves its hypercall reserved, so a guest
+- **New guest, old host.** A version-6 host answers `6` from `INFO`; `CLEAR` there leaves the
+  cursor and line editor alone, and `CURSOR`/`GET_CURSOR` are already viewport-relative. A
+  version-5 host answers `5` and uses absolute cursor coordinates; a version-4 host answers
+  `-3` for range-colour commands; a version-3 host answers `-3` for viewport commands as well.
+  A guest reads `INFO` and relies on `CLEAR` homing/cancellation only when the version is at
+  least 7, viewport-relative cursors only when at least 6, range-colour commands only when at
+  least 5, and the viewport family only when at least 4. A VM without the display family leaves its hypercall reserved, so a guest
   probes with `INFO`/`display_rows()` and treats a failure as "no display".
-- **Version field.** `INFO` word 0 is the ABI version, 5 for this document. A guest compares
+- **Version field.** `INFO` word 0 is the ABI version, 7 for this document. A guest compares
   it before using a command or layout it does not know. A host that never closes its input
   source answers exactly as version 1 did apart from the version number.
 
@@ -1403,3 +1424,5 @@ Version 5 is additive for every VM that adopts it:
 | 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). The 16-bit marshalling table (§5.2) covers every version-3 command, the fixed-grid refusal is implemented by the shared host library's policy hook, and the C-level bounds for cell codes, line capacities and clear counts are uniform on all three VMs. |
 | 4.0 | 2026-12-21 | Adds `SET_VIEWPORT (15)`, `GET_VIEWPORT (16)` and `RESET_VIEWPORT (17)` and the absolute text-output viewport: viewport-local text, wrap, scroll, erase, cursor validation and line-editor width; `INFO` reports version 4 (ADR 0084). The default full-grid viewport keeps the version-3 behaviour, and the viewport is shared state of the `TextDisplay`, including the kr232 terminal page. |
 | 5.0 | 2026-12-23 | Adds `CHANGE_COLOR_BG (18)` and `CHANGE_COLOR_FG (19)`: an absolute grid rectangle of cells is recoloured in one colour channel only, including blanks, preserving cell codes and the other colour, with no effect on the cursor, line editor, viewport, current colours or input queues; the active viewport is ignored and only the full grid clips. The guest API takes a `const struct display_viewport *range` (`NULL` is bad argument). `INFO` reports version 5 (ADR 0085). The 16-bit layout is 12 bytes with the colour split into low/high words. |
+| 6.0 | 2026-12-26 | Makes `CURSOR` and `GET_CURSOR` coordinates relative to the active viewport rather than absolute screen cells; the cursor keeps its relative row/column when the viewport moves, resets or the grid resizes, clamping only to the new rectangle. Viewport and range-colour rectangles and click coordinates remain absolute. `INFO` reports version 6 (ADR 0089). |
+| 7.0 | 2026-12-26 | `CLEAR` continues to clear only the active viewport but now cancels an active line editor and homes the cursor to the viewport's top-left `(0, 0)` cell; visibility and input queues stay unchanged. `INFO` reports version 7 (ADR 0090). |

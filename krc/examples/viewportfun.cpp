@@ -8,10 +8,12 @@
  * and prints its name; deactivate() restores the viewport, colours and cursor
  * that were current before activation.
  *
- * The grid is 140 columns by 40 rows.  Coordinates are absolute screen cells,
- * with x as the column and y as the row: ctrlUpperLeft covers x=10..39,
+ * The grid is 140 columns by 40 rows.  Viewport and screen coordinates are
+ * absolute cells, with x as the column and y as the row: ctrlUpperLeft covers x=10..39,
  * y=10..14; ctrlUpperRight covers x=100..129, y=10..14; ctrlLower covers
  * x=40..99, y=35..39.
+ * Cursor coordinates are relative to the active viewport, so each control's
+ * cursor is (0, 0) on its own surface.
  *
  * Build and link it like ttt.c, with the display runtime, then run it on a VM
  * that provides the display ABI (for example kr32 with a null display and
@@ -43,8 +45,8 @@ public:
           savedFg_(fg), savedBg_(bg), active_(false), name_("krControl") {
         display_get_viewport(&tempCurrent);
 
-        cursor_.row = static_cast<uint16_t>(y_);
-        cursor_.col = static_cast<uint16_t>(x_);
+        cursor_.row = 0;
+        cursor_.col = 0;
         cursor_.visible = 1;
 
         display_cursor_info previousCursor;

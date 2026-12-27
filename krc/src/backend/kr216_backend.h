@@ -141,4 +141,12 @@ private:
 // `LEA` and are not recognised. Exposed so the unit suite can pin the transform.
 [[nodiscard]] std::string reuse_frame_addresses(std::string_view assembly);
 
+// Fuses a zero-displacement KR216 load/store with an adjacent base-register
+// add/sub into the compact post-increment or pre-decrement form. It allows the
+// address scratch R7 because reuse_frame_addresses produces the profitable
+// far-frame sequences, and rejects labels (including .Ldbg.*), same-register
+// base/data, displaced addresses, and cases where the removed update's flags
+// are still live.
+[[nodiscard]] std::string fold_kr216_auto_increment_addresses(std::string_view assembly);
+
 }  // namespace krc::backend

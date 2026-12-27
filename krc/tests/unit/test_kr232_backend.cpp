@@ -845,6 +845,11 @@ TEST_CASE("KR232 refuses R5 across an aggregate store") {
         }
     }
     CHECK(proposed_r5);
+    // The aggregate copy uses the compact post-increment forms for both
+    // pointers rather than two follow-up ADDs.
+    CHECK(emitted.text.find("ldbu r7, [r6]+") != std::string::npos);
+    CHECK(emitted.text.find("stb [r3]+, r7") != std::string::npos);
+    CHECK(emitted.text.find("add r6, #1\n  add r3, #1") == std::string::npos);
 }
 
 // A record-returning call is an aggregate operation whose call clobbers R2, R4
@@ -2331,4 +2336,76 @@ TEST_CASE("kr232 quotes a conversion-operator display name in .debug_function") 
           std::string::npos);
     const auto frames = debug_function_frames(emitted.text);
     CHECK(frames.count("Box_operator_int") == 1u);
+}
+
+TEST_CASE("KR232 folds safe base updates into auto-increment addressing") {
+    const auto folds = [](std::string_view input) {
+        return krc::backend::fold_auto_increment_addresses(input);
+    };
+
+    const auto post_load = folds(
+        "  ld r2, [r4]\n"
+        "  add r4, #4\n"
+        "  add r5, #1\n"
+        "  ret\n");
+    CHECK(post_load.find("  ld r2, [r4]+\n") != std::string::npos);
+    CHECK(post_load.find("add r4, #4") == std::string::npos);
+    CHECK(post_load.find("add r5, #1") != std::string::npos);
+
+    const auto post_byte_store = folds(
+        "  stb [r4], r2\n"
+        "  add r4, #1\n"
+        "  sub r5, #1\n");
+    CHECK(post_byte_store.find("  stb [r4]+, r2\n") != std::string::npos);
+    CHECK(post_byte_store.find("add r4, #1") == std::string::npos);
+
+    const auto pre_word_load = folds(
+        "  sub r4, #4\n"
+        "  ld r2, [r4]\n"
+        "  add r5, #1\n");
+    CHECK(pre_word_load.find("  ld r2, -[r4]\n") != std::string::npos);
+    CHECK(pre_word_load.find("sub r4, #4") == std::string::npos);
+
+    const auto pre_byte_store = folds(
+        "  sub r4, #1\n"
+        "  stb [r4], r2\n"
+        "  add r5, #1\n");
+    CHECK(pre_byte_store.find("  stb -[r4], r2\n") != std::string::npos);
+    CHECK(pre_byte_store.find("sub r4, #1") == std::string::npos);
+    // Do not match an access a second time after rewriting it as pre-decrement.
+    const auto pre_then_post_base = folds(
+        "  sub r4, #4\n"
+        "  ld r2, [r4]\n"
+        "  add r4, #4\n"
+        "  ld r3, [r4]\n"
+        "  add r5, #1\n");
+    CHECK(pre_then_post_base.find("  ld r2, -[r4]\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("  add r4, #4\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("  ld r3, [r4]\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("ld r2, [r4]+") == std::string::npos);
+
+    // The update's step must match the access width.
+    CHECK(folds("  ld r2, [r4]\n  add r4, #2\n  add r5, #1\n")
+              .find("ld r2, [r4]") != std::string::npos);
+    // Same-register loads/stores, displaced addresses and halfwords have no
+    // safe compact auto-increment form here.
+    CHECK(folds("  ld r4, [r4]\n  add r4, #4\n  add r5, #1\n")
+              .find("add r4, #4") != std::string::npos);
+    CHECK(folds("  ld r2, [r4+4]\n  add r4, #4\n  add r5, #1\n")
+              .find("add r4, #4") != std::string::npos);
+    CHECK(folds("  ldhu r2, [r4]\n  add r4, #2\n  add r5, #1\n")
+              .find("add r4, #2") != std::string::npos);
+    // The backend's address scratch cannot become the updated base.
+    CHECK(folds("  ld r2, [r7]\n  add r7, #4\n  add r5, #1\n")
+              .find("add r7, #4") != std::string::npos);
+    // A source-line boundary between the access and update is not crossed.
+    CHECK(folds("  ld r2, [r4]\n  .debug_line f 2\n  add r4, #4\n  add r5, #1\n")
+              .find("add r4, #4") != std::string::npos);
+    // Removing the update must not discard flags that are read next.
+    CHECK(folds("  ld r2, [r4]\n  add r4, #4\n  bne .Lnext\n")
+              .find("add r4, #4") != std::string::npos);
+    CHECK(folds("  ld r2, [r4]\n  add r4, #4\n  seteq r2\n")
+              .find("add r4, #4") != std::string::npos);
+    CHECK(folds("  sub r4, #4\n  ld r2, [r4]\n  bne .Lnext\n")
+              .find("sub r4, #4") != std::string::npos);
 }

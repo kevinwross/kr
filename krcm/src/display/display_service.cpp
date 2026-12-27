@@ -152,12 +152,15 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         const std::uint32_t visible = block[2];
         const Viewport viewport = display.viewport();
         if (row > 0xFFFFu || col > 0xFFFFu || visible > 1 ||
-            row < viewport.row || col < viewport.col ||
-            row >= static_cast<std::uint32_t>(viewport.row) + viewport.rows ||
-            col >= static_cast<std::uint32_t>(viewport.col) + viewport.cols) {
+            row >= viewport.rows || col >= viewport.cols) {
             return kStatusBadArgument;
         }
-        display.set_cursor(static_cast<std::uint16_t>(row), static_cast<std::uint16_t>(col));
+        // CURSOR names cells on the viewport surface: row/col are relative to
+        // its top-left. TextDisplay's own cursor remains an absolute screen
+        // cell, so translate here after validating the relative range.
+        display.set_cursor(
+            static_cast<std::uint16_t>(viewport.row + row),
+            static_cast<std::uint16_t>(viewport.col + col));
         display.set_cursor_visible(visible != 0);
         return kStatusOk;
     }
@@ -276,8 +279,8 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         display.clear_to_eol();
         return kStatusOk;
     case Command::GetCursor:
-        block[0] = display.cursor_row();
-        block[1] = display.cursor_col();
+        block[0] = display.cursor_row() - display.viewport().row;
+        block[1] = display.cursor_col() - display.viewport().col;
         block[2] = display.cursor_visible() ? 1u : 0u;
         return kStatusOk;
     case Command::SetViewport: {

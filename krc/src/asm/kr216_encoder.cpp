@@ -510,6 +510,37 @@ bool parse_bracketed_register(std::string_view text, std::uint8_t& base) {
     return parse_register(text.substr(1, text.size() - 2), base);
 }
 
+bool parse_auto_address(std::string_view text, bool& pre_decrement,
+                        std::uint8_t& base) {
+    const auto trim_auto = [](std::string_view value) {
+        while (!value.empty() &&
+               (value.front() == ' ' || value.front() == '\t')) {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() &&
+               (value.back() == ' ' || value.back() == '\t')) {
+            value.remove_suffix(1);
+        }
+        return value;
+    };
+    text = trim_auto(text);
+    if (text.size() > 3 && text.back() == '+') {
+        if (parse_bracketed_register(
+                trim_auto(text.substr(0, text.size() - 1)),
+                                     base)) {
+            pre_decrement = false;
+            return true;
+        }
+    }
+    if (text.size() > 3 && text.front() == '-') {
+        if (parse_bracketed_register(trim_auto(text.substr(1)), base)) {
+            pre_decrement = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool parse_fp_register(std::string_view text, std::uint8_t& out) {
     if (text.size() != 2 || (text[0] != 'f' && text[0] != 'F')) return false;
     if (text[1] < '0' || text[1] > '3') return false;
@@ -877,6 +908,14 @@ bool assemble_line(std::string_view line, Encoding& out, std::string& error) {
             return false;
         }
         std::uint8_t base = 0;
+        bool pre_decrement = false;
+        if (parse_auto_address(second, pre_decrement, base)) {
+            const unsigned opcode =
+                (mnemonic == "ldbu" ? 16u : 17u) +
+                (pre_decrement ? 10u : 5u);
+            return encode_compact(static_cast<std::uint8_t>(opcode), rd, base,
+                                  out, error);
+        }
         std::int32_t displacement = 0;
         if (parse_bracketed_displacement(second, base, displacement)) {
             return mnemonic == "ldbu"
@@ -892,6 +931,16 @@ bool assemble_line(std::string_view line, Encoding& out, std::string& error) {
     if (mnemonic == "stb") {
         std::uint8_t base = 0;
         std::uint8_t rs = 0;
+        bool pre_decrement = false;
+        if (parse_auto_address(first, pre_decrement, base)) {
+            if (!parse_register(second, rs)) {
+                error = "kr216: stb needs a source register";
+                return false;
+            }
+            return encode_compact(
+                static_cast<std::uint8_t>(18u + (pre_decrement ? 10u : 5u)),
+                rs, base, out, error);
+        }
         std::int32_t displacement = 0;
         if (parse_bracketed_displacement(first, base, displacement)) {
             if (!parse_register(second, rs)) {

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Implemented; the kr32 binding of display ABI version 5 |
+| Status | Implemented; the kr32 binding of display ABI version 7 |
 | Authority | [`../../krcm/docs/display-abi.md`](../../krcm/docs/display-abi.md) owns the command set, block layout, statuses and semantics. This document owns only the kr32 binding, the host implementation and the guest packaging. |
 | Applies to | `vm/kr32` (host device, marshalling, presentation, `--dump display`), `krc/targets/kr32/runtime/display.c` and `display_call.s`, and the staged `kr32/lib` runtime |
 
@@ -55,6 +55,16 @@ The shared `TextDisplay` owns the active rectangle and implements the rules of
 full grid, so a version-3 guest is unaffected. The four viewport fields are 16-bit quantities
 on every binding: `display_set_viewport` takes `uint16_t` arguments, and the shared service
 answers `-1` for a canonical word above `0xFFFF`.
+
+Version 6 makes `CURSOR` and `GET_CURSOR` use coordinates relative to the active viewport's
+top-left. `CURSOR` row/column must be below `viewport.rows`/`viewport.cols`; `GET_CURSOR`
+returns those relative values. Moving, resetting or resizing the viewport preserves the cursor's
+relative cell and clamps only when the new viewport is too small. Viewport and range-colour
+rectangles and click coordinates remain absolute grid cells.
+
+Version 7 makes `CLEAR`/`display_clear()` cancel an active line editor and home the cursor to the
+viewport's top-left `(0, 0)` cell, while continuing to clear only the active viewport and leaving
+visibility, the input queues and cells outside the viewport unchanged.
 
 Commands 18 and 19 are the range-colour family. `CHANGE_COLOR_BG` and `CHANGE_COLOR_FG` carry
 the canonical five 32-bit words `row, col, rows, cols, colour`: an absolute grid rectangle.

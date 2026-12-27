@@ -267,7 +267,7 @@ void Canvas::set_display_font_scale(int percent) {
 int Canvas::display_font_scale() { return g_display_font_scale; }
 
 void Canvas::text(int x, int y, std::string_view value, Color color, FontRole role,
-                  int scale, FontScope font_scope) {
+                  int scale, FontScope font_scope, Rect clip) {
     if (scale < 1) {
         scale = 1;
     }
@@ -305,11 +305,28 @@ void Canvas::text(int x, int y, std::string_view value, Color color, FontRole ro
                     const auto alpha = static_cast<std::uint8_t>(
                         (static_cast<std::uint32_t>(coverage) * color.a) / 255U);
                     if (scale == 1) {
-                        blend_pixel(origin_x + column, origin_y + row, packed, alpha);
+                        const int px = origin_x + column;
+                        const int py = origin_y + row;
+                        if (!clip.empty() && !clip.contains(px, py)) {
+                            continue;
+                        }
+                        blend_pixel(px, py, packed, alpha);
                     } else {
-                        fill(Rect{origin_x + column * scale, origin_y + row * scale, scale,
-                                  scale},
-                             Color{color.r, color.g, color.b, alpha});
+                        Rect target{origin_x + column * scale, origin_y + row * scale,
+                                    scale, scale};
+                        if (!clip.empty()) {
+                            const int left = std::max(target.x, clip.x);
+                            const int top = std::max(target.y, clip.y);
+                            const int right = std::min(target.x + target.width,
+                                                       clip.x + clip.width);
+                            const int bottom = std::min(target.y + target.height,
+                                                        clip.y + clip.height);
+                            target = Rect{left, top, std::max(0, right - left),
+                                          std::max(0, bottom - top)};
+                        }
+                        if (!target.empty()) {
+                            fill(target, Color{color.r, color.g, color.b, alpha});
+                        }
                     }
                 }
             }

@@ -138,6 +138,27 @@ int main(void) {
     check(display_get_viewport(&viewport) == DISPLAY_OK);
     check(viewport.row == 1 && viewport.col == 2 &&
           viewport.rows == 5 && viewport.cols == 6);
+    /* Cursor coordinates are relative to the viewport surface. */
+    {
+        struct display_cursor_info relative;
+        relative.row = 0;
+        relative.col = 0;
+        relative.visible = 1;
+        check(display_cursor(&relative) == DISPLAY_OK);
+        check(display_putc('V') == DISPLAY_OK);
+        check(display_get_cursor(&relative) == DISPLAY_OK);
+        check(relative.row == 0 && relative.col == 1);
+        relative.row = 1;
+        relative.col = 1;
+        check(display_cursor(&relative) == DISPLAY_OK);
+        check(display_set_viewport(2, 3, 5, 6) == DISPLAY_OK);
+        check(display_get_cursor(&relative) == DISPLAY_OK);
+        check(relative.row == 1 && relative.col == 1);
+        relative.row = 5;
+        check(display_cursor(&relative) == DISPLAY_BAD_ARGUMENT);
+        check(display_get_cursor(&relative) == DISPLAY_OK);
+        check(relative.row == 1 && relative.col == 1);
+    }
     check(display_set_viewport(26, 0, 5, 1) == DISPLAY_BAD_ARGUMENT);
     check(display_reset_viewport() == DISPLAY_OK);
     check(display_get_viewport(&viewport) == DISPLAY_OK);

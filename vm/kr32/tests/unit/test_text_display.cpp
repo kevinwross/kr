@@ -173,8 +173,8 @@ TEST_CASE("kr32 display: colours round-trip and CLEAR repaints with them") {
     CHECK(harness.code(29, 79) == 0);
     CHECK(harness.host.display().cell(12, 34).foreground == 0x0011'2233U);
     CHECK(harness.host.display().cell(12, 34).background == 0x0044'5566U);
-    CHECK(harness.host.display().cursor_row() == 3);
-    CHECK(harness.host.display().cursor_col() == 4);
+    CHECK(harness.host.display().cursor_row() == 0);
+    CHECK(harness.host.display().cursor_col() == 0);
 
     // A no-block command ignores the block registers.
     CHECK(harness.signed_result(command(Command::Clear), 0xDEAD, 0xBEEF) == 0);

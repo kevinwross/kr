@@ -42,7 +42,7 @@ public:
     krwin(const display_viewport &panel, const char *title, bool border,
           const window_theme &theme);
 
-    int Paint(bool clearVp = false);
+    int Paint();
     // Theme and state changes affect subsequent drawing; they do not redraw cells.
     void set_theme(const window_theme &theme)
     {
@@ -62,24 +62,39 @@ public:
         }
         return theme_.inactive;
     }
+    // This clear is used to remove the entire panel from the display, including the title and border if present.
+    void Clear()
+    {
+        display_set_viewport(panel_.row, panel_.col, panel_.rows, panel_.cols);
+        display_clear();
+        display_reset_viewport();
+        
+    }
 
-    void Activate()
+    void Activate(bool clearViewport = false)
     {
         set_active(true);
-        Paint(false);
+        Paint();
         display_set_viewport(viewport_.row, viewport_.col, viewport_.rows, viewport_.cols);
+        if (clearViewport)
+        {
+            display_clear();
+        }
+        display_set_color(cursor_color_.foreground, cursor_color_.background);
         display_cursor(&cursor_);
     }
     // Deactivate the window panel, saving the cursor position and resetting the viewport.
     void Deactivate()
     {
-        set_active(false);
-        Paint(false);
-        // Save cursor info for next activation.
-        
-        display_get_cursor(&cursor_);
 
+        display_get_cursor(&cursor_);
+        display_get_color(&cursor_color_.foreground, &cursor_color_.background);
         display_reset_viewport();
+        
+        set_active(false);
+        Paint();        
+
+       
 
     }
     
@@ -95,7 +110,10 @@ private:
     // to the correct area of the display window. Depending on the title and border, the viewport may be
     // adjusted accordingly to allow space for the title and border.
     display_viewport viewport_;
+
     display_cursor_info cursor_ = {0, 0, 1};
+    color_pair cursor_color_;
+
     window_theme theme_;
     std::string title_;
     bool border_;

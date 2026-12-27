@@ -70,7 +70,9 @@ public:
     // Applies a rectangle that must be wholly inside the current grid with non-zero extents.
     // False with nothing changed means the rectangle was invalid. Setting the identical
     // rectangle is a no-op (an active editor survives); changing to a different valid
-    // rectangle cancels an active editor (like a grid change) and clamps the cursor into it.
+    // rectangle cancels an active editor (like a grid change). The cursor keeps its
+    // viewport-relative row/column, so it moves with the rectangle and only clamps when the
+    // new rectangle is too small. reset_viewport and resize preserve that relative position too.
     bool set_viewport(const Viewport& viewport);
     // Restores the full-grid rectangle without clearing cells. A no-op when already full.
     void reset_viewport();
@@ -98,8 +100,9 @@ public:
     // Host full-screen clear: fills every cell with the current colours and code 0. The cursor,
     // viewport and input queues are left alone; reset() is the full device reset.
     void clear();
-    // Fills only the active viewport with the current colours and code 0. The cursor, the line
-    // editor and the input queues are left alone.
+    // Fills only the active viewport with the current colours and code 0. The cursor homes to
+    // the viewport's top-left cell, an active line editor is cancelled, and the input queues
+    // are left alone. The cursor visibility is unchanged.
     void clear_viewport();
     // Clears the screen back to the configured default colours, homes and shows the cursor,
     // and drops the input queues, the line editor and any completed line.
@@ -120,7 +123,9 @@ public:
     void put_string(std::string_view text);
 
     // ---- cursor ---------------------------------------------------------------------
-    // Requests outside the viewport are clamped to its last row or column.
+    // Host-side absolute screen cells. Requests outside the viewport are clamped to its last
+    // row or column. DisplayService translates the guest ABI's viewport-relative cursor
+    // coordinates to and from these absolute values.
     void set_cursor(std::uint16_t row, std::uint16_t col) noexcept;
     void set_cursor_visible(bool visible) noexcept { cursor_visible_ = visible; }
     [[nodiscard]] std::uint16_t cursor_row() const noexcept { return cursor_row_; }

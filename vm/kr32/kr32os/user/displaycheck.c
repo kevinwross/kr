@@ -140,7 +140,7 @@ int main(void) {
     info.reserved = 0;
     check(sys_display(DISPLAY_CMD_INFO, &info, (int)sizeof info) == DISPLAY_OK,
           "INFO status");
-    check(info.abi_version == 5, "INFO abi");
+    check(info.abi_version == 7, "INFO abi");
     check(info.rows == 30, "INFO rows");
     check(info.cols == 80, "INFO cols");
 

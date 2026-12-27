@@ -2992,10 +2992,12 @@ TEST_CASE("kr216 keeps a wide subtraction's carry across far frame slots") {
     const auto borrow_body =
         assembly.substr(borrow_label, borrow_done + 1 - borrow_label);
     CHECK(borrow_body.find("    NOT R3\n    ADD R2, R3\n") != std::string::npos);
-    // The return reads the far result outside the carry chain, so it uses the
-    // reuse-friendly form (a shared LEA base with ADD deltas) instead of one
-    // LEA per word.
-    CHECK(assembly.find("    ADD R7, #2\n") != std::string::npos);
+    // The return reads the far result outside the carry chain, so the reuse
+    // base now advances through the compact post-increment loads rather than
+    // separate ADD R7, #2 instructions.
+    CHECK(assembly.find("    LD R2, [R7]+\n") != std::string::npos);
+    CHECK(assembly.find("    LD R3, [R7]+\n") != std::string::npos);
+    CHECK(assembly.find("    ADD R7, #2\n") == std::string::npos);
 }
 
 TEST_CASE("kr216 reuses a far frame base across consecutive far stores") {
@@ -3046,4 +3048,124 @@ TEST_CASE("kr216 stores a far 32-bit multiply high word without clobbering R7") 
     // used R7 as its own address scratch would write the address instead.
     CHECK(assembly.find("    LEA R6, [SP+") != std::string::npos);
     CHECK(assembly.find("    ST [R6], R7\n") != std::string::npos);
+}
+
+TEST_CASE("KR216 folds safe base updates into auto-increment addressing") {
+    const auto folds = [](std::string_view input) {
+        return krc::backend::fold_kr216_auto_increment_addresses(input);
+    };
+
+    const auto post_load = folds(
+        "    LD R2, [R7]\n"
+        "    ADD R7, #2\n"
+        "    ADD R5, #1\n"
+        "    RET\n");
+    CHECK(post_load.find("    LD R2, [R7]+\n") != std::string::npos);
+    CHECK(post_load.find("ADD R7, #2") == std::string::npos);
+    CHECK(post_load.find("ADD R5, #1") != std::string::npos);
+
+    const auto post_store = folds(
+        "    ST [R7], R2\n"
+        "    ADD R7, #2\n"
+        "    ADD R5, #1\n");
+    CHECK(post_store.find("    ST [R7]+, R2\n") != std::string::npos);
+
+    const auto post_byte_load = folds(
+        "    LDBU R2, [R4]\n"
+        "    ADD R4, #1\n"
+        "    ADD R5, #1\n");
+    CHECK(post_byte_load.find("    LDBU R2, [R4]+\n") != std::string::npos);
+    const auto post_byte_store = folds(
+        "    STB [R4], R2\n"
+        "    ADD R4, #1\n"
+        "    ADD R5, #1\n");
+    CHECK(post_byte_store.find("    STB [R4]+, R2\n") != std::string::npos);
+
+    const auto post_fp_load = folds(
+        "    FLD F0, [R7]\n"
+        "    ADD R7, #8\n"
+        "    ADD R5, #1\n");
+    CHECK(post_fp_load.find("    FLD F0, [R7]+\n") != std::string::npos);
+    const auto post_fp_store = folds(
+        "    FST F0, [R7]\n"
+        "    ADD R7, #8\n"
+        "    ADD R5, #1\n");
+    CHECK(post_fp_store.find("    FST F0, [R7]+\n") != std::string::npos);
+    const auto post_short_fp = folds(
+        "    FLDS F1, [R7]\n"
+        "    ADD R7, #4\n"
+        "    ADD R5, #1\n");
+    CHECK(post_short_fp.find("    FLDS F1, [R7]+\n") != std::string::npos);
+
+    const auto pre_word_load = folds(
+        "    SUB R7, #2\n"
+        "    LD R2, [R7]\n"
+        "    ADD R5, #1\n");
+    CHECK(pre_word_load.find("    LD R2, -[R7]\n") != std::string::npos);
+    CHECK(pre_word_load.find("SUB R7, #2") == std::string::npos);
+    const auto pre_word_store = folds(
+        "    SUB R7, #2\n"
+        "    ST [R7], R2\n"
+        "    ADD R5, #1\n");
+    CHECK(pre_word_store.find("    ST -[R7], R2\n") != std::string::npos);
+    const auto pre_byte_load = folds(
+        "    SUB R4, #1\n"
+        "    LDBU R2, [R4]\n"
+        "    ADD R5, #1\n");
+    CHECK(pre_byte_load.find("    LDBU R2, -[R4]\n") != std::string::npos);
+    const auto pre_fp_store = folds(
+        "    SUB R7, #8\n"
+        "    FST F0, [R7]\n"
+        "    ADD R5, #1\n");
+    CHECK(pre_fp_store.find("    FST F0, -[R7]\n") != std::string::npos);
+    // A pre-decrement access must not be matched again as a post-increment
+    // access: the later ADD is a separate update of the same base.
+    const auto pre_then_post_base = folds(
+        "    SUB R7, #2\n"
+        "    LD R2, [R7]\n"
+        "    ADD R7, #2\n"
+        "    LD R3, [R7]\n"
+        "    CMP R2, R3\n");
+    CHECK(pre_then_post_base.find("    LD R2, -[R7]\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("    ADD R7, #2\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("    LD R3, [R7]\n") != std::string::npos);
+    CHECK(pre_then_post_base.find("    LD R2, [R7]+\n") == std::string::npos);
+
+    // KR216 word step is 2, not 4; a byte step of 2 (far byte slot) is not
+    // an auto-increment match.
+    CHECK(folds("    LD R7, [R4]\n    ADD R4, #4\n    ADD R5, #1\n")
+              .find("LD R7, [R4]") != std::string::npos);
+    CHECK(folds("    LDBU R2, [R7]\n    ADD R7, #2\n    ADD R5, #1\n")
+              .find("LDBU R2, [R7]") != std::string::npos);
+    // Same-register, displaced and non-general bases are refused.
+    CHECK(folds("    LD R2, [R2]\n    ADD R2, #2\n    ADD R5, #1\n")
+              .find("ADD R2, #2") != std::string::npos);
+    CHECK(folds("    ST [R2], R2\n    ADD R2, #2\n    ADD R5, #1\n")
+              .find("ADD R2, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R7+2]\n    ADD R7, #2\n    ADD R5, #1\n")
+              .find("ADD R7, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R1]\n    ADD R1, #2\n    ADD R5, #1\n")
+              .find("ADD R1, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R11]\n    ADD R11, #2\n    ADD R5, #1\n")
+              .find("ADD R11, #2") != std::string::npos);
+    // Labels, including per-instruction .Ldbg labels, are barriers.
+    CHECK(folds("    LD R2, [R7]\n.Ldbg.x.1:\n    ADD R7, #2\n    ADD R5, #1\n")
+              .find("ADD R7, #2") != std::string::npos);
+    CHECK(folds("    SUB R7, #2\n.Lblock:\n    LD R2, [R7]\n    ADD R5, #1\n")
+              .find("SUB R7, #2") != std::string::npos);
+    // Live flags after the update make the fold unsafe.
+    CHECK(folds("    LD R2, [R7]\n    ADD R7, #2\n    BNE .Lnext\n")
+              .find("ADD R7, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R7]\n    ADD R7, #2\n    SETEQ R2\n")
+              .find("ADD R7, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R7]\n    ADD R7, #2\n    ADDC R2, R3\n")
+              .find("ADD R7, #2") != std::string::npos);
+    // An intervening instruction or a register-source update is not adjacent.
+    CHECK(folds("    LD R2, [R7]\n    MOV R3, R4\n    ADD R7, #2\n    ADD R5, #1\n")
+              .find("ADD R7, #2") != std::string::npos);
+    CHECK(folds("    LD R2, [R7]\n    ADD R7, R4\n    ADD R5, #1\n")
+              .find("ADD R7, R4") != std::string::npos);
+    // R7 is expressly allowed for the far-frame reuse sequences.
+    CHECK(folds("    LD R2, [R7]\n    ADD R7, #2\n    ADD R5, #1\n")
+              .find("LD R2, [R7]+") != std::string::npos);
 }

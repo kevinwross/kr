@@ -24,7 +24,7 @@
 
 #include <stdint.h>
 
-#define DISPLAY_ABI_VERSION 5
+#define DISPLAY_ABI_VERSION 7
 
 #define DISPLAY_CMD_INFO 0
 #define DISPLAY_CMD_CLEAR 1
@@ -102,7 +102,8 @@ struct display_cursor_info {
 
 /* Absolute text-output rectangle in screen cells. The default is the full grid. Output,
    erasing, wrapping, scrolling, cursor movement and the line editor stay inside it; cells
-   outside are untouched. */
+   outside are untouched. Cursor CURSOR/GET_CURSOR coordinates are relative to this
+   rectangle's top-left. */
 struct display_viewport {
     uint16_t row;
     uint16_t col;
@@ -110,7 +111,9 @@ struct display_viewport {
     uint16_t cols;
 };
 
-/* Fills the active viewport with the current colours. The cursor and input are unchanged. */
+/* Fills the active viewport with the current colours, cancels an active line editor, and
+   homes the cursor to the viewport's top-left (CURSOR/GET_CURSOR 0,0). Input queues and
+   cursor visibility are unchanged; cells outside the viewport are untouched. */
 int display_clear(void);
 
 /* The screen geometry from INFO, or a negative status when the VM has no display. */
@@ -126,13 +129,15 @@ int display_set_grid(uint16_t rows, uint16_t cols, int locked);
 
 /* Sets the absolute viewport rectangle. It must be non-empty and wholly inside the grid;
    otherwise DISPLAY_BAD_ARGUMENT and nothing changes. Re-applying the same rectangle is a
-   no-op; changing the rectangle cancels an active line editor and clamps the cursor into it. */
+   no-op; changing the rectangle cancels an active line editor and keeps the cursor at the same
+   viewport-relative row/column (moving it with the rectangle), clamping to the new extents. */
 int display_set_viewport(uint16_t row, uint16_t col, uint16_t rows, uint16_t cols);
 
 /* Reads the active viewport. NULL is DISPLAY_BAD_ARGUMENT. */
 int display_get_viewport(struct display_viewport *viewport);
 
-/* Restores the full-grid viewport without clearing cells or moving the cursor. */
+/* Restores the full-grid viewport without clearing cells. The cursor keeps its
+   viewport-relative row/column. */
 int display_reset_viewport(void);
 
 /* The colours used for new text. The high byte is stored but not interpreted. */
@@ -158,12 +163,14 @@ int display_change_color_fg(const struct display_viewport *range, uint32_t color
 int display_putc(int code);
 int display_puts(const char *text);
 
-/* Moves the cursor inside the active viewport and shows or hides it; visible is 0 or 1. A
-   position outside the viewport is DISPLAY_BAD_ARGUMENT and changes nothing. The struct form
-   is the only setter; a NULL pointer is DISPLAY_BAD_ARGUMENT. */
+/* Moves the cursor to row, col relative to the active viewport's top-left and shows or hides
+   it; visible is 0 or 1. row must be below viewport.rows and col below viewport.cols. An
+   out-of-range position is DISPLAY_BAD_ARGUMENT and changes nothing. The struct form is the
+   only setter; a NULL pointer is DISPLAY_BAD_ARGUMENT. */
 int display_cursor(const struct display_cursor_info *cursor);
 
-/* Reads the current cursor row, column and visibility. NULL is DISPLAY_BAD_ARGUMENT. */
+/* Reads the current cursor row and column relative to the active viewport's top-left, and
+   visibility. NULL is DISPLAY_BAD_ARGUMENT. */
 int display_get_cursor(struct display_cursor_info *cursor);
 
 /* Erases up to count cells starting at the cursor, in the current row only. A blank is
