@@ -998,6 +998,11 @@ private:
     std::vector<JumpTarget> break_targets_;
     std::vector<JumpTarget> continue_targets_;
     std::unordered_map<std::string, ir::BasicBlock*> labels_;
+    // Case and default labels of the switch whose body is being emitted. The
+    // labels are collected recursively before the body, so a nested block or
+    // conditional can reach its already-created target block when emitted.
+    std::unordered_map<const frontend::AstNode*, ir::BasicBlock*>
+        switch_label_blocks_;
     // A `goto` that leaves a scope runs that scope's destructors and ends any
     // catch handler it leaves, exactly as `return` does (ADR 0027's exit
     // machinery). The label's position in the cleanup chain is known only when

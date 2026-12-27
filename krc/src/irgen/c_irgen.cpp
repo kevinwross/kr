@@ -973,6 +973,14 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
                 return;
             }
         }
+        // A statement reached only because it contains a case/goto label can
+        // appear after a terminator. Give its prologue an unreachable block of
+        // its own: the label's block is still entered directly by the dispatch,
+        // and the condition no longer tries to append to a terminated block.
+        if (builder_.insert_block() && builder_.insert_block()->terminated()) {
+            builder_.set_insert_point(
+                current_function_->add_block("if.dead"));
+        }
         auto* condition = emit_condition(*statement.children[0]);
         auto* then_block = current_function_->add_block("if.then");
         auto* else_block = current_function_->add_block("if.else");
@@ -1042,6 +1050,10 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             !statement.children[3]) {
             error(statement.location, "malformed range-for statement");
             return;
+        }
+        if (builder_.insert_block() && builder_.insert_block()->terminated()) {
+            builder_.set_insert_point(
+                current_function_->add_block("range.dead"));
         }
         push_scope();
         const auto element_type =
@@ -1182,6 +1194,10 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             error(statement.location, "malformed for statement");
             return;
         }
+        if (builder_.insert_block() && builder_.insert_block()->terminated()) {
+            builder_.set_insert_point(
+                current_function_->add_block("for.dead"));
+        }
         push_scope();
         if (statement.children[0]) {
             if (statement.children[0]->kind == frontend::AstKind::Declaration) {
@@ -1244,6 +1260,10 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             error(statement.location, "malformed switch statement");
             break;
         }
+        if (builder_.insert_block() && builder_.insert_block()->terminated()) {
+            builder_.set_insert_point(
+                current_function_->add_block("switch.dead"));
+        }
         auto condition = emit_expression(*statement.children[0]);
         if (condition.value && condition.type &&
             condition.type->kind == ir::TypeKind::Struct &&
@@ -1282,26 +1302,50 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             break;
         }
         auto* end_block = current_function_->add_block("switch.end");
+        // Collect case/default labels anywhere in the switch body except inside
+        // a nested switch, which owns its own labels. A label nested in a block,
+        // conditional or loop is still a label of this switch.
+        std::vector<const frontend::AstNode*> labels;
+        std::function<void(const frontend::AstNode&)> collect_labels =
+            [&](const frontend::AstNode& node) {
+            if (node.kind == frontend::AstKind::SwitchStatement) {
+                return;
+            }
+            if (node.kind == frontend::AstKind::CaseStatement ||
+                node.kind == frontend::AstKind::DefaultStatement) {
+                labels.push_back(&node);
+            }
+            for (const auto& child : node.children) {
+                if (child) {
+                    collect_labels(*child);
+                }
+            }
+        };
+        collect_labels(*body);
         std::vector<std::pair<const frontend::AstNode*, ir::BasicBlock*>>
             case_entries;
         ir::BasicBlock* default_block = end_block;
-        for (const auto& child : body->children) {
-            if (!child) {
-                continue;
-            }
-            if (child->kind == frontend::AstKind::CaseStatement) {
-                case_entries.emplace_back(
-                    child.get(),
-                    current_function_->add_block("switch.case"));
-            } else if (child->kind ==
-                       frontend::AstKind::DefaultStatement) {
+        bool saw_default = false;
+        for (const auto* node : labels) {
+            if (node->kind == frontend::AstKind::CaseStatement) {
+                auto* block = current_function_->add_block("switch.case");
+                switch_label_blocks_[node] = block;
+                case_entries.emplace_back(node, block);
+            } else if (node->kind == frontend::AstKind::DefaultStatement) {
+                if (saw_default) {
+                    error(node->location,
+                          "multiple default labels in one switch");
+                }
+                saw_default = true;
                 default_block =
                     current_function_->add_block("switch.default");
-                case_entries.emplace_back(child.get(), default_block);
+                switch_label_blocks_[node] = default_block;
+                case_entries.emplace_back(node, default_block);
             }
         }
         std::vector<std::pair<ir::ConstantInt*, ir::BasicBlock*>>
             switch_cases;
+        std::vector<long long> case_values;
         for (const auto& [node, block] : case_entries) {
             if (node->kind != frontend::AstKind::CaseStatement ||
                 node->children.empty() || !node->children.front()) {
@@ -1314,6 +1358,12 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
                       "case label is not an integer constant");
                 continue;
             }
+            if (std::find(case_values.begin(), case_values.end(), value) !=
+                case_values.end()) {
+                error(node->location, "duplicate case value");
+                continue;
+            }
+            case_values.push_back(value);
             switch_cases.push_back(
                 {module_->constant_int(condition.type, value), block});
         }
@@ -1326,46 +1376,19 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             builder_.set_insert_point(next);
         }
         emit_branch(default_block);
-        push_scope();
-        const auto mark = local_cleanups_.size();
-        cleanup_marks_.push_back(mark);
         break_targets_.push_back({end_block, local_cleanups_.size()});
-        for (const auto& child : body->children) {
-            if (!child) {
-                continue;
-            }
-            const auto entry = std::find_if(
-                case_entries.begin(), case_entries.end(),
-                [&](const auto& candidate) {
-                    return candidate.first == child.get();
-                });
-            if (entry != case_entries.end()) {
-                if (!builder_.insert_block()->terminated() &&
-                    builder_.insert_block() != entry->second) {
-                    emit_branch(entry->second);
-                }
-                builder_.set_insert_point(entry->second);
-                if (child->kind == frontend::AstKind::CaseStatement) {
-                    if (child->children.size() > 1 &&
-                        child->children[1]) {
-                        emit_statement(*child->children[1]);
-                    }
-                } else if (!child->children.empty() &&
-                           child->children.front()) {
-                    emit_statement(*child->children.front());
-                }
-            } else if (!builder_.insert_block()->terminated()) {
-                emit_statement(*child);
-            }
-        }
-        emit_cleanups_to(mark);
-        cleanup_marks_.pop_back();
-        pop_scope();
+        // The body is an ordinary compound statement once its labels are known:
+        // emit_compound keeps unreachable statements out while still entering
+        // any nested statement that carries a case/default label.
+        emit_statement(*body);
         if (!builder_.insert_block()->terminated()) {
             emit_branch(end_block);
         }
         builder_.set_insert_point(end_block);
         break_targets_.pop_back();
+        for (const auto* node : labels) {
+            switch_label_blocks_.erase(node);
+        }
         break;
     }
     case frontend::AstKind::GotoStatement: {
@@ -1484,11 +1507,36 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         break;
     }
     case frontend::AstKind::CaseStatement:
-    case frontend::AstKind::DefaultStatement:
-        error(statement.location, "statement kind is not implemented in IRGen yet");
+    case frontend::AstKind::DefaultStatement: {
+        const auto found = switch_label_blocks_.find(&statement);
+        if (found == switch_label_blocks_.end()) {
+            error(statement.location,
+                  "case or default label is not inside a switch");
+            break;
+        }
+        if (builder_.insert_block() &&
+            !builder_.insert_block()->terminated()) {
+            emit_branch(found->second);
+        }
+        builder_.set_insert_point(found->second);
+        const frontend::AstNode* inner = nullptr;
+        if (statement.kind == frontend::AstKind::CaseStatement) {
+            if (statement.children.size() > 1 && statement.children[1]) {
+                inner = statement.children[1].get();
+            }
+        } else if (!statement.children.empty() &&
+                   statement.children.front()) {
+            inner = statement.children.front().get();
+        }
+        if (inner) {
+            emit_statement(*inner);
+        }
         break;
+    }
     default:
-        error(statement.location, "unsupported statement in IRGen");
+        error(statement.location,
+              "unsupported statement in IRGen: " +
+                  std::string(frontend::ast_kind_name(statement.kind)));
         break;
     }
 }
@@ -2212,6 +2260,11 @@ void CIRGen::emit_compound(const frontend::AstNode& compound) {
     std::function<bool(const frontend::AstNode&)> contains_label =
         [&](const frontend::AstNode& node) {
         if (node.kind == frontend::AstKind::LabelStatement) {
+            return true;
+        }
+        if ((node.kind == frontend::AstKind::CaseStatement ||
+             node.kind == frontend::AstKind::DefaultStatement) &&
+            switch_label_blocks_.count(&node) != 0) {
             return true;
         }
         for (const auto& child : node.children) {
@@ -6507,7 +6560,9 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
         }
         return {};
     default:
-        error(expression.location, "expression kind is not implemented in IRGen yet");
+        error(expression.location,
+              "unsupported expression in IRGen: " +
+                  std::string(frontend::ast_kind_name(expression.kind)));
         return {};
     }
 }

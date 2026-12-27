@@ -8673,3 +8673,229 @@ TEST_CASE("KR32 phi aggregate copies keep a 10-byte struct's tail inside the des
     CHECK(occurrences_of(text, "LOAD R0, [R1 + 8]") == 0u);
     CHECK(occurrences_of(text, "STORE [R1 + 8], R0") == 0u);
 }
+
+
+TEST_CASE("sizeof does not emit or evaluate its operand") {
+    const auto func = generate_cxx(R"SRC(
+int g() { return 1; }
+int f() { return (int)sizeof(g); }
+)SRC");
+    CHECK(func.had_errors);
+    CHECK(func.verifier_error.empty());
+    CHECK(func.diagnostic_text.find("sizeof") != std::string::npos);
+    if (func.module) {
+        std::ostringstream out;
+        krc::ir::print_module(*func.module, out);
+        const auto text = out.str();
+        CHECK(text.find("function.ptr") == std::string::npos);
+        CHECK(text.find("bitcast") == std::string::npos);
+    }
+
+    const auto side_effect = generate_cxx(R"SRC(
+int side(int* counter) { *counter = *counter + 1; return *counter; }
+int f() { int counter = 0; int measured = (int)sizeof(side(&counter)); return counter * 10 + measured; }
+)SRC");
+    REQUIRE(side_effect.module);
+    CHECK_FALSE(side_effect.had_errors);
+    CHECK(side_effect.verifier_error.empty());
+    CHECK(count_calls(*side_effect.module, "f", "side") == 0);
+    std::ostringstream out;
+    krc::ir::print_module(*side_effect.module, out);
+    CHECK(out.str().find("store i32 4") != std::string::npos);
+}
+
+TEST_CASE("alignof a global variable reports the pointee alignment, not one") {
+    const auto generated = generate_cxx(R"SRC(
+double global_double;
+struct Aligned { double d; int x; };
+Aligned global_record;
+int f() {
+    return (int)alignof(global_double) * 10 + (int)alignof(global_record);
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("mul i32 8, 10") != std::string::npos);
+    CHECK(text.find("add i32 %arith, 8") != std::string::npos);
+}
+
+TEST_CASE("switch labels are collected through nested blocks and conditionals") {
+    const auto nested_block = generate_cxx(R"SRC(
+int f(int x) {
+    switch (x) {
+    {
+    case 1:
+        return 10;
+    }
+    case 2:
+        return 20;
+    }
+    return 30;
+}
+)SRC");
+    REQUIRE(nested_block.module);
+    CHECK_FALSE(nested_block.had_errors);
+    CHECK(nested_block.verifier_error.empty());
+    {
+        std::ostringstream out;
+        krc::ir::print_module(*nested_block.module, out);
+        const auto text = out.str();
+        CHECK(text.find("ret i32 10") != std::string::npos);
+        CHECK(text.find("ret i32 20") != std::string::npos);
+        CHECK(text.find("switch.compare") != std::string::npos);
+    }
+
+    const auto nested_if = generate_cxx(R"SRC(
+int f(int x) {
+    switch (x) {
+    case 1:
+        if (x > 0) {
+        case 2:
+            return 22;
+        }
+        return 11;
+    default:
+        return 33;
+    }
+}
+)SRC");
+    REQUIRE(nested_if.module);
+    CHECK_FALSE(nested_if.had_errors);
+    CHECK(nested_if.verifier_error.empty());
+    {
+        std::ostringstream out;
+        krc::ir::print_module(*nested_if.module, out);
+        const auto text = out.str();
+        CHECK(text.find("ret i32 22") != std::string::npos);
+        CHECK(text.find("ret i32 11") != std::string::npos);
+        CHECK(text.find("ret i32 33") != std::string::npos);
+        CHECK(text.find("switch.compare") != std::string::npos);
+    }
+
+    const auto dead_conditional = generate_cxx(R"SRC(
+int f(int x) {
+    switch (x) {
+    case 1:
+        return 1;
+    if (x > 5) {
+    case 2:
+        return 2;
+    }
+    }
+    return 3;
+}
+)SRC");
+    REQUIRE(dead_conditional.module);
+    CHECK_FALSE(dead_conditional.had_errors);
+    CHECK(dead_conditional.verifier_error.empty());
+    {
+        std::ostringstream out;
+        krc::ir::print_module(*dead_conditional.module, out);
+        const auto text = out.str();
+        CHECK(text.find("ret i32 2") != std::string::npos);
+        CHECK(text.find("ret i32 3") != std::string::npos);
+    }
+}
+
+TEST_CASE("std::swap uses record move operations and skips a self swap") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracked {
+    int value;
+    Tracked() : value(0) {}
+    Tracked(Tracked&& other) : value(other.value + 10) { other.value = 0; }
+    Tracked& operator=(Tracked&& other) { value = other.value + 1; other.value = 0; return *this; }
+};
+struct Pair { int a; int b; };
+int destroyed = 0;
+struct WithDtor {
+    int value;
+    WithDtor() : value(0) {}
+    ~WithDtor() { destroyed = destroyed + 1; }
+};
+int dtor_swap() { WithDtor a; a.value = 1; WithDtor b; b.value = 2; std::swap(a, b); return destroyed * 100 + a.value; }
+int moved() { Tracked a; a.value = 1; Tracked b; b.value = 2; std::swap(a, b); return a.value * 100 + b.value; }
+int tracked_self() { Tracked a; a.value = 5; std::swap(a, a); return a.value; }
+int pair_swap() { Pair x; x.a = 1; x.b = 2; Pair y; y.a = 3; y.b = 4; std::swap(x, y); return x.a * 10 + x.b; }
+int pair_self() { Pair x; x.a = 1; x.b = 2; std::swap(x, x); return x.a * 10 + x.b; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The tracked swap must go through the move constructor and move
+    // assignment, not copy the record's bytes; the self swap must not run them.
+    CHECK(text.find("swap.temp") != std::string::npos);
+    CHECK(text.find("Tracked_ctor_1_rvalue") != std::string::npos);
+    CHECK(text.find("Tracked_op_eq_rvalue") != std::string::npos);
+    CHECK(count_calls(*generated.module, "moved", "Tracked_op_eq_rvalue") >= 2);
+    CHECK(count_calls(*generated.module, "tracked_self", "Tracked_op_eq_rvalue") == 0);
+    CHECK(count_calls(*generated.module, "tracked_self", "Tracked_ctor_1_rvalue") == 0);
+    CHECK(text.find("pair_swap") != std::string::npos);
+    // The swap temporary is destroyed on the path that constructed it.
+    CHECK(text.find("__krc_member_dtor_WithDtor(ptr<%WithDtor> %swap.temp)") !=
+          std::string::npos);
+    // Two distinct expressions naming the same object are guarded at run time.
+    CHECK(text.find("swap.same = icmp eq ptr<%Pair>") != std::string::npos);
+}
+
+TEST_CASE("std::swap diagnoses operands of different types") {
+    const auto generated = generate_cxx(R"SRC(
+int f() { int x = 1; double y = 2.0; std::swap(x, y); return x; }
+)SRC");
+    CHECK(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(generated.diagnostic_text.find("std::swap") != std::string::npos);
+}
+
+TEST_CASE("untraceable global initializers are diagnosed instead of silently zeroed") {
+    const auto record = generate_cxx(R"SRC(
+struct S { int x; };
+S s = 5;
+int f() { return s.x; }
+)SRC");
+    CHECK(record.had_errors);
+    CHECK(record.verifier_error.empty());
+    CHECK(record.diagnostic_text.find("global initializer") != std::string::npos);
+    CHECK(record.diagnostic_text.find("IntegerLiteral") != std::string::npos);
+
+    const auto pointer = generate_cxx(R"SRC(
+int* p = 5;
+int f() { return p != 0; }
+)SRC");
+    REQUIRE(pointer.module);
+    CHECK_FALSE(pointer.had_errors);
+    CHECK(pointer.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*pointer.module, out);
+    CHECK(out.str().find("inttoptr") != std::string::npos);
+}
+
+TEST_CASE("A reference cast to a record is a record value in value contexts") {
+    const auto generated = generate_cxx(R"SRC(
+struct Flag { int value; operator bool() const { return value != 0; } };
+struct Item { int value; };
+int take(Item item) { return item.value; }
+int cond() { Flag flag; flag.value = 1; return static_cast<Flag&>(flag) ? 1 : 0; }
+int logical() { Flag flag; flag.value = 0; return static_cast<Flag&>(flag) && 1; }
+int passed() { Item item; item.value = 7; return take(static_cast<Item&>(item)); }
+Item returned() { Item item; item.value = 5; return static_cast<Item&&>(item); }
+int assigned() { Item item; item.value = 1; static_cast<Item&>(item).value = 9; return item.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "cond", "Flag_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "logical", "Flag_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "passed", "take") == 1);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("icmp ne ptr<%Flag>") == std::string::npos);
+    CHECK(text.find("ret %Item %") != std::string::npos);
+}

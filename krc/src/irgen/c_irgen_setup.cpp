@@ -3847,36 +3847,34 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         global_initializers_.push_back({global, initializer, global_order});
         return;
     }
-    switch (initializer->kind) {
-    case frontend::AstKind::IntegerLiteral:
-    case frontend::AstKind::FloatLiteral: {
-        // An integer-typed global was folded above and a floating-typed one was
-        // handled before it; a pointer or other type keeps the zero fill it had.
-        break;
-    }
-    default: {
-        // A file-scope pointer initialised with a constant function address is
-        // link-time data, not a run-time store: emit its target as the
-        // one-element address array that already represents a scalar pointer
-        // with one constant address. The store it replaces lived only in the
-        // translation unit that defines `main`, so a function pointer in any
-        // other file stayed null until something ran. Recording the global as
-        // constant also makes a load from it name one function, which is the
-        // callee the noexcept contract is enforced against (ADR 0068).
-        if (ir::is_pointer(global->element_type)) {
-            if (auto* function = constant_function_address(*initializer)) {
-                global->initializer = module_->constant_address_array(
-                    global->element_type, {function});
-                global->constant = true;
-                break;
-            }
-            global_initializers_.push_back({global, initializer, global_order});
-            break;
+    // A file-scope pointer initialised with a constant function address is
+    // link-time data, not a run-time store: emit its target as the
+    // one-element address array that already represents a scalar pointer
+    // with one constant address. The store it replaces lived only in the
+    // translation unit that defines `main`, so a function pointer in any
+    // other file stayed null until something ran. Recording the global as
+    // constant also makes a load from it name one function, which is the
+    // callee the noexcept contract is enforced against (ADR 0068).
+    if (ir::is_pointer(global->element_type)) {
+        if (auto* function = constant_function_address(*initializer)) {
+            global->initializer = module_->constant_address_array(
+                global->element_type, {function});
+            global->constant = true;
+            return;
         }
-        error(initializer->location, "global initializer is not supported yet");
-        break;
+        // Any other pointer initializer (a null literal, an integer cast, a
+        // non-constant address) is a run-time store. Previously the literal
+        // cases fell through and left `int* p = 5;` silently zero-initialised.
+        global_initializers_.push_back({global, initializer, global_order});
+        return;
     }
-    }
+    // Anything left here is an initializer shape the data-image and run-time
+    // paths above do not understand; diagnose it with the actual type and
+    // expression kind instead of leaving a silent zero fill or a generic note.
+    error(initializer->location,
+          "unsupported global initializer: " +
+              std::string(frontend::ast_kind_name(initializer->kind)) +
+              " for type " + ir::type_to_string(type));
 }
 
 void CIRGen::push_scope() { scopes_.emplace_back(); }

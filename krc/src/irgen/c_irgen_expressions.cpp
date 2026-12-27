@@ -4932,7 +4932,8 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     if (expression.children[0]->kind == frontend::AstKind::Identifier &&
         expression.children[0]->text == "std::swap") {
         const auto& arguments = expression.children[1]->children;
-        if (arguments.size() < 2 || !arguments[0] || !arguments[1]) {
+        if (arguments.size() != 2 || !arguments[0] || !arguments[1]) {
+            error(expression.location, "std::swap expects two arguments");
             return {};
         }
         auto left = emit_lvalue(*arguments[0]);
@@ -4940,12 +4941,90 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         if (!left.value || !right.value || !left.type || !right.type) {
             return {};
         }
-        auto* left_value =
-            builder_.create_load(left.type, left.value, false, 0, "swap.left");
-        auto* right_value =
-            builder_.create_load(right.type, right.value, false, 0, "swap.right");
-        builder_.create_store(right_value, left.value);
-        builder_.create_store(left_value, right.value);
+        if (!ir::same_type(left.type, right.type)) {
+            error(expression.location,
+                  "std::swap operands must have the same type");
+            return {};
+        }
+        const auto type = left.type;
+        if (left.value == right.value) {
+            // The same expression names the object twice; swapping it with
+            // itself is a no-op (and must not run a consuming move assignment).
+            return {nullptr, module_->types().void_type()};
+        }
+        if (type->kind != ir::TypeKind::Struct) {
+            // A scalar swap loads both values before either store, so an
+            // aliased self-swap (same address through two names) leaves the
+            // object unchanged.
+            auto* left_value =
+                builder_.create_load(type, left.value, false, 0, "swap.left");
+            auto* right_value =
+                builder_.create_load(type, right.value, false, 0, "swap.right");
+            builder_.create_store(right_value, left.value);
+            builder_.create_store(left_value, right.value);
+            return {nullptr, module_->types().void_type()};
+        }
+        // A record swap needs a temporary object and the class's move (or copy)
+        // operations; loading and storing the raw bytes neither runs a declared
+        // move constructor/assignment nor survives a self-swap of a consuming
+        // move assignment. The self-swap check is made at run time because two
+        // distinct expressions can name the same object.
+        const auto record = ir_records_.find(type);
+        const frontend::RecordInfo* record_info =
+            record == ir_records_.end() ? nullptr : record->second;
+        auto* temp = builder_.create_alloca(type, 0, "swap.temp");
+        auto* same = builder_.create_icmp(ir::ICmpPredicate::Eq, left.value,
+                                          right.value, "swap.same");
+        auto* work_block = current_function_->add_block("swap.work");
+        auto* end_block = current_function_->add_block("swap.end");
+        emit_conditional_branch(same, end_block, work_block);
+        builder_.set_insert_point(work_block);
+        ir::Function* move_constructor = nullptr;
+        if (record_info) {
+            move_constructor = select_constructor(record_info->tag, 1, 2);
+        }
+        if (move_constructor && move_constructor->type &&
+            move_constructor->type->kind == ir::TypeKind::Function &&
+            move_constructor->type->parameters.size() >= 2) {
+            auto* self = temp;
+            if (self->type != move_constructor->type->parameters[0]) {
+                self = builder_.create(ir::Opcode::BitCast,
+                                       move_constructor->type->parameters[0],
+                                       {temp}, "swap.this");
+            }
+            auto* source = left.value;
+            if (source->type != move_constructor->type->parameters[1]) {
+                source = builder_.create(ir::Opcode::BitCast,
+                                         move_constructor->type->parameters[1],
+                                         {left.value}, "swap.source");
+            }
+            create_call_instruction(move_constructor, {self, source}, nullptr,
+                                    "swap.construct");
+        } else {
+            // No declared move constructor: the copy constructor (or implicit
+            // member copy) builds the temporary object, exactly as std::swap
+            // falls back to the copy operations when no move exists.
+            emit_copy_construct(temp, left.value, type);
+        }
+        emit_copy_assign(left.value, right.value, type, 2, expression.location);
+        emit_copy_assign(right.value, temp, type, 2, expression.location);
+        if (record_info) {
+            // The temporary is a real object: destroy it on the path that
+            // constructed it, after its value has been moved into `right`.
+            if (auto* destructor = ensure_member_destructor(record_info)) {
+                auto* self = temp;
+                if (self->type != destructor->type->parameters[0]) {
+                    self = builder_.create(
+                        ir::Opcode::BitCast,
+                        destructor->type->parameters[0], {temp},
+                        "swap.destroy.this");
+                }
+                create_call_instruction(destructor, {self}, nullptr,
+                                        "swap.destroy");
+            }
+        }
+        builder_.create_br(end_block);
+        builder_.set_insert_point(end_block);
         return {nullptr, module_->types().void_type()};
     }
     if (expression.children[0]->kind == frontend::AstKind::Identifier &&
@@ -8084,13 +8163,14 @@ CIRGen::Expression CIRGen::emit_cast(const frontend::AstNode& expression) {    i
         target_frontend->element) {
         auto address = emit_lvalue(*expression.children[1]);
         if (address.value) {
-            // A reference to a record travels as its address, which is what a
-            // record value is here. A reference to anything smaller is a value
-            // in an expression: `int moved = static_cast<int&&>(first)` copies
-            // the integer, and handing back the address put a pointer in it.
+            // A reference cast in value context reads the referent as a value:
+            // scalars are loaded, and a record is loaded as a record value (the
+            // same shape a member access or subscript produces), so its
+            // conversion operators, by-value calls and returns see a record and
+            // not the pointer inside its reference type. Lvalue contexts still
+            // go through emit_lvalue and keep the address and its identity.
             const auto element = map_type(target_frontend->element);
-            if (element && element->kind != ir::TypeKind::Struct &&
-                element->kind != ir::TypeKind::Array) {
+            if (element && element->kind != ir::TypeKind::Array) {
                 return {builder_.create_load(element, address.value, false, 0,
                                              "reference.load"),
                         element};
@@ -8211,28 +8291,38 @@ CIRGen::Expression CIRGen::emit_sizeof(const frontend::AstNode& expression) {
     if (expression.children.empty() || !expression.children.front()) {
         return {};
     }
+    const bool is_size = expression.kind == frontend::AstKind::SizeofExpression;
+    const std::string operation = is_size ? "sizeof" : "alignof";
     const auto* operand = expression.children.front().get();
-    std::uint64_t result = 0;
+    const auto result_type = size_type();
+    const auto finish = [&](std::uint64_t result) -> Expression {
+        return {module_->constant_int(result_type,
+                                      static_cast<std::int64_t>(result)),
+                result_type};
+    };
+    const auto measure = [&](frontend::TypePtr type) -> std::uint64_t {
+        return is_size ? sema_.size_of_type(type) : sema_.align_of_type(type);
+    };
     if (operand->kind == frontend::AstKind::TypeName) {
         const auto frontend_type = sema_.type_from_type_name_node(*operand);
-        result = expression.kind == frontend::AstKind::SizeofExpression
-                     ? sema_.size_of_type(frontend_type)
-                     : sema_.align_of_type(frontend_type);
-    } else if (operand->kind == frontend::AstKind::Identifier) {
-        if (auto* local = lookup_local(operand->text); local && local->frontend_type) {
-            result = expression.kind == frontend::AstKind::SizeofExpression
-                         ? sema_.size_of_type(local->frontend_type)
-                         : sema_.align_of_type(local->frontend_type);
-        } else if (const auto global = globals_.find(operand->text);
-                   global != globals_.end()) {
-            result = expression.kind == frontend::AstKind::SizeofExpression
-                         ? ir_size_of(global->second->element_type)
-                         : 1;
-        } else {
-            const auto value = emit_expression(*operand);
-            result = expression.kind == frontend::AstKind::SizeofExpression
-                         ? ir_size_of(value.type)
-                         : 1;
+        if (!frontend_type) {
+            error(expression.location,
+                  operation + " cannot resolve the named type");
+            return finish(0);
+        }
+        return finish(measure(frontend_type));
+    }
+    if (operand->kind == frontend::AstKind::Identifier) {
+        if (auto* local = lookup_local(operand->text);
+            local && local->frontend_type) {
+            return finish(measure(local->frontend_type));
+        }
+        if (const auto global = globals_.find(operand->text);
+            global != globals_.end()) {
+            // The IR type already carries the computed layout; reporting a
+            // hardcoded one reported alignof(global) as 1.
+            return finish(is_size ? ir_size_of(global->second->element_type)
+                                  : ir_align_of(global->second->element_type));
         }
     } else if (operand->kind == frontend::AstKind::CharLiteral) {
         // A character literal is emitted as an i32 constant and truncated only where it is
@@ -8241,23 +8331,33 @@ CIRGen::Expression CIRGen::emit_sizeof(const frontend::AstNode& expression) {
         // run-time check failed in the same build. Re-analysis is safe for a literal: its
         // type depends on the token and the language mode, not on template bindings.
         const auto literal_type = sema_.expression_type(*operand);
-        result = expression.kind == frontend::AstKind::SizeofExpression
-                     ? sema_.size_of_type(literal_type)
-                     : sema_.align_of_type(literal_type);
-    } else if (const auto analysed = sema_.cached_expression_type(*operand);
-               analysed && analysed->kind != frontend::TypeKind::Function) {
-        // The same authority for anything whose type analysis was recorded.
-        result = expression.kind == frontend::AstKind::SizeofExpression
-                     ? sema_.size_of_type(analysed)
-                     : sema_.align_of_type(analysed);
-    } else {
-        const auto value = emit_expression(*operand);
-        result = expression.kind == frontend::AstKind::SizeofExpression
-                     ? ir_size_of(value.type)
-                     : 1;
+        if (literal_type) {
+            return finish(measure(literal_type));
+        }
     }
-    const auto result_type = size_type();
-    return {module_->constant_int(result_type, static_cast<std::int64_t>(result)), result_type};
+    // sizeof/alignof are unevaluated operands: never lower the expression itself
+    // (that would run calls, assignments and increments the language forbids).
+    // Resolve its type from Sema's recorded analysis, or from the type-only
+    // front-end resolver when no cache entry exists.
+    frontend::TypePtr frontend_type;
+    if (const auto cached = sema_.cached_expression_type(*operand)) {
+        frontend_type = cached;
+    }
+    if (!frontend_type) {
+        frontend_type = expression_frontend_type(*operand);
+    }
+    if (!frontend_type) {
+        error(expression.location,
+              "cannot determine the type of the " + operation +
+                  " operand without evaluating it");
+        return finish(0);
+    }
+    if (frontend_type->kind == frontend::TypeKind::Function) {
+        error(expression.location,
+              operation + " cannot be applied to a function type");
+        return finish(0);
+    }
+    return finish(measure(frontend_type));
 }
 
 std::uint64_t CIRGen::ir_size_of(ir::TypePtr type) const {
