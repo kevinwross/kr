@@ -836,3 +836,49 @@ TEST_CASE("A comparison whose literal already fits keeps its form") {
     CHECK_MESSAGE(far.find("#100000") != std::string::npos, far);
     CHECK_MESSAGE(far.find("#99999") == std::string::npos, far);
 }
+
+TEST_CASE("a malformed .debug_info record names its input object") {
+    // L3/M-30 through the facade: the toolchain passes each Object's diagnostic
+    // name into the linker so the refusal says which input carried the bad record.
+    krc::linker::KroObject object;
+    object.target_id = 1;
+    object.pointer_width = 32;
+    object.abi_version = 1;
+    krc::linker::KroSection text;
+    text.name = ".text";
+    text.type = krc::linker::KroSectionType::Text;
+    text.flags = 0x1 | 0x4;
+    text.alignment = 4;
+    text.data = {0, 0};
+    text.size = 2;
+    object.sections.push_back(text);
+    krc::linker::KroSection debug;
+    debug.name = ".debug_info";
+    debug.type = krc::linker::KroSectionType::Debug;
+    debug.flags = 0;
+    debug.alignment = 1;
+    debug.data = {'S', ' ', 'x', ' ', 'y', 0};
+    debug.size = debug.data.size();
+    object.sections.push_back(debug);
+    krc::linker::KroSymbol start;
+    start.name = "_start";
+    start.binding = krc::linker::KroSymbolBinding::Global;
+    start.type = krc::linker::KroSymbolType::Function;
+    start.section = 0;
+    object.symbols.push_back(start);
+
+    std::vector<std::uint8_t> object_bytes;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::write_object(object, object_bytes, error), error);
+
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr32;
+    options.entry = "_start";
+    std::vector<krc::toolchain::Object> link_inputs;
+    link_inputs.push_back(krc::toolchain::Object{"bad-debug.o", object_bytes});
+    const krc::toolchain::LinkResult linked = krc::toolchain::link(link_inputs, options);
+    CHECK_FALSE(linked.ok);
+    CHECK(linked.error.find("bad-debug.o") != std::string::npos);
+    CHECK(linked.error.find("S x y") != std::string::npos);
+    CHECK(linked.error.find("source id") != std::string::npos);
+}

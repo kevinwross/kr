@@ -16,6 +16,11 @@ struct LinkOptions {
     std::uint64_t base = 0x00010000;
     std::string entry_symbol = "_start";
     std::map<std::string, std::uint64_t> section_addresses;
+    // Optional display names for the objects passed to `link_objects`, in the
+    // same order. A diagnostic about an input object (a malformed `.debug_info`
+    // record, for example) names the file when its caller supplies the name and
+    // falls back to the object's index otherwise.
+    std::vector<std::string> object_names;
     // Drop every section the entry point cannot reach, at section granularity.
     // The entry symbol and each `.init_array`/`.fini_array` are roots; a
     // relocation keeps the section of the definition it resolves to, using the

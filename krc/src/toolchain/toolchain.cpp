@@ -434,8 +434,13 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
 
     linker::LinkedImage image;
     std::string error;
-    if (!linker::link_objects(parsed, link_options(options, options.base, default_base),
-                              image, error)) {
+    linker::LinkOptions link_options_value =
+        link_options(options, options.base, default_base);
+    link_options_value.object_names.reserve(objects.size());
+    for (const auto& object : objects) {
+        link_options_value.object_names.push_back(object.name);
+    }
+    if (!linker::link_objects(parsed, link_options_value, image, error)) {
         result.error = error;
         return output;
     }

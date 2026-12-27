@@ -204,6 +204,25 @@ std::uint32_t read_little_endian(const std::vector<std::uint8_t>& data,
     return value;
 }
 
+// One `.text` object with `_start` and a `.debug_info` bridge holding `record`.
+// The bridge is not validated by read_object, so a hostile or corrupt producer can
+// put any text here; the linker must diagnose it rather than throw.
+krc::linker::KroObject make_debug_info_object(const std::string& record) {
+    using namespace krc::linker;
+    KroObject object;
+    object.target_id = 1;
+    object.pointer_width = 32;
+    object.abi_version = 1;
+    object.sections.push_back(
+        make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0}));
+    std::vector<std::uint8_t> debug(record.begin(), record.end());
+    debug.push_back(0);
+    object.sections.push_back(
+        make_section(".debug_info", KroSectionType::Debug, 0, 1, debug));
+    object.symbols.push_back(make_symbol("_start", KroSymbolBinding::Global, 0, 0));
+    return object;
+}
+
 }  // namespace
 
 TEST_CASE("linker resolves symbols and patches absolute relocations") {
@@ -1035,4 +1054,69 @@ TEST_CASE("GC keeps debug records only from the objects it retains") {
     CHECK(retained.find("keep.c") != std::string::npos);
     CHECK(retained.find("drop.c") == std::string::npos);
     CHECK(find_linked_section(collected, ".text.unused") == nullptr);
+}
+
+TEST_CASE("malformed .debug_info source ids are diagnosed, not thrown") {
+    using krc::linker::KroSectionType;
+    using krc::linker::LinkedImage;
+    using krc::linker::LinkOptions;
+
+    // L3/M-30: "S abc def" used to reach std::stoul inside the merge pass and abort
+    // the linker via std::terminate. The error names the object and the record.
+    {
+        const std::vector<krc::linker::KroObject> objects{
+            make_debug_info_object("S abc def")};
+        LinkOptions options;
+        options.base = 0x10000;
+        options.object_names = {"bad.o"};
+        LinkedImage image;
+        std::string error;
+        CHECK_FALSE(krc::linker::link_objects(objects, options, image, error));
+        CHECK(error.find("bad.o") != std::string::npos);
+        CHECK(error.find("S abc def") != std::string::npos);
+        CHECK(error.find("source id") != std::string::npos);
+    }
+    // The same guard covers the line record's source id. Without a supplied object
+    // name the index still identifies which input carried the bad record.
+    {
+        const std::vector<krc::linker::KroObject> objects{
+            make_debug_info_object("L .Lx abc 4")};
+        LinkOptions options;
+        options.base = 0x10000;
+        LinkedImage image;
+        std::string error;
+        CHECK_FALSE(krc::linker::link_objects(objects, options, image, error));
+        CHECK(error.find("object 0") != std::string::npos);
+        CHECK(error.find("L .Lx abc 4") != std::string::npos);
+    }
+    // attach_kdbg can be called directly on a linked model (its rewrite pass had a
+    // third std::stoul on the same unvalidated S record).
+    {
+        LinkedImage image;
+        image.target_id = 1;
+        image.base = 0x1000;
+        image.entry = 0x1000;
+        krc::linker::LinkedSection text;
+        text.name = ".text";
+        text.type = KroSectionType::Text;
+        text.flags = 0x1 | 0x4;
+        text.address = 0x1000;
+        text.alignment = 4;
+        text.data = {0, 0};
+        text.size = 2;
+        image.sections.push_back(text);
+        krc::linker::LinkedSection debug;
+        debug.name = ".debug_info";
+        debug.type = KroSectionType::Debug;
+        debug.flags = 0;
+        debug.address = 0;
+        debug.alignment = 1;
+        debug.data = {'S', ' ', 'a', 'b', 'c', ' ', 'd', 'e', 'f', 0};
+        debug.size = debug.data.size();
+        image.sections.push_back(debug);
+        std::string error;
+        CHECK_FALSE(krc::linker::attach_kdbg(image, error));
+        CHECK(error.find("S abc def") != std::string::npos);
+        CHECK(error.find("source id") != std::string::npos);
+    }
 }

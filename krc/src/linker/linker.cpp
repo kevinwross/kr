@@ -1,6 +1,7 @@
 #include "linker/linker.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -583,11 +584,40 @@ bool prune_exception_descriptors(std::span<const KroObject> objects, const GcPla
     return true;
 }
 
-std::string merge_debug_records(
+bool parse_debug_id(std::string_view text, std::uint32_t& value) {
+    if (text.empty()) {
+        return false;
+    }
+    value = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value, 10);
+    return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+}
+
+// A record is attacker-controlled text: quote a bounded prefix in diagnostics so
+// a malformed multi-kilobyte line does not bury the linker's message.
+std::string quoted_record(std::string_view record) {
+    constexpr std::size_t kMaxShown = 120;
+    std::string shown(record.substr(0, std::min(record.size(), kMaxShown)));
+    if (record.size() > kMaxShown) {
+        shown += "...";
+    }
+    return "'" + shown + "'";
+}
+
+std::string object_label_for(std::span<const std::string> object_names, std::size_t index) {
+    if (index < object_names.size() && !object_names[index].empty()) {
+        return "object '" + object_names[index] + "'";
+    }
+    return "object " + std::to_string(index);
+}
+
+bool merge_debug_records(
     std::span<const KroObject> objects, const std::vector<bool>& reachable,
     const std::vector<std::vector<bool>>& section_reachable, bool gc_active,
-    const std::vector<std::unordered_set<std::string>>& referenced_local_data) {
-    std::string merged;
+    const std::vector<std::unordered_set<std::string>>& referenced_local_data,
+    std::span<const std::string> object_names, std::string& merged, std::string& error) {
+    merged.clear();
+    error.clear();
     std::unordered_map<std::string, std::uint32_t> sources;
     std::vector<std::unordered_map<std::uint32_t, std::uint32_t>> remaps(objects.size());
     std::uint32_t next_source = 0;
@@ -699,8 +729,15 @@ std::string merge_debug_records(
                     } else {
                         id = found->second;
                     }
-                    const auto old_id = static_cast<std::uint32_t>(
-                        std::stoul(record.substr(2, id_end - 2)));
+                    std::uint32_t old_id = 0;
+                    if (!parse_debug_id(std::string_view(record).substr(2, id_end - 2),
+                                        old_id)) {
+                        error = object_label_for(object_names, object_index) +
+                                ": malformed .debug_info record " +
+                                quoted_record(record) +
+                                ": the source id is not a number";
+                        return false;
+                    }
                     remaps[object_index][old_id] = id;
                     merged += "S " + std::to_string(id) + " " + path;
                     merged.push_back('\0');
@@ -716,8 +753,17 @@ std::string merge_debug_records(
                         merged.push_back('\0');
                         continue;
                     }
-                    const auto old_id = static_cast<std::uint32_t>(
-                        std::stoul(record.substr(label_end + 1, id_end - label_end - 1)));
+                    std::uint32_t old_id = 0;
+                    if (!parse_debug_id(
+                            std::string_view(record).substr(label_end + 1,
+                                                            id_end - label_end - 1),
+                            old_id)) {
+                        error = object_label_for(object_names, object_index) +
+                                ": malformed .debug_info record " +
+                                quoted_record(record) +
+                                ": the source id is not a number";
+                        return false;
+                    }
                     const auto mapped = remaps[object_index].find(old_id);
                     const auto new_id = mapped == remaps[object_index].end() ? old_id
                                                                              : mapped->second;
@@ -802,7 +848,7 @@ std::string merge_debug_records(
             }
         }
     }
-    return merged;
+    return true;
 }
 
 bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& options,
@@ -946,10 +992,14 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
         static const std::vector<std::unordered_set<std::string>> no_local_data_refs;
         const auto& local_data_refs =
             gc_plan != nullptr ? gc_plan->referenced_local_data : no_local_data_refs;
-        const auto merged = merge_debug_records(objects, reachable,
-                                                section_reachable,
-                                                gc_plan != nullptr,
-                                                local_data_refs);
+        std::string merged;
+        std::string merge_error;
+        if (!merge_debug_records(objects, reachable, section_reachable,
+                                 gc_plan != nullptr, local_data_refs,
+                                 options.object_names, merged, merge_error)) {
+            error = std::move(merge_error);
+            return false;
+        }
         auto& output = sections[debug_section->second];
         output.data.assign(merged.begin(), merged.end());
         output.size = output.data.size();
@@ -1364,7 +1414,6 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
 bool attach_kdbg(LinkedImage& image, const std::string& source_root,
                  std::span<const frontend::RecordedPathMap> path_maps,
                  std::string& error) {
-    static_cast<void>(error);
     const auto debug_section =
         std::find_if(image.sections.begin(), image.sections.end(),
                      [](const LinkedSection& section) {
@@ -1868,8 +1917,14 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             if (record.rfind("S ", 0) == 0) {
                 const auto id_end = record.find(' ', 2);
                 if (id_end != std::string::npos) {
-                    const auto id = static_cast<std::uint32_t>(
-                        std::stoul(record.substr(2, id_end - 2)));
+                    std::uint32_t id = 0;
+                    if (!parse_debug_id(std::string_view(record).substr(2, id_end - 2),
+                                        id)) {
+                        error = "malformed .debug_info record " +
+                                quoted_record(record) +
+                                ": the source id is not a number";
+                        return false;
+                    }
                     for (const auto& source : kdbg.sources) {
                         if (source.id == id) {
                             record = record.substr(0, id_end + 1) + source.path;
