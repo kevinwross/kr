@@ -2810,7 +2810,6 @@ reading [../kr216-isa.md](../kr216-isa.md) or the ABI appendix:
 | `BRK` saved PC | saved PC is the faulting instruction | matches: `BRK` saves its own address; add 1 in the handler to resume after it |
 | `--break` stop status | a breakpoint is not a budget stop | the step loop's break maps through the budget path: status **124**; with an explicit `--max-steps` the budget message also prints, with the default unlimited budget it does not. Output and registers are correct |
 | `--display` values | some older docs mention `headless` and `--display=null` | the surface accepts only `auto`, `window`, `null`, as separate words; `headless` and the `=` form are usage errors |
-| Default image base | the imported `krc-user-manual.md` gives `0x100` for KR216 | `krld --help`, the target-4 linker default, shipped images, `size` and the current krc/krld user guide record `0x200` |
 | `crt0` startup | ABI appendix says `crt0` sets SP, zeroes `.bss`, passes `argc`/`argv` | `crt0` does none of those: the loader zeroes `.bss`, reset sets `SP = 0xFEF0`, and `main` is called with `R2 = R3 = 0`; `.init_array`/`.fini_array` are walked |
 | Heap | ABI appendix says first-fit free list and `sbrk` guard | `malloc` is the shared family heap: four-byte headers, 2-byte alignment, address-ordered first-fit free list with splitting and coalescing, top absorption and an O(n) `free`; `_heapwalk` reports free-list and top bytes; `free(NULL)` is safe, `calloc`/`realloc` are provided; no `sbrk`; the limit is `__heap_end = 0xE000` |
 | `enter`/`leave` masks | bits 13–15 must be zero | matches (`mask_is_legal` rejects 13–15) |
@@ -2820,6 +2819,12 @@ The `--symbols` listing and KDBG records are separate mechanisms: `--symbols`
 reads only `function` lines, while the debugger reads the full `.kdbg` payload.
 `--dump disassembly`/`dis` show the emulator's decoding; `.byte` marks a reserved
 encoding rather than a guessed mnemonic.
+
+The KR216 default image base is **`0x200`** on every current path (`krld`, `krc
+image`, `size`, and the krc/krld user guide). The Q2/H-08 review decision of
+2026-12-27 kept that effective default; the `0x100` value in the imported
+`krc-user-manual.md` was corrected to `0x200`, so the former discrepancy row was
+removed.
 
 ---
 

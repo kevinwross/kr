@@ -918,7 +918,7 @@ krld [options] objects... -o image
 | `--help`, `-h` | Print usage |
 | `--target=NAME` | Target used to assemble `.s` inputs (default `kr32`); the linked objects determine the image target |
 | `--entry=NAME` | Entry symbol (default `_start`) |
-| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x100` KR216, `0x200` KR232 |
+| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x200` KR216/KR232. The KR216 `0x200` default was confirmed by the Q2/H-08 review decision (2026-12-27); `krc image` and `krld` agree. |
 | `-o FILE` | Output image; the name is used exactly, with no suffix appended |
 | `--flat` | Write the raw image: allocated sections at their addresses, no header |
 | `--map=FILE`, `--map FILE` | Write the deterministic image map |
