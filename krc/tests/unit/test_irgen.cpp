@@ -9169,3 +9169,45 @@ int assigned() { Item item; item.value = 1; static_cast<Item&>(item).value = 9; 
     CHECK(text.find("icmp ne ptr<%Flag>") == std::string::npos);
     CHECK(text.find("ret %Item %") != std::string::npos);
 }
+
+TEST_CASE("switch diagnoses duplicate case values and multiple default labels") {
+    const auto duplicate = generate_cxx(R"SRC(
+int f(int x) {
+    switch (x) {
+    case 1: return 1;
+    case 1: return 2;
+    }
+    return 0;
+}
+)SRC");
+    CHECK(duplicate.had_errors);
+    CHECK(duplicate.verifier_error.empty());
+    CHECK(duplicate.diagnostic_text.find("duplicate case") != std::string::npos);
+
+    const auto multiple_default = generate_cxx(R"SRC(
+int f(int x) {
+    switch (x) {
+    default: return 1;
+    case 2: return 2;
+    default: return 3;
+    }
+    return 0;
+}
+)SRC");
+    CHECK(multiple_default.had_errors);
+    CHECK(multiple_default.verifier_error.empty());
+    CHECK(multiple_default.diagnostic_text.find("multiple default") !=
+          std::string::npos);
+}
+
+TEST_CASE("An unhandled promotion pair is diagnosed instead of silently stored") {
+    const auto generated = generate_cxx(R"SRC(
+struct S { int x; };
+int f() { S s; s.x = 1; int x = s; return x; }
+)SRC");
+    CHECK(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(generated.diagnostic_text.find("cannot convert") != std::string::npos);
+    CHECK(generated.diagnostic_text.find("%S") != std::string::npos);
+    CHECK(generated.diagnostic_text.find("i32") != std::string::npos);
+}

@@ -8568,6 +8568,44 @@ ir::Value* CIRGen::promote(ir::Value* value, ir::TypePtr from, ir::TypePtr to) {
     if (ir::is_pointer(from) && ir::is_integer(to)) {
         return builder_.create(ir::Opcode::PtrToInt, to, {value}, "ptrttoint");
     }
+    // A record value travels as its address in several lowering paths, and a
+    // hidden-pointer parameter names that same address; an array decays to a
+    // pointer to its element. These pairs need no instruction: return the
+    // representation that was already emitted rather than treating them as a
+    // conversion failure.
+    if (from->kind == ir::TypeKind::Struct ||
+        from->kind == ir::TypeKind::Union) {
+        if (ir::is_pointer(to)) {
+            // A record value is already an address in these lowering paths; the
+            // target's pointer type names what that address is passed as (the
+            // same record, a base/other pointer the surrounding call expects).
+            return value;
+        }
+    }
+    if (ir::is_pointer(from) && from->element &&
+        ir::same_type(to, from->element)) {
+        return value;
+    }
+    if (from->kind == ir::TypeKind::Array && ir::is_pointer(to) && to->element &&
+        from->element && ir::same_type(from->element, to->element)) {
+        return value;
+    }
+    // No conversion rule applies. Returning the value unchanged silently let a
+    // caller store one type where another was expected and surfaced only as a
+    // verifier failure after the module was built; diagnose the pair and return
+    // a placeholder of the target type so the remaining IR stays well-typed.
+    error(frontend::SourceLocation{},
+          "cannot convert value from " + ir::type_to_string(from) + " to " +
+              ir::type_to_string(to));
+    if (ir::is_integer(to)) {
+        return module_->constant_int(to, 0);
+    }
+    if (ir::is_float(to)) {
+        return module_->constant_float(to, 0.0);
+    }
+    if (ir::is_pointer(to)) {
+        return module_->constant_null(to);
+    }
     return value;
 }
 

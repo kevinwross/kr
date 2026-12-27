@@ -1580,7 +1580,10 @@ ir::TypePtr CIRGen::map_type(frontend::TypePtr type) {
             map_type(type->element), type->array_has_count ? type->array_count : 0);
         break;
     case frontend::TypeKind::Enum:
-        result = module_->types().int_type(profile_.int_bits, true);
+        // Sema decides the underlying signedness of an enum (currently signed
+        // int); map that choice instead of hardcoding signed, so an unsigned
+        // enum in the front end cannot silently acquire signed comparisons.
+        result = module_->types().int_type(profile_.int_bits, !type->is_unsigned);
         break;
     case frontend::TypeKind::Function:
         result = map_function_type(type);
