@@ -13963,6 +13963,22 @@ endif()
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_default_link_base_is_0x200
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckDefaultLinkBase.cmake)
 
+    # LNK-02 regression rows (BUILD-INT, accepted LNK-02): a single -o with
+    # multiple -c/-S inputs must be refused without output, and krc / krc image /
+    # krld share the Q5 exit-status convention. Both rows need only krc and krld.
+    add_test(NAME krc_one_output_multiple_inputs_refused
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_one_output_multiple_inputs_refused
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckOneOutputMultipleInputs.cmake)
+
+    add_test(NAME krc_exit_code_convention
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_exit_code_convention
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckExitCodeConvention.cmake)
+
     # H5: one committed listing per target, rebuilt from that target's runtime
     # source and compared byte for byte. Editing the committed listing by hand
     # fails here, which is what makes it a description of the machine rather than
