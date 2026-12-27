@@ -697,10 +697,13 @@ C++ runtime behaviour on KR216:
   is not compacted, so external fragmentation can still exhaust it; `new`
   returns null when no block fits and the program should check before using it.
 - **Global constructors** run from `.init_array` before `main` and global
-  destructors from `.fini_array` after `main`; `crt0` walks both arrays. There is
-  no `__cxa_atexit`/`atexit` implementation in the KR216 runtime, so code that
-  calls `atexit` or relies on destruction registered at run time does not get
-  that service from this runtime.
+  destructors from `.fini_array` after `main`; `crt0` walks both arrays and then
+  calls `__krc_run_atexit` on a return from `main`. `atexit`, `exit`, `_Exit`,
+  `abort`, `at_quick_exit` and `quick_exit` are provided by the runtime;
+  `_Exit`/`abort` skip handlers and `quick_exit` runs only its own handlers.
+  There is still no `__cxa_atexit`/`__cxa_guard_*` implementation, so C++
+  runtime destructor registration and function-local static guards are not
+  provided.
 - **RTTI and exceptions** use the table layouts and landing-pad state in §9.6.
   A program that throws links `eh.s`; without it the throw helpers are undefined.
   An uncaught exception exits with status **134**.
@@ -779,13 +782,15 @@ argument, and a trailing bare `%` prints one `%`. Projects that omit a `printf`
 selection receive `printf-standard`.
 
 The shared headers declare more than the KR216 runtime implements. In particular
-`strcat`, `strdup`, `strncpy`, `strstr`, `qsort`, `bsearch`,
-`exit`, `abort`, `atexit`, `strtol`, the math functions in `<math.h>` (`fabs`,
-`fmin`, `fmax`, `sqrt`, `floor`, `ceil`) and most of `<string.h>`'s other
-functions are declared but not defined by the KR216 runtime; a program that
-references them fails to link. In `<stdio.h>`, `remove`/`rename`, `tmpfile`,
-`freopen`, `tmpnam`, `getline`/`getdelim`, `perror` and the `scanf` family remain
-declared but not defined.
+`qsort`, `bsearch`, `strtol`/`strtoul`/`atoll`/`strtoll`/`strtoull`, `atoi`/
+`atol`/`strtod`, the math functions in `<math.h>` (`fabs`, `fmin`, `fmax`,
+`sqrt`, `floor`, `ceil`) and the `scanf` family are declared but not defined by
+the KR216 runtime; a program that references them fails to link. In
+`<stdio.h>`, `remove`/`rename`, `tmpfile`, `freopen`, `tmpnam` and `perror`
+remain declared but not defined. The string/memory helpers (`strcat`,
+`strdup`, `strncpy`, `strstr` and their siblings), `exit`/`_Exit`/`abort`/
+`atexit`/`quick_exit`/`at_quick_exit`, `getline`/`getdelim` and
+`__krc_assert_fail` (used by `<assert.h>`) are implemented.
 
 ---
 
@@ -1560,9 +1565,10 @@ the program never reaches it.
   returns to the bump cursor. `_heapwalk` reports the free list and the top
   region. `new` lowers to `malloc` and `delete` to `free`; there is no separate
   `operator new` in the KR216 runtime.
-- There is no `__cxa_atexit`/`atexit` implementation; global destructors run
-  from `.fini_array`, which `crt0` walks. A runtime registration made through
-  `atexit` is not provided by this runtime.
+- `atexit`/`exit`/`_Exit`/`abort`/`quick_exit`/`at_quick_exit` are implemented by
+  `libc.c` (fixed 32-entry and 16-entry registries); `crt0` runs the atexit
+  handlers on a return from `main`. There is no `__cxa_atexit`
+  implementation; global destructors run from `.fini_array`, which `crt0` walks.
 - Function-local statics and their guards follow the shared front end; the
   KR216 runtime does not define `__cxa_guard_acquire`/`__cxa_guard_release`, so
   do not rely on the ABI appendix's guard wording for this target (§16).
@@ -2713,9 +2719,11 @@ runs it.
   descriptor; `fread`/`fwrite`, the character and line functions, the seek/tell
   pair, `fgetpos`/`fsetpos`, the error/eof flags, `fileno` and the no-op
   buffering calls use it. `fprintf`/`vfprintf` write a real `FILE` through its
-  descriptor; `dprintf`/`vdprintf` write a descriptor directly. `remove`,
-  `rename`, `tmpfile`, `freopen`, `tmpnam`, `getline`/`getdelim`, `perror` and
-  the `scanf` family are not defined.
+  descriptor; `dprintf`/`vdprintf` write a descriptor directly. `getline` and
+  `getdelim` are defined. `remove`, `rename`, `tmpfile`, `freopen`, `tmpnam`,
+  `perror` and the `scanf` family are not defined; `tmpfile`/`tmpnam`/`freopen`
+  remain deferred because the host file API has no unlink, so `tmpfile` cannot
+  honour delete-on-close.
 - **Density/code-size history.** The plan's G2 goal is at most 2.5 bytes per
   static instruction on compiled C++. The last recorded corpus measurement was
   **2.57** at `-O1` (2.53 without branch-relaxation overhead, 2.47 at `-O0`),
@@ -2744,16 +2752,20 @@ runs it.
   conversion is printed literally. A null `FILE*` (`stdin`/`stdout`/`stderr`)
   is the display/line-editor handle; a `FILE*` from `fopen`/`fdopen` is a file
   descriptor wrapper.
-- **Shared headers over-declare the runtime.** `strcat`, `strdup`, `strncpy`,
-  `strstr`, `qsort`, `bsearch`, `exit`, `abort`, `atexit`,
-  `strtol`, the `<math.h>` functions and most of `<string.h>` are declared but
-  not defined by the KR216 runtime; referencing them fails at link. The compiler
+- **Shared headers over-declare the runtime.** `qsort`, `bsearch`,
+  `strtol`/`strtoul`/`atoll`/`strtoll`/`strtoull`, `atoi`/`atol`/`strtod`, the
+  `<math.h>` functions, `remove`/`rename`, `tmpfile`/`tmpnam`/`freopen`,
+  `perror` and the `scanf` family are declared but not defined by the KR216
+  runtime; referencing them fails at link. The string/memory helpers and the
+  `exit`/`atexit`/`quick_exit`/`getline` family are now defined (see §4.5). The compiler
   headers and the runtime's six objects (with one selected printf source) are the
   contract.
-- **No `__cxa_atexit`/`atexit` and no guard runtime.** Global destructors run
-  from `.fini_array`; the runtime has no `__cxa_atexit`/`__cxa_guard_*`
-  implementation. The ABI appendix's wording about `atexit` and function-local
-  static guards does not describe this runtime's shipped support.
+- **No `__cxa_atexit` and no guard runtime.** Global destructors run from
+  `.fini_array` and C `atexit`/`quick_exit` are implemented, but the runtime has
+  no `__cxa_atexit`/`__cxa_guard_*` implementation; C++ runtime destructor
+  registration and function-local static guards are not provided. The ABI
+  appendix's wording about `atexit` and function-local static guards does not
+  describe this runtime's shipped support.
 
 ### 16.3 Architecture and C++ limits
 
@@ -2904,5 +2916,7 @@ descriptors; `fread`/`fwrite`, `fseek`/`ftell`, `fgets`/`fputs`, the character
 functions, `ungetc`, the EOF/error flags, `fgetpos`/`fsetpos`, `fileno` and
 no-op buffering calls are defined. `fprintf`/`vfprintf` write the display for
 the null `stdout`/`stderr` handles and write a real `FILE`'s descriptor
-otherwise. `remove`, `rename`, `tmpfile`, `freopen`, `tmpnam`, `getline`,
-`getdelim`, `perror` and the `scanf` family remain undefined.
+otherwise. `getline` and `getdelim` are defined. `remove`, `rename`, `tmpfile`,
+`freopen`, `tmpnam`, `perror` and the `scanf` family remain undefined
+(`tmpfile`/`tmpnam`/`freopen` are deferred: the host file API has no unlink, so
+`tmpfile` cannot honour delete-on-close).

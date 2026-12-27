@@ -605,7 +605,7 @@ typedef struct {
 } kr232_event;
 
 int input_poll(kr232_event *event);   /* 1 when an event was popped, 0 when empty */
-int input_pending(void);              /* 1 when at least one event waits */
+int input_pending(void);              /* the number of queued events */
 ```
 
 The struct is the packed event word byte for byte, so a guest can copy a word and cast.

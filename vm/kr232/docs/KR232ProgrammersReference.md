@@ -3552,9 +3552,9 @@ ISA's deferred list is §16 of [kr232-isa.md](../kr232-isa.md), and the ABI's is
   `gfx.c` (about 15 million steps to clear 800×600); the host `FILL_RECT` path is
   used by `gfx_user.c` for user mode. The blitter moves bytes, not rectangles;
   `FILL_RECT` owns geometry.
-- **Kernel `input_pending` returns the raw page 6 `STATUS` word** (count in bits
-  8–15), while the user wrapper returns the count. `--keyboard-input` sets
-  scancode 0; there is no scancode table.
+- **Kernel-mode `input_pending` returns the queued event count** (the page 6
+  `STATUS` count byte in bits 8–15), matching `SYS 24` and the user wrapper.
+  `--keyboard-input` sets scancode 0; there is no scancode table.
 - **The blitter's range test is not a backing test.** A descriptor that names
   the unbacked gap passes the range check and then sets `ERROR`, possibly after
   moving bytes. Validate ranges against RAM/aperture for an atomic command.
@@ -3842,8 +3842,8 @@ reserved cases set.
   The terminal does not mirror to the console. `SYS 4 debug_write` writes to
   host stderr directly and is not the console page.
 - The package headers are the shipped API; `kr232-devices.md` §11's planning
-  sketch is not. Kernel `input_pending` returns the raw page 6 `STATUS` word;
-  the user wrapper returns the count. Kernel `gfx_clear`/`gfx_fill_rect` are
+  sketch is not. Kernel-mode `input_pending` returns the queued event count,
+  matching `SYS 24` and the user wrapper. Kernel `gfx_clear`/`gfx_fill_rect` are
   pixel loops; user `gfx_fill_rect` is one host command. `gfx_present` and
   `fb_flip` flip only.
 - The sample kernel's `write`/`read` validate the whole data range against

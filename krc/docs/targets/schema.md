@@ -1,6 +1,6 @@
 # Target descriptor schema (v2)
 
-**Status:** Frozen — schema v1 on 2026-11-09 ([ADR 0002](../decisions/0002-target-descriptor-schema-freeze.md)); v2 adds the `this_register` and `sret_register` ABI fields ([ADR 0053](../decisions/0053-kr216-target-profile.md)). Revised 2026-11-27 to describe the implemented record (documentation audit A14).
+**Status:** Frozen — schema v1 on 2026-11-09 ([ADR 0002](../decisions/0002-target-descriptor-schema-freeze.md)); v2 adds the `this_register` and `sret_register` ABI fields ([ADR 0053](../decisions/0053-kr216-target-profile.md)). Revised 2026-11-27 to describe the implemented record (documentation audit A14); revised 2026-12-27 to record kr232's unset `this_register`.
 
 **Schema version:** 2
 
@@ -46,7 +46,7 @@ The register file and calling convention live beside the backend, not in the pro
 | Field | Meaning |
 |---|---|
 | argument and return registers | Integer and FP locations, in order. |
-| `this_register` | Register carrying C++ `this` at member-call entry. `kr232_descriptor` records `10`; no backend reads it, so `this` travels as argument 0 (audit A4). |
+| `this_register` | Register carrying C++ `this` at member-call entry; `kInvalidRegister` (`0xFF`) means no dedicated register. `kr232_descriptor` records `kInvalidRegister`: the KR232 ABI passes `this` as argument 0 in `R2`, and `R10` is an ordinary callee-saved value register. |
 | `sret_register` | Register the caller loads with a memory-class aggregate's destination before a call; invalid means a hidden stack argument. |
 | `stack_alignment` | Public call-boundary alignment in bytes. |
 | `aggregate_rules` | The profile value above, restated for the backend. |
