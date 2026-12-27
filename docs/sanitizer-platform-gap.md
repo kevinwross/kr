@@ -3,7 +3,8 @@
 **Date:** 2026-12-27
 **Owner:** `build-review-impl` (BUILD-02)
 **Disposition:** DOC / NO-CODE — the Linux/Clang `linux-sanitize` row remains
-the sanitizer gate; MSVC x64 ASan is not provisioned on the dev host.
+the sanitizer gate; MSVC x64 ASan is not provisioned on the dev host. The lead
+confirmed this DOC/NO-CODE disposition on 2026-12-27.
 
 ## Finding
 

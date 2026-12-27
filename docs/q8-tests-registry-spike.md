@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-27
 **Owner:** `build-review-impl` (BUILD-02)
-**Status:** spike result and recommendation; no refactor performed, as the plan
-requires a lead decision for Q8
+**Status:** decided — the lead confirmed **defer** on 2026-12-27: keep the
+registry hand-maintained for this review, record the Q8 deferral and schedule
+the split/generator as a separate follow-up task. No refactor was performed.
 
 ## Question
 
@@ -64,6 +65,8 @@ No code or `tests/CMakeLists.txt` structure change was made under this spike.
 
 ## Decision requested from the lead
 
-Confirm defer (default) or schedule a separate task with a dedicated window.
-Record the chosen option in the review decision record; this file can then be
-referenced by the follow-up.
+**Decision (lead, 2026-12-27): defer confirmed.** Keep the options and
+measurements here as the record; schedule a separate task with a dedicated
+window if the split/generator cleanup is taken up. Do not refactor
+`krc/tests/CMakeLists.txt` structure during the review. The `WILL_FAIL` sweep is
+recorded as a separate test-strengthening follow-up, not part of BUILD-02.

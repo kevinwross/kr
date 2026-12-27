@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-27
 **Owner:** `build-review-impl` (BUILD-02)
-**Status:** proposal only — `krc/implementation.md` is lead-owned and was not
-edited
+**Status:** acknowledged by the lead on 2026-12-27 as a lead-owned follow-up
+for later; proposal only — `krc/implementation.md` is lead-owned and was not
+edited in BUILD-02.
 **Related:** DGX Medium "`implementation.md` is a 1.85 MB tracker with hundreds
 of duplicated gate-log sections"; plan §6.6 BUILD-02.
 
@@ -72,3 +73,9 @@ a 9.7k-line move during the review would conflict with them and obscure the
 code diffs. The review's integration step should record new evidence in a
 single section and leave the historical move to a separate task once the
 streams settle. No tracker content was changed in BUILD-02.
+
+## Record
+
+The lead acknowledged this proposal on 2026-12-27 as a lead-owned follow-up to
+be scheduled later. `krc/implementation.md` was not modified; the review
+integration remains the only writer for the tracker during this batch.
