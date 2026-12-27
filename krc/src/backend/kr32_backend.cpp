@@ -492,6 +492,25 @@ std::string condition_for(ir::ICmpPredicate predicate) {
     return "JMP";
 }
 
+// A signed 64-bit comparison reduces to an unsigned comparison of the low words
+// when the high words are equal: the sign bit of the low word is a magnitude bit
+// of the 64-bit value. Eq and Ne are already sign-independent, and an unsigned
+// predicate stays unsigned.
+ir::ICmpPredicate unsigned_equivalent(ir::ICmpPredicate predicate) {
+    switch (predicate) {
+    case ir::ICmpPredicate::Sgt:
+        return ir::ICmpPredicate::Ugt;
+    case ir::ICmpPredicate::Sge:
+        return ir::ICmpPredicate::Uge;
+    case ir::ICmpPredicate::Slt:
+        return ir::ICmpPredicate::Ult;
+    case ir::ICmpPredicate::Sle:
+        return ir::ICmpPredicate::Ule;
+    default:
+        return predicate;
+    }
+}
+
 // The predicate that is true exactly when `predicate` is false. A branch whose
 // true successor is the fall-through block tests the other edge instead of jumping
 // over the fall-through: the same decision, with one branch instead of two.
@@ -1586,8 +1605,9 @@ void Kr32Backend::emit_wide_binary(std::string& out, const ir::Function& functio
     store_wide(out, function, layout, instruction);
 }
 
-// Compares the high words first; only an equal high word defers to the low
-// word, which keeps the signedness of the predicate on both halves.
+// Compares the high words first under the signed predicate; when they are equal,
+// the low word decides under the unsigned equivalent, since the high equal words
+// make the low word's top bit a magnitude bit rather than a sign bit.
 void Kr32Backend::emit_wide_icmp(std::string& out, const ir::Function& function,
                                  const FrameLayout& layout,
                                  const ir::Instruction& instruction) const {
@@ -1602,6 +1622,9 @@ void Kr32Backend::emit_wide_icmp(std::string& out, const ir::Function& function,
     const auto done_label = stem + ".done";
     const auto condition = condition_for(instruction.icmp_predicate);
     const auto inverse = condition_for(inverted_predicate(instruction.icmp_predicate));
+    const auto low_predicate = unsigned_equivalent(instruction.icmp_predicate);
+    const auto low_condition = condition_for(low_predicate);
+    const auto low_inverse = condition_for(inverted_predicate(low_predicate));
     out += "        MOV R4, #0\n";
     out += "        CMP R1, R3\n";
     if (machine::mnemonic_to_opcode(condition) &&
@@ -1612,7 +1635,7 @@ void Kr32Backend::emit_wide_icmp(std::string& out, const ir::Function& function,
         out += "        JNZ " + high_label + "\n";
         out += low_label + ":\n";
         out += "        CMP R0, R2\n";
-        out += "        " + inverse + " " + done_label + "\n";
+        out += "        " + low_inverse + " " + done_label + "\n";
         out += "        MOV R4, #1\n";
         out += "        JMP " + done_label + "\n";
         out += high_label + ":\n";
@@ -1628,7 +1651,7 @@ void Kr32Backend::emit_wide_icmp(std::string& out, const ir::Function& function,
     out += "        JMP " + done_label + "\n";
     out += low_label + ":\n";
     out += "        CMP R0, R2\n";
-    out += "        " + condition + " " + true_label + "\n";
+    out += "        " + low_condition + " " + true_label + "\n";
     out += "        JMP " + done_label + "\n";
     out += true_label + ":\n";
     out += "        MOV R4, #1\n";

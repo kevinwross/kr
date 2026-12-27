@@ -8026,6 +8026,55 @@ int probe() {
     CHECK(generated.verifier_error.empty());
 }
 
+TEST_CASE("KR32 wide signed compares use an unsigned predicate on the low word") {
+    // When the high words are equal, a signed 64-bit comparison reduces to an
+    // unsigned comparison of the low words: with a = 0x0000000080000000 and
+    // b = 0x0000000000000001 the high words tie, and a > b is true, while a
+    // signed low-word compare reads 0x80000000 as -2147483648 and answers false.
+    const auto generated = generate(R"SRC(
+int sgt64(long long a, long long b) { if (a > b) return 1; return 0; }
+int sge64(long long a, long long b) { if (a >= b) return 1; return 0; }
+int slt64(long long a, long long b) { if (a < b) return 1; return 0; }
+int sle64(long long a, long long b) { if (a <= b) return 1; return 0; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+
+    struct WideCase {
+        const char* name;
+        const char* high_signed;  // the high-word predicate stays signed
+        const char* low_unsigned; // the low-word predicate must be unsigned
+        const char* low_signed;   // the old, wrong low-word predicate
+    };
+    for (const auto& item : {WideCase{"sgt64", "JLE", "JLS", "JLE"},
+                             WideCase{"sge64", "JLT", "JCC", "JLT"},
+                             WideCase{"slt64", "JGE", "JCS", "JGE"},
+                             WideCase{"sle64", "JGT", "JHI", "JGT"}}) {
+        const auto low_anchor = assembly->find("\n.L" + std::string(item.name) + ".icmp64.");
+        REQUIRE(low_anchor != std::string::npos);
+        const auto at = low_anchor + 1;
+        const auto low_at = assembly->find(".low:", at);
+        REQUIRE(low_at != std::string::npos);
+        const std::string stem = assembly->substr(at, low_at - at);
+        const auto high = stem + ".high:\n        " + item.high_signed + " " +
+                          stem + ".done";
+        CHECK(assembly->find(high) != std::string::npos);
+        const auto low = stem + ".low:\n        CMP R0, R2\n        " +
+                         item.low_unsigned + " " + stem + ".done";
+        CHECK(assembly->find(low) != std::string::npos);
+        CHECK(assembly->find("CMP R0, R2\n        " + std::string(item.low_signed)) ==
+              std::string::npos);
+    }
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {
