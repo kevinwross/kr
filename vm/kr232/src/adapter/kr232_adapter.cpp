@@ -161,8 +161,9 @@ private:
 
 // One allocated section record of a `K232` container (ADR 0058). The loader has
 // already validated the container; this reads only the facts the memory summary
-// needs. The type uses the object format's section kind: 1 Text, 2 Rodata,
-// 3 Data, 4 Bss.
+// needs. A conforming record has type 1 (progbits) or 8 (nobits); images written
+// before that mapping was fixed carry the KRO section kind instead (1 Text,
+// 2 Rodata, 3 Data, 4 Bss), which the flags below still classify.
 struct LoadedSection {
     std::string name;
     std::uint32_t base = 0;
@@ -234,10 +235,12 @@ struct SpanGroup {
     std::uint64_t used = 0;
 };
 
-// Groups the image's allocated sections by the kind their record gives them. A
-// section is code when it is executable or a Text section (the reset vector is
-// the latter), BSS when its kind says so, initialized data when writable, and
-// read-only data otherwise.
+// Groups the image's allocated sections by the flags and record type. A section
+// is code when it is executable or the reset vector (allocated, not executable,
+// but it holds the boot entry), BSS when its type is nobits (8) or the legacy KRO
+// BSS kind (4), initialized data when writable, and read-only data otherwise.
+// Type 1 is progbits, not "Text": `.rodata` and `.data` are type 1 too and must
+// not fall into code.
 void append_section_spans(std::vector<MemorySpan>& spans,
                           const std::vector<LoadedSection>& sections,
                           std::string_view prefix) {
@@ -249,9 +252,9 @@ void append_section_spans(std::vector<MemorySpan>& spans,
     };
     for (const LoadedSection& section : sections) {
         SpanGroup* group = nullptr;
-        if ((section.flags & 0x0004u) != 0 || section.type == 1) {
+        if ((section.flags & 0x0004u) != 0 || section.name == ".reset") {
             group = &groups[0];
-        } else if (section.type == 4) {
+        } else if (section.type == 8 || section.type == 4) {
             group = &groups[3];
         } else if ((section.flags & 0x0002u) != 0) {
             group = &groups[2];

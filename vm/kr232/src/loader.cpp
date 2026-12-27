@@ -1,5 +1,6 @@
 #include <kr232/loader.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -64,6 +65,21 @@ std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
 
 constexpr std::uint32_t kHeaderSize = 64;
 constexpr std::uint32_t kSectionRecordSize = 32;
+constexpr std::uint16_t kTypeNobits = 8;
+
+// Zero a validated nobits range in bounded chunks: a .bss may be most of RAM,
+// and the loader must not allocate a second buffer that size just to fill it.
+void zero_range(Memory& memory, std::uint32_t address, std::uint32_t size) {
+    static const std::vector<std::uint8_t> zeros(0x1000, 0);
+    std::uint64_t done = 0;
+    while (done < size) {
+        const auto count = static_cast<std::size_t>(
+            std::min<std::uint64_t>(zeros.size(), static_cast<std::uint64_t>(size) - done));
+        (void)memory.load(static_cast<std::uint32_t>(address + done),
+                          std::span<const std::uint8_t>(zeros.data(), count));
+        done += count;
+    }
+}
 
 }  // namespace
 
@@ -134,6 +150,7 @@ LoadOutcome load_k232(Machine& machine, std::span<const std::uint8_t> image) {
         const std::uint32_t address = read32(image, at + 8);
         const std::uint32_t offset = read32(image, at + 12);
         const std::uint32_t size = read32(image, at + 16);
+        const std::uint16_t type = read16(image, at + 4);
         const std::uint16_t flags = read16(image, at + 6);
         if ((flags & 0x0001u) == 0) {
             continue;  // unallocated, such as debug data
@@ -142,7 +159,12 @@ LoadOutcome load_k232(Machine& machine, std::span<const std::uint8_t> image) {
             outcome.error = "a section leaves the image's half of the memory map";
             return outcome;
         }
-        if (static_cast<std::uint64_t>(offset) + size > image.size()) {
+        // A nobits section (ADR 0058: type 8) declares an in-memory extent and
+        // has no payload, so its offset/size are not a file range. Everything
+        // else in an allocated section is payload bytes; older images recorded
+        // the KRO type numbers (2/3) there, so only type 8 is special.
+        if (type != kTypeNobits &&
+            static_cast<std::uint64_t>(offset) + size > image.size()) {
             outcome.error = "a section payload runs past the image";
             return outcome;
         }
@@ -153,8 +175,13 @@ LoadOutcome load_k232(Machine& machine, std::span<const std::uint8_t> image) {
         const std::uint32_t address = read32(image, at + 8);
         const std::uint32_t offset = read32(image, at + 12);
         const std::uint32_t size = read32(image, at + 16);
+        const std::uint16_t type = read16(image, at + 4);
         const std::uint16_t flags = read16(image, at + 6);
         if ((flags & 0x0001u) == 0 || size == 0) {
+            continue;
+        }
+        if (type == kTypeNobits) {
+            zero_range(machine.memory(), address, size);
             continue;
         }
         (void)machine.memory().load(address, image.subspan(offset, size));

@@ -115,6 +115,63 @@ std::vector<std::uint8_t> make_container(std::uint32_t entry, std::uint16_t targ
     return image;
 }
 
+// A minimal `.kr232` with a progbits `.text` at 0x0200 and a nobits `.bss` at
+// `bss_address` of `bss_size` bytes with no payload (ADR 0058: type 8). Layout:
+// 64-byte header, the one text payload byte at 64, the two-record table at 65,
+// the string table (".text\0.bss\0") at 129, 140 bytes total.
+std::vector<std::uint8_t> make_container_with_bss(std::uint32_t bss_address,
+                                                  std::uint32_t bss_size) {
+    std::vector<std::uint8_t> image(140, 0);
+    const auto put16 = [&](std::size_t at, std::uint16_t value) {
+        image[at] = static_cast<std::uint8_t>(value & 0xFF);
+        image[at + 1] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+    };
+    const auto put32 = [&](std::size_t at, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            image[at + shift / 8] =
+                static_cast<std::uint8_t>((value >> shift) & 0xFF);
+        }
+    };
+    image[0] = 'K';
+    image[1] = '2';
+    image[2] = '3';
+    image[3] = '2';
+    put16(4, 1);       // container version
+    put16(6, 2);       // kind executable
+    put32(12, 64);     // header size
+    put32(16, 0x0200); // entry, inside .text
+    put16(20, 3);      // ABI version
+    put16(22, 2);      // two sections
+    put16(24, 5);      // target id
+    put32(28, 0);      // kernel base
+    put32(32, 65);     // section table
+    put32(36, 129);    // string table
+    put32(40, 11);     // string table size
+    put32(44, 140);    // file size
+    put32(48, 0);      // CRC absent
+    image[64] = 0x71;  // nop
+    // .text: name 0, progbits, alloc|execute, address 0x0200, payload at 64.
+    put16(65 + 4, 1);
+    put16(65 + 6, 5);
+    put32(65 + 8, 0x0200);
+    put32(65 + 12, 64);
+    put32(65 + 16, 1);
+    put16(65 + 20, 4);
+    // .bss: name 6, nobits, alloc|write, no payload, extent bss_size.
+    put32(97 + 0, 6);
+    put16(97 + 4, 8);
+    put16(97 + 6, 3);
+    put32(97 + 8, bss_address);
+    put32(97 + 12, 0);
+    put32(97 + 16, bss_size);
+    put16(97 + 20, 4);
+    constexpr char kNames[] = ".text\0.bss\0";
+    for (std::size_t i = 0; i < 11; ++i) {
+        image[129 + i] = static_cast<std::uint8_t>(kNames[i]);
+    }
+    return image;
+}
+
 }  // namespace
 
 TEST_CASE(a_k232_container_loads_its_section_and_entry) {
@@ -166,4 +223,37 @@ TEST_CASE(load_image_dispatches_on_the_magic) {
     const std::uint8_t flat[] = {0x71};
     CHECK(kr232::load_image(flat_machine, flat, 0x1000).ok);
     CHECK(flat_machine.pc() == 0x1000u);
+}
+
+TEST_CASE(a_k232_nobits_section_is_zeroed_without_a_file_payload) {
+    kr232::Machine machine(0x10000);
+    const auto image = make_container_with_bss(0x0300, 0x20);
+    // Dirty the whole range and one byte on either side: the zeroing must come
+    // from the loader and must cover exactly the declared extent.
+    const std::uint8_t dirty[] = {0xAA, 0xBB, 0xCC, 0xDD};
+    CHECK(machine.memory().load(0x02FC, std::span<const std::uint8_t>(dirty, 4)));
+    CHECK(machine.memory().load(0x0300, std::span<const std::uint8_t>(dirty, 4)));
+    CHECK(machine.memory().load(0x031C, std::span<const std::uint8_t>(dirty, 4)));
+    CHECK(machine.memory().load(0x0320, std::span<const std::uint8_t>(dirty, 4)));
+
+    const auto outcome = kr232::load_k232(machine, image);
+    CHECK(outcome.ok);
+    CHECK(outcome.entry == 0x0200u);
+    std::uint8_t byte = 0xFF;
+    CHECK(machine.memory().read8(0x0300, byte) == kr232::Access::Ok);
+    CHECK(byte == 0);
+    byte = 0xFF;
+    CHECK(machine.memory().read8(0x031F, byte) == kr232::Access::Ok);
+    CHECK(byte == 0);
+    // The neighbouring bytes are untouched.
+    byte = 0;
+    CHECK(machine.memory().read8(0x02FF, byte) == kr232::Access::Ok);
+    CHECK(byte == 0xDD);
+    byte = 0;
+    CHECK(machine.memory().read8(0x0320, byte) == kr232::Access::Ok);
+    CHECK(byte == 0xAA);
+    // The progbits payload still loaded at its own address.
+    byte = 0;
+    CHECK(machine.memory().read8(0x0200, byte) == kr232::Access::Ok);
+    CHECK(byte == 0x71);
 }

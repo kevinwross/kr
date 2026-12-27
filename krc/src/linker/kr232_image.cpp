@@ -17,6 +17,8 @@ constexpr std::uint16_t kKindExecutable = 2;
 constexpr std::uint16_t kTargetId = 5;
 constexpr std::uint16_t kAbiVersion = 3;
 constexpr std::uint32_t kFlagDebug = 1;
+constexpr std::uint16_t kTypeProgbits = 1;
+constexpr std::uint16_t kTypeNobits = 8;
 
 void put32(std::vector<std::uint8_t>& out, std::size_t at, std::uint32_t value) {
     out[at] = static_cast<std::uint8_t>(value & 0xFF);
@@ -31,6 +33,12 @@ void put16(std::vector<std::uint8_t>& out, std::size_t at, std::uint16_t value) 
 }
 
 bool is_power_of_two(std::uint16_t value) { return value != 0 && (value & (value - 1)) == 0; }
+
+bool is_nobits(const Kr232Section& section) { return section.type == kTypeNobits; }
+
+std::uint64_t section_extent(const Kr232Section& section) {
+    return is_nobits(section) ? section.size : section.data.size();
+}
 
 }  // namespace
 
@@ -87,15 +95,40 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
             error = "a section alignment is not a power of two";
             return false;
         }
+        if (section.type != kTypeProgbits && section.type != kTypeNobits) {
+            error = "section '" + section.name + "' has type " +
+                    std::to_string(section.type) +
+                    "; the container records 1 (progbits) or 8 (nobits)";
+            return false;
+        }
+        if (is_nobits(section) && !section.data.empty()) {
+            error = "nobits section '" + section.name + "' carries payload bytes";
+            return false;
+        }
+        if (!is_nobits(section) && section.size != 0 &&
+            section.size != section.data.size()) {
+            error = "progbits section '" + section.name +
+                    "' has a size that does not match its payload";
+            return false;
+        }
+        const std::uint64_t extent = section_extent(section);
+        if (extent > 0xFFFFFFFFu) {
+            error = "section '" + section.name +
+                    "' is too large for the 32-bit size field";
+            return false;
+        }
         if ((section.flags & 0x0001u) == 0) {
             continue;  // unallocated, such as a debug section
         }
         const std::uint64_t start = section.address;
-        const std::uint64_t end = start + section.data.size();
-        if (start < low || end > high) {
+        // A nobits section's extent is its `size`, not the (empty) payload. Bounding
+        // the extent against the remaining window also catches a start+extent wrap
+        // that a single sum check would miss.
+        if (start < low || start > high || extent > high - start) {
             error = "a section leaves the image's half of the memory map";
             return false;
         }
+        const std::uint64_t end = start + extent;
         allocated.push_back(
             Placed{start, end, section.name, section.flags, static_cast<int>(section.type)});
         if ((section.flags & 4u) != 0 && image.entry >= start && image.entry < end) {
@@ -134,6 +167,10 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
     std::vector<std::uint32_t> file_offsets;
     std::uint32_t cursor = kHeaderSize;
     for (const Kr232Section& section : sections) {
+        if (is_nobits(section)) {
+            file_offsets.push_back(0);  // nobits has no payload to place
+            continue;
+        }
         file_offsets.push_back(cursor);
         cursor += static_cast<std::uint32_t>(section.data.size());
     }
@@ -171,7 +208,7 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
         put16(out, at + 6, section.flags);
         put32(out, at + 8, section.address);
         put32(out, at + 12, file_offsets[i]);
-        put32(out, at + 16, static_cast<std::uint32_t>(section.data.size()));
+        put32(out, at + 16, static_cast<std::uint32_t>(section_extent(section)));
         put16(out, at + 20, section.alignment);
     }
     std::copy(strings.begin(), strings.end(), out.begin() + strings_offset);
@@ -191,12 +228,64 @@ bool write_kr232_container(const LinkedImage& linked, std::vector<std::uint8_t>&
     for (const LinkedSection& section : linked.sections) {
         Kr232Section out_section;
         out_section.name = section.name;
-        out_section.type = static_cast<std::uint16_t>(section.type);
-        out_section.flags = section.flags;
         out_section.address = static_cast<std::uint32_t>(section.address);
         out_section.alignment = static_cast<std::uint16_t>(section.alignment);
-        out_section.data = section.data;
-        if ((section.flags & 8u) != 0) {
+        // The KRO type is not the container type: a `.data` section is KRO type 3
+        // but a progbits (1) record, and `.bss` (KRO 4) is the nobits (8) record.
+        // The writer previously copied the KRO number into the field, so `.data`
+        // read as type 3, `.kdbg` (KRO Debug 8) read as nobits, and the container
+        // flags were the linker's own rather than the type's. Derive both here the
+        // way the kr216 writer does.
+        switch (section.type) {
+        case KroSectionType::None:
+            // A hand-built kr232 Program can leave the KRO type unset (the
+            // Section default). Keep those objects linkable: the flags still say
+            // what the section is, so an allocated write-only extent with no
+            // payload becomes nobits and everything else is progbits with the
+            // input flags.
+            out_section.type = ((section.flags & 0x1u) != 0 &&
+                                (section.flags & 0x2u) != 0 &&
+                                (section.flags & 0x4u) == 0 && section.data.empty())
+                                   ? kTypeNobits
+                                   : kTypeProgbits;
+            out_section.flags = section.flags;
+            if (is_nobits(out_section)) {
+                out_section.size = section.size;
+            }
+            break;
+        case KroSectionType::Text:
+            out_section.type = kTypeProgbits;
+            out_section.flags = 0x1 | 0x4;
+            break;
+        case KroSectionType::Rodata:
+            out_section.type = kTypeProgbits;
+            out_section.flags = 0x1;
+            break;
+        case KroSectionType::Data:
+        case KroSectionType::InitArray:
+        case KroSectionType::FiniArray:
+        case KroSectionType::Other:
+            out_section.type = kTypeProgbits;
+            out_section.flags = 0x1 | 0x2;
+            break;
+        case KroSectionType::Bss:
+            out_section.type = kTypeNobits;
+            out_section.flags = 0x1 | 0x2;
+            out_section.size = section.size;
+            break;
+        case KroSectionType::Debug:
+            out_section.type = kTypeProgbits;
+            out_section.flags = 0x8;
+            out_section.address = 0;
+            break;
+        default:
+            error = "kr232 section '" + section.name + "' has an unsupported type";
+            return false;
+        }
+        if (!is_nobits(out_section)) {
+            out_section.data = section.data;
+        }
+        if ((out_section.flags & 0x8u) != 0) {
             image.debug_present = true;
         }
         image.sections.push_back(std::move(out_section));

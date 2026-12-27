@@ -17,6 +17,11 @@ struct Kr232Section {
     std::uint32_t address = 0;
     std::uint16_t alignment = 4;
     std::vector<std::uint8_t> data;
+    // The in-memory extent of a nobits section, which has no payload bytes. A
+    // progbits section's extent is `data.size()`; its `size` must be zero or
+    // equal to that. Zero lets the aggregate initializers written before this
+    // field existed keep their meaning.
+    std::uint64_t size = 0;
 };
 
 struct Kr232Image {
@@ -36,8 +41,10 @@ struct Kr232Image {
 struct LinkedImage;
 
 // The linker's entry to this writer: maps a `LinkedImage` onto the container,
-// taking the section flags from the section's type and the entry and base from
-// the linked model, then calls write_kr232_image.
+// translating the KRO section type to the container's `1` progbits / `8` nobits
+// and deriving the container flags from it (alloc/write/exec/debug), carrying a
+// BSS section's extent from `LinkedSection::size`; the entry and base come from
+// the linked model. Then it calls write_kr232_image.
 [[nodiscard]] bool write_kr232_container(const LinkedImage& image, std::vector<std::uint8_t>& out,
                                          std::string& error);
 

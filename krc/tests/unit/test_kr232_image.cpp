@@ -28,6 +28,31 @@ std::uint16_t read16(const std::vector<std::uint8_t>& bytes, std::size_t at) {
     return static_cast<std::uint16_t>(bytes[at] | (bytes[at + 1] << 8));
 }
 
+std::size_t section_index(const std::vector<std::uint8_t>& bytes,
+                          const std::string& name) {
+    if (bytes.size() < 64) {
+        return static_cast<std::size_t>(-1);
+    }
+    const std::uint32_t table = read32(bytes, 32);
+    const std::uint32_t strings = read32(bytes, 36);
+    const std::uint16_t count = read16(bytes, 22);
+    for (std::uint16_t index = 0; index < count; ++index) {
+        const std::size_t at = table + static_cast<std::size_t>(index) * 32;
+        if (at + 32 > bytes.size()) {
+            break;
+        }
+        const std::size_t name_at = strings + read32(bytes, at);
+        std::string found;
+        for (std::size_t pos = name_at; pos < bytes.size() && bytes[pos] != 0; ++pos) {
+            found.push_back(static_cast<char>(bytes[pos]));
+        }
+        if (found == name) {
+            return index;
+        }
+    }
+    return static_cast<std::size_t>(-1);
+}
+
 Kr232Image kernel_image() {
     Kr232Image image;
     image.entry = 0x0200;
@@ -194,4 +219,163 @@ TEST_CASE("a section payload is readable by name from a container") {
 
     const std::uint8_t not_container[] = {'n', 'o', 'p', 'e'};
     CHECK(!krc::image::read_k232_section(not_container, ".kdbg", missing, error));
+}
+
+TEST_CASE("a kr232 nobits section records its extent and contributes no payload") {
+    // L4: a .bss is a nobits record (type 8) whose size at record+16 is the
+    // in-memory extent. Before the fix the record carried data.size() (zero) and
+    // the overlap/range checks never saw the section.
+    Kr232Image image;
+    image.entry = 0x0200;
+    image.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71}});
+    Kr232Section bss;
+    bss.name = ".bss";
+    bss.type = 8;
+    bss.flags = 3;  // alloc | write
+    bss.address = 0x0300;
+    bss.alignment = 4;
+    bss.size = 0x20;
+    image.sections.push_back(bss);
+
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(write_kr232_image(image, bytes, error), error);
+    const std::size_t index = section_index(bytes, ".bss");
+    REQUIRE(index != static_cast<std::size_t>(-1));
+    const std::uint32_t table = read32(bytes, 32);
+    const std::uint32_t strings = read32(bytes, 36);
+    const std::size_t at = table + index * 32;
+    CHECK(read16(bytes, at + 4) == 8);        // nobits
+    CHECK(read16(bytes, at + 6) == 3);        // alloc | write
+    CHECK(read32(bytes, at + 8) == 0x0300);   // address
+    CHECK(read32(bytes, at + 16) == 0x20);    // extent, not payload length
+
+    // No bytes were laid aside for the BSS: the table directly follows the text
+    // payload byte and the synthesized 4-byte .reset payload, and the file size is
+    // the table plus the string table.
+    CHECK(table == 64 + 1 + 4);
+    CHECK(strings == table + 3 * 32);  // .text, .bss and the synthesized .reset
+    CHECK(read32(bytes, 44) == strings + read32(bytes, 40));
+}
+
+TEST_CASE("a kr232 nobits extent takes part in overlap and map-range checks") {
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+
+    Kr232Image overlap;
+    overlap.entry = 0x0200;
+    overlap.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71, 0x71}});
+    Kr232Section bss;
+    bss.name = ".bss";
+    bss.type = 8;
+    bss.flags = 3;
+    bss.address = 0x0201;  // inside .text's two bytes (0x0200..0x0201)
+    bss.alignment = 1;
+    bss.size = 2;
+    overlap.sections.push_back(bss);
+    CHECK_FALSE(write_kr232_image(overlap, bytes, error));
+    CHECK(error.find("overlap") != std::string::npos);
+
+    Kr232Image outside;
+    outside.entry = 0x0200;
+    outside.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71}});
+    Kr232Section far_bss;
+    far_bss.name = ".bss";
+    far_bss.type = 8;
+    far_bss.flags = 3;
+    far_bss.address = 0x07FFFFF8u;
+    far_bss.alignment = 4;
+    far_bss.size = 0x20;  // runs past kernel RAM
+    outside.sections.push_back(far_bss);
+    CHECK_FALSE(write_kr232_image(outside, bytes, error));
+    CHECK(error.find("memory map") != std::string::npos);
+
+    Kr232Image wrong_type;
+    wrong_type.entry = 0x0200;
+    wrong_type.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71}});
+    Kr232Section data_as_kro_type;
+    data_as_kro_type.name = ".data";
+    data_as_kro_type.type = 3;  // a KRO type, not a container type
+    data_as_kro_type.flags = 3;
+    data_as_kro_type.address = 0x0300;
+    data_as_kro_type.data = {1};
+    wrong_type.sections.push_back(data_as_kro_type);
+    CHECK_FALSE(write_kr232_image(wrong_type, bytes, error));
+    CHECK(error.find("type") != std::string::npos);
+}
+
+TEST_CASE("a linked image maps KRO types to progbits/nobits and carries BSS extent") {
+    krc::linker::LinkedImage linked;
+    linked.target_id = 5;
+    linked.base = 0;
+    linked.entry = 0x0200;
+    const auto add = [&](const std::string& name, krc::linker::KroSectionType type,
+                         std::uint16_t flags, std::uint64_t address,
+                         std::vector<std::uint8_t> data) {
+        krc::linker::LinkedSection section;
+        section.name = name;
+        section.type = type;
+        section.flags = flags;
+        section.address = address;
+        section.alignment = 4;
+        section.data = std::move(data);
+        section.size = section.data.size();
+        linked.sections.push_back(std::move(section));
+    };
+    using krc::linker::KroSectionType;
+    add(".text", KroSectionType::Text, 5, 0x0200, {0x71});
+    add(".rodata", KroSectionType::Rodata, 1, 0x0210, {1, 2, 3, 4});
+    add(".data", KroSectionType::Data, 3, 0x0220, {5, 6, 7, 8});
+    krc::linker::LinkedSection bss;
+    bss.name = ".bss";
+    bss.type = KroSectionType::Bss;
+    bss.flags = 3;
+    bss.address = 0x0230;
+    bss.alignment = 4;
+    bss.size = 0x40;  // no payload bytes
+    linked.sections.push_back(bss);
+    krc::linker::LinkedSection kdbg;
+    kdbg.name = ".kdbg";
+    kdbg.type = KroSectionType::Debug;
+    kdbg.flags = 0;
+    kdbg.address = 0;
+    kdbg.alignment = 1;
+    kdbg.data = {0xAA, 0xBB};
+    kdbg.size = 2;
+    linked.sections.push_back(kdbg);
+
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::write_kr232_container(linked, bytes, error), error);
+
+    for (const char* name : {".text", ".rodata", ".data", ".bss", ".kdbg"}) {
+        REQUIRE(section_index(bytes, name) != static_cast<std::size_t>(-1));
+    }
+    const std::uint32_t table = read32(bytes, 32);
+    const std::size_t text = section_index(bytes, ".text");
+    const std::size_t rodata = section_index(bytes, ".rodata");
+    const std::size_t data = section_index(bytes, ".data");
+    const std::size_t bss_record = section_index(bytes, ".bss");
+    const std::size_t kdbg_record = section_index(bytes, ".kdbg");
+    const auto field = [&](std::size_t index, std::size_t offset) {
+        return table + index * 32 + offset;
+    };
+    // Every KRO section type maps to the container's 1 progbits / 8 nobits, with
+    // the flags the type implies rather than the linker's input flags.
+    CHECK(read16(bytes, field(text, 4)) == 1);
+    CHECK(read16(bytes, field(text, 6)) == 5);
+    CHECK(read16(bytes, field(rodata, 4)) == 1);
+    CHECK(read16(bytes, field(rodata, 6)) == 1);
+    CHECK(read16(bytes, field(data, 4)) == 1);
+    CHECK(read16(bytes, field(data, 6)) == 3);
+    CHECK(read16(bytes, field(bss_record, 4)) == 8);
+    CHECK(read16(bytes, field(bss_record, 6)) == 3);
+    CHECK(read32(bytes, field(bss_record, 16)) == 0x40);
+    CHECK(read32(bytes, field(bss_record, 12)) == 0);  // no file payload
+    CHECK(read16(bytes, field(kdbg_record, 4)) == 1);  // progbits, not KRO Debug=8
+    CHECK(read16(bytes, field(kdbg_record, 6)) == 8);  // debug, unallocated
+    CHECK((read32(bytes, 8) & 1u) != 0);            // debug payload present
+    // Payload cursor skipped .bss: 64 header + text 1 + rodata 4 + data 4 + kdbg 2
+    // + the synthesized reset 4.
+    CHECK(read32(bytes, 32) == 79);
 }

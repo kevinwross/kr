@@ -1251,6 +1251,59 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
     return nullptr;
 }
 
+// A minimal `.kr232` with `.text` at 0x0200 and a type-8 nobits `.bss` at 0x0300
+// with 0x20 bytes and no file payload (ADR 0058). Layout: 64-byte header, one
+// text byte at 64, two 32-byte records at 65, string table (".text\0.bss\0") at
+// 129, 140 bytes total; the CRC field is zero ("absent").
+std::vector<std::uint8_t> container_with_nobits_bss() {
+    std::vector<std::uint8_t> image(140, 0);
+    const auto put16 = [&](std::size_t at, std::uint16_t value) {
+        image[at] = static_cast<std::uint8_t>(value & 0xFF);
+        image[at + 1] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+    };
+    const auto put32 = [&](std::size_t at, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            image[at + shift / 8] =
+                static_cast<std::uint8_t>((value >> shift) & 0xFF);
+        }
+    };
+    image[0] = 'K';
+    image[1] = '2';
+    image[2] = '3';
+    image[3] = '2';
+    put16(4, 1);
+    put16(6, 2);
+    put32(12, 64);
+    put32(16, 0x0200);
+    put16(20, 3);
+    put16(22, 2);
+    put16(24, 5);
+    put32(28, 0);
+    put32(32, 65);
+    put32(36, 129);
+    put32(40, 11);
+    put32(44, 140);
+    image[64] = 0x71;  // nop
+    put16(65 + 4, 1);  // .text: progbits
+    put16(65 + 6, 5);
+    put32(65 + 8, 0x0200);
+    put32(65 + 12, 64);
+    put32(65 + 16, 1);
+    put16(65 + 20, 4);
+    put32(97 + 0, 6);  // .bss: name offset 6
+    put16(97 + 4, 8);  // nobits
+    put16(97 + 6, 3);  // alloc | write
+    put32(97 + 8, 0x0300);
+    put32(97 + 12, 0);  // no payload
+    put32(97 + 16, 0x20);
+    put16(97 + 20, 4);
+    constexpr char kNames[] = ".text\0.bss\0";
+    for (std::size_t i = 0; i < 11; ++i) {
+        image[129 + i] = static_cast<std::uint8_t>(kNames[i]);
+    }
+    return image;
+}
+
 } // namespace
 
 // Memory-usage phase 2: the container's allocated section records become
@@ -1318,6 +1371,52 @@ KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     // zero), so neither row is fabricated.
     CHECK(find_span(spans, "heap") == nullptr);
     CHECK(find_span(spans, "bss") == nullptr);
+}
+
+// L4: a type-8 nobits record carries a non-zero extent with no payload. The
+// memory summary must report it as a BSS span instead of dropping it (the old
+// writer emitted size 0 and the old reader grouped by the KRO type numbers, so a
+// real `.bss` never appeared), and a type-1 progbits `.text` must stay code.
+KRDBG_TEST(kr232_adapter_reports_a_nobits_section_as_bss) {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "krdbg_kr232_bss_span_test.kr232";
+    const std::vector<std::uint8_t> image = container_with_nobits_bss();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(image.data()),
+                  static_cast<std::streamsize>(image.size()));
+    }
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    const bool ok = krdbg::kr232adapter::load_image(path.string(), {}, loaded, error);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    CHECK(ok);
+    if (!ok || loaded.target == nullptr) {
+        CHECK(!error.empty());
+        return;
+    }
+    const std::vector<krdbg::MemorySpan> spans = loaded.target->memory_usage();
+    const krdbg::MemorySpan* bss = find_span(spans, "bss");
+    CHECK(bss != nullptr);
+    if (bss != nullptr) {
+        CHECK(bss->role == krdbg::MemoryRole::Data);
+        CHECK_EQ(bss->base, 0x0000'0300U);
+        CHECK_EQ(bss->reserved, 0x20U);
+        CHECK_EQ(bss->used, 0x20U);
+        CHECK(bss->used_known);
+    }
+    const krdbg::MemorySpan* code = find_span(spans, "code");
+    CHECK(code != nullptr);
+    if (code != nullptr) {
+        CHECK(code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(code->base, 0x0000'0200U);
+        CHECK_EQ(code->reserved, 1U);
+        CHECK_EQ(code->used, 1U);
+    }
+    // A type-1 progbits section is not automatically code: the synthetic container
+    // has no data/rodata sections, so no such span is fabricated.
+    CHECK(find_span(spans, "data") == nullptr);
 }
 
 // The stack row reports the window SP is in: the kernel stack until the kernel
