@@ -3273,11 +3273,28 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                             return;
                         }
                         const auto size = type_size(value->type);
-                        out += "    LD R7, [SP+" + std::to_string(layout.return_pointer) + "]\n";
                         const auto source = slot(value);
-                        for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+                        // Mirror the Load/Store byte-exact tail: an odd
+                        // explicit-layout record copies its last byte with
+                        // LDBU/STB rather than reading and writing one byte past
+                        // the object as a final 2-byte word.
+                        const bool byte_exact_tail =
+                            (size % kSlotSize != 0) &&
+                            has_explicit_record_layout(value->type);
+                        out += "    LD R7, [SP+" + std::to_string(layout.return_pointer) + "]\n";
+                        for (std::uint32_t offset = 0;
+                             byte_exact_tail ? offset + kSlotSize <= size
+                                             : offset < size;
+                             offset += kSlotSize) {
                             out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
                             out += "    ST [R7+" + std::to_string(offset) + "], R6\n";
+                        }
+                        if (byte_exact_tail) {
+                            const auto tail = size - 1;
+                            out += "    LDBU R6, [SP+" +
+                                   std::to_string(source + tail) + "]\n";
+                            out += "    STB [R7+" + std::to_string(tail) +
+                                   "], R6\n";
                         }
                     } else if (ir::is_float(value->type)) {
                         load_fp(value, "F0", type_size(value->type));

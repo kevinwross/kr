@@ -3210,3 +3210,30 @@ TEST_CASE("kr216 loads a far indirect aggregate-return target before setting R6"
     CHECK(assembly.substr(dest_at, call_at - dest_at) ==
           "    MOV R6, SP\n    ADD R6, #2\n");
 }
+
+TEST_CASE("kr216 copies an odd explicit-layout aggregate return tail byte-exactly") {
+    // Load/Store already use the one-byte tail for an odd explicit-layout record;
+    // Return still copied 2-byte words up to `size`, so a 3-byte record's last
+    // word read and wrote one byte past the object (DGX Low / Q9 follow-up).
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto record =
+        module.types().struct_type("Three", {i8, i8, i8}, {"a", "b", "c"});
+    REQUIRE(module.types().set_explicit_layout(record, {0, 1, 2}, 3, 1));
+    const auto pointer = module.types().pointer_type(record);
+    auto* function = module.add_function(
+        "oddret", module.types().function_type(record, {pointer}), Linkage::External);
+    auto* parameter = function->add_parameter(pointer, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* value = builder.create_load(record, parameter, false, 0, "value");
+    builder.create_ret(value);
+
+    const auto assembly = emit_assembly(module);
+    // The first word is still a 2-byte copy; the final byte is LDBU/STB.
+    CHECK(assembly.find("    STB [R7+2], R6\n") != std::string::npos);
+    CHECK(assembly.find("    LDBU R6, [SP+") != std::string::npos);
+    // The old word tail wrote 2 bytes at offset 2.
+    CHECK(assembly.find("    ST [R7+2], R6\n") == std::string::npos);
+}
