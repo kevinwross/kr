@@ -204,6 +204,12 @@ PassChange constant_folding(Module& module) {
                         operand = found->second;
                     }
                 }
+                for (auto& incoming : instruction->incoming) {
+                    const auto found = folded.find(incoming.first);
+                    if (found != folded.end()) {
+                        incoming.first = found->second;
+                    }
+                }
             }
             const auto dead = std::remove_if(
                 instructions.begin(), instructions.end(),
@@ -444,6 +450,13 @@ bool is_promotable(const Instruction& alloca, const BasicBlock& block,
                     return false;
                 }
             }
+            // A phi incoming value is a use of the address too: the object can
+            // leave the block as a phi operand without appearing in `operands`.
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first == &alloca) {
+                    return false;
+                }
+            }
             static_cast<void>(uses_address);
         }
     }
@@ -454,14 +467,25 @@ bool is_promotable(const Instruction& alloca, const BasicBlock& block,
 
 namespace {
 
-// Every block a terminator can transfer control to. `switch` keeps its case
-// targets beside the default in `successors`, so a CFG walk that read only
-// `successors` would miss every block a case reaches.
+// Every block a terminator can transfer control to. A `switch` carries its
+// default beside its case targets; `successors` normally repeats the default,
+// but a CFG walk must not miss it if a producer left the vector empty, and it
+// must include every case target, which are not in `successors` at all.
 std::vector<BasicBlock*> branch_targets(const Instruction& terminator) {
-    std::vector<BasicBlock*> targets = terminator.successors;
-    for (const auto& entry : terminator.switch_cases) {
-        if (entry.second != nullptr) {
-            targets.push_back(entry.second);
+    std::vector<BasicBlock*> targets;
+    const auto add = [&targets](BasicBlock* target) {
+        if (target != nullptr &&
+            std::find(targets.begin(), targets.end(), target) == targets.end()) {
+            targets.push_back(target);
+        }
+    };
+    for (auto* successor : terminator.successors) {
+        add(successor);
+    }
+    if (terminator.opcode == Opcode::Switch) {
+        add(terminator.default_successor);
+        for (const auto& entry : terminator.switch_cases) {
+            add(entry.second);
         }
     }
     return targets;
@@ -549,6 +573,14 @@ std::unordered_map<const Value*, bool> non_escaping_slots(
                     escaped.insert(operand);
                 } else if (instruction->is_volatile) {
                     volatile_named.insert(operand);
+                }
+            }
+            // A phi incoming value is a use of the slot's address that is not
+            // in `operands`; it makes the address escape just the same.
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr &&
+                    slots.count(incoming.first) != 0) {
+                    escaped.insert(incoming.first);
                 }
             }
         }
@@ -1054,6 +1086,11 @@ PassChange eliminate_dead_alloca_stores(Module& module) {
                                 escaped = true;
                             }
                         }
+                        for (const auto& incoming : instruction->incoming) {
+                            if (incoming.first == alloca.get()) {
+                                escaped = true;
+                            }
+                        }
                     }
                 }
                 if (escaped || has_load) {
@@ -1090,6 +1127,11 @@ PassChange eliminate_dead_alloca_stores(Module& module) {
                     }
                     for (const auto* operand : instruction->operands) {
                         if (operand == dead) {
+                            used = true;
+                        }
+                    }
+                    for (const auto& incoming : instruction->incoming) {
+                        if (incoming.first == dead) {
                             used = true;
                         }
                     }
@@ -1195,6 +1237,13 @@ PassChange alloca_promotion(Module& module, bool promote_recorded) {
                                 operand = const_cast<Value*>(found->second);
                             }
                         }
+                        for (auto& incoming : instruction->incoming) {
+                            const auto found = loaded.find(incoming.first);
+                            if (found != loaded.end()) {
+                                incoming.first =
+                                    const_cast<Value*>(found->second);
+                            }
+                        }
                     }
                 }
                 dead.push_back(target);
@@ -1297,6 +1346,17 @@ PassChange empty_block_elimination(Module& module) {
                         for (auto*& target : instruction->successors) {
                             if (target == candidate.get()) {
                                 target = destination;
+                            }
+                        }
+                        if (instruction->opcode == Opcode::Switch) {
+                            if (instruction->default_successor ==
+                                candidate.get()) {
+                                instruction->default_successor = destination;
+                            }
+                            for (auto& entry : instruction->switch_cases) {
+                                if (entry.second == candidate.get()) {
+                                    entry.second = destination;
+                                }
                             }
                         }
                     }
@@ -1420,58 +1480,80 @@ PassChange fold_identity_casts(Module& module) {
         if (!function || function->declaration) {
             continue;
         }
+        // Types are canonicalised (ADR 0050), so an identity cast is one whose
+        // operand's type *is* the result type — a pointer comparison, not a
+        // structural walk. Collect the whole function first: a chain can cross
+        // blocks, and a phi at the head of a block names its tail, so rewriting
+        // one level or one block at a time leaves the phi pointing at a cast
+        // that is then erased.
+        std::unordered_map<const Instruction*, const Value*> identity;
         for (const auto& block : function->blocks) {
             if (!block) {
                 continue;
             }
-            // Types are canonicalised (ADR 0050), so an identity cast is one whose
-            // operand's type *is* the result type — a pointer comparison, not a
-            // structural walk.
-            std::vector<const Instruction*> identity;
             for (const auto& instruction : block->instructions) {
                 if (instruction && instruction->opcode == Opcode::BitCast &&
                     instruction->operands.size() == 1 && instruction->operands[0] &&
                     instruction->operands[0]->type == instruction->type) {
-                    identity.push_back(instruction.get());
+                    identity[instruction.get()] = instruction->operands[0];
                 }
             }
-            if (identity.empty()) {
+        }
+        if (identity.empty()) {
+            continue;
+        }
+        // Follow a chain of identity casts to the value that stays. The visited
+        // list is a guard: a well-formed module cannot form a cycle, and a
+        // malformed one is the verifier's problem rather than this pass's.
+        const auto resolve = [&identity](const Value* value) {
+            std::vector<const Instruction*> path;
+            while (value != nullptr && value->kind == ValueKind::Instruction) {
+                const auto* instruction = static_cast<const Instruction*>(value);
+                const auto found = identity.find(instruction);
+                if (found == identity.end()) {
+                    break;
+                }
+                if (std::find(path.begin(), path.end(), instruction) != path.end()) {
+                    break;
+                }
+                path.push_back(instruction);
+                value = found->second;
+            }
+            return value;
+        };
+        // Every use is replaced before anything is removed, so no operand or phi
+        // incoming value is ever left pointing at a dead instruction.
+        for (const auto& any_block : function->blocks) {
+            if (!any_block) {
                 continue;
             }
-            // Every use is replaced before anything is removed, so no operand is
-            // ever left pointing at a dead instruction.
-            for (const auto& any_block : function->blocks) {
-                if (!any_block) {
+            for (const auto& instruction : any_block->instructions) {
+                if (!instruction) {
                     continue;
                 }
-                for (const auto& instruction : any_block->instructions) {
-                    if (!instruction) {
-                        continue;
-                    }
-                    for (auto*& operand : instruction->operands) {
-                        const auto found = std::find(identity.begin(), identity.end(), operand);
-                        if (found != identity.end()) {
-                            operand = const_cast<Value*>((*found)->operands[0]);
-                        }
-                    }
-                    for (auto& incoming : instruction->incoming) {
-                        const auto found =
-                            std::find(identity.begin(), identity.end(), incoming.first);
-                        if (found != identity.end()) {
-                            incoming.first = const_cast<Value*>((*found)->operands[0]);
-                        }
+                for (auto*& operand : instruction->operands) {
+                    if (operand != nullptr) {
+                        operand = const_cast<Value*>(resolve(operand));
                     }
                 }
+                for (auto& incoming : instruction->incoming) {
+                    if (incoming.first != nullptr) {
+                        incoming.first =
+                            const_cast<Value*>(resolve(incoming.first));
+                    }
+                }
+            }
+        }
+        change.instructions_removed += identity.size();
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
             }
             const auto removed = std::remove_if(
                 block->instructions.begin(), block->instructions.end(),
                 [&](const std::unique_ptr<Instruction>& instruction) {
-                    return instruction &&
-                           std::find(identity.begin(), identity.end(), instruction.get()) !=
-                               identity.end();
+                    return instruction && identity.count(instruction.get()) != 0;
                 });
-            change.instructions_removed +=
-                static_cast<std::size_t>(std::distance(removed, block->instructions.end()));
             block->instructions.erase(removed, block->instructions.end());
         }
     }

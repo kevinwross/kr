@@ -529,3 +529,209 @@ TEST_CASE("IR constant folding left-shifts keep only their width") {
     REQUIRE(folded64.has_value());
     CHECK(*folded64 == std::numeric_limits<std::int64_t>::min());
 }
+
+TEST_CASE("The verifier rejects integer casts whose width direction is wrong") {
+    const auto verify_cast = [](Opcode opcode, unsigned from_bits,
+                                unsigned to_bits) {
+        Module module(krc::target::TargetId::Kr32);
+        auto& types = module.types();
+        const auto from = types.int_type(from_bits);
+        const auto to = types.int_type(to_bits);
+        auto* function = module.add_function(
+            "cast", types.function_type(to, {from}), Linkage::External);
+        auto* input = function->add_parameter(from, "input");
+        auto* entry = function->add_block("entry");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* cast = builder.create(opcode, to, {input}, "cast");
+        builder.create_ret(cast);
+        Verifier verifier;
+        std::string error;
+        return verifier.verify(module, error) ? std::string{} : error;
+    };
+    // A zext/sext must widen and a trunc must narrow; the old check only
+    // required integer types on both sides.
+    const auto narrow_zext = verify_cast(Opcode::ZExt, 64, 32);
+    CHECK(narrow_zext.find("zext") != std::string::npos);
+    const auto narrow_sext = verify_cast(Opcode::SExt, 64, 32);
+    CHECK(narrow_sext.find("sext") != std::string::npos);
+    const auto wide_trunc = verify_cast(Opcode::Trunc, 32, 64);
+    CHECK(wide_trunc.find("trunc") != std::string::npos);
+    CHECK_FALSE(verify_cast(Opcode::ZExt, 32, 32).empty());
+    CHECK_FALSE(verify_cast(Opcode::SExt, 32, 32).empty());
+    CHECK_FALSE(verify_cast(Opcode::Trunc, 32, 32).empty());
+    CHECK(verify_cast(Opcode::ZExt, 32, 64).empty());
+    CHECK(verify_cast(Opcode::SExt, 32, 64).empty());
+    CHECK(verify_cast(Opcode::Trunc, 64, 32).empty());
+}
+
+TEST_CASE("fold_identity_casts resolves a chain before erasing the casts") {
+    // A phi at the top of the block names the tail of a three-cast chain. The
+    // single-level rewrite turned that incoming value into the middle cast,
+    // then erased all three and left the phi pointing at a removed instruction.
+    FunctionFixture fixture;
+    IRBuilder builder(fixture.module.types());
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* loop = fixture.function->add_block("loop");
+    auto* exit = fixture.function->add_block("exit");
+    builder.set_insert_point(fixture.entry);
+    builder.create_br(loop);
+    builder.set_insert_point(loop);
+    auto* value = builder.create_phi(i32, "value");
+    auto* next = builder.create_add(value, fixture.module.constant_int(i32, 1), "next");
+    auto* first = builder.create(Opcode::BitCast, i32, {next}, "id1");
+    auto* second = builder.create(Opcode::BitCast, i32, {first}, "id2");
+    auto* third = builder.create(Opcode::BitCast, i32, {second}, "id3");
+    auto* condition = builder.create_icmp(ICmpPredicate::Slt, third,
+                                          fixture.module.constant_int(i32, 10),
+                                          "condition");
+    value->incoming.push_back({fixture.left, fixture.entry});
+    value->incoming.push_back({third, loop});
+    builder.create_cond_br(condition, loop, exit);
+    builder.set_insert_point(exit);
+    builder.create_ret(value);
+
+    Verifier verifier;
+    std::string error;
+    REQUIRE(verifier.verify(fixture.module, error));
+    const auto change = fold_identity_casts(fixture.module);
+    CHECK(change.instructions_removed == 3);
+    CHECK(verifier.verify(fixture.module, error));
+    std::ostringstream out;
+    print_module(fixture.module, out);
+    const auto text = out.str();
+    CHECK(text.find("bitcast") == std::string::npos);
+    CHECK(text.find("%next") != std::string::npos);
+}
+
+TEST_CASE("The verifier rejects a phi incoming from a non-predecessor block") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    auto* function = module.add_function(
+        "choose", types.function_type(i32, {i32}), Linkage::External);
+    auto* flag = function->add_parameter(i32, "flag");
+    auto* entry = function->add_block("entry");
+    auto* left = function->add_block("left");
+    auto* right = function->add_block("right");
+    auto* join = function->add_block("join");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* condition = builder.create_icmp(ICmpPredicate::Ne, flag,
+                                          module.constant_int(i32, 0), "condition");
+    builder.create_cond_br(condition, left, right);
+    builder.set_insert_point(left);
+    builder.create_br(join);
+    builder.set_insert_point(right);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* merged = builder.create_phi(i32, "merged");
+    // `entry` is not a predecessor of join; right is missing from the edges.
+    merged->incoming.push_back({module.constant_int(i32, 1), left});
+    merged->incoming.push_back({module.constant_int(i32, 2), entry});
+    builder.create_ret(merged);
+
+    Verifier verifier;
+    std::string error;
+    CHECK_FALSE(verifier.verify(module, error));
+    CHECK(error.find("predecessor") != std::string::npos);
+}
+
+TEST_CASE("The verifier validates switch successors, defaults and duplicate cases") {
+    const auto build = [](Module& module, bool duplicate_cases,
+                          bool extra_successor) -> Instruction* {
+        auto& types = module.types();
+        const auto i32 = types.int_type(32);
+        auto* function = module.add_function(
+            "pick", types.function_type(i32, {i32}), Linkage::External);
+        auto* flag = function->add_parameter(i32, "flag");
+        auto* entry = function->add_block("entry");
+        auto* default_block = function->add_block("default");
+        auto* case_block = function->add_block("case");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* sw = builder.create_switch(flag, default_block);
+        sw->switch_cases.push_back({module.constant_int(i32, 1), case_block});
+        if (duplicate_cases) {
+            sw->switch_cases.push_back({module.constant_int(i32, 1), case_block});
+        }
+        if (extra_successor) {
+            sw->successors.push_back(case_block);
+        }
+        builder.set_insert_point(default_block);
+        builder.create_ret(module.constant_int(i32, 0));
+        builder.set_insert_point(case_block);
+        builder.create_ret(module.constant_int(i32, 1));
+        return sw;
+    };
+    {
+        Module module(krc::target::TargetId::Kr32);
+        static_cast<void>(build(module, false, false));
+        Verifier verifier;
+        std::string error;
+        CHECK(verifier.verify(module, error));
+        CHECK(error.empty());
+    }
+    {
+        Module module(krc::target::TargetId::Kr32);
+        static_cast<void>(build(module, false, true));
+        Verifier verifier;
+        std::string error;
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("switch") != std::string::npos);
+    }
+    {
+        Module module(krc::target::TargetId::Kr32);
+        static_cast<void>(build(module, true, false));
+        Verifier verifier;
+        std::string error;
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("duplicate") != std::string::npos);
+    }
+    {
+        Module module(krc::target::TargetId::Kr32);
+        auto* sw = build(module, false, false);
+        Verifier verifier;
+        std::string error;
+        auto* pick = sw->parent->parent;
+        REQUIRE(pick != nullptr);
+        // A successor that is not the switch's default is not a valid shape.
+        sw->successors.front() = pick->blocks.back().get();
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("switch") != std::string::npos);
+    }
+}
+
+TEST_CASE("empty block elimination rewrites switch targets before erasing blocks") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    auto* function = module.add_function(
+        "dispatch", types.function_type(i32, {i32}), Linkage::External);
+    auto* flag = function->add_parameter(i32, "flag");
+    auto* entry = function->add_block("entry");
+    auto* default_empty = function->add_block("default.empty");
+    auto* case_empty = function->add_block("case.empty");
+    auto* join = function->add_block("join");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* sw = builder.create_switch(flag, default_empty);
+    sw->switch_cases.push_back({module.constant_int(i32, 1), case_empty});
+    builder.set_insert_point(default_empty);
+    builder.create_br(join);
+    builder.set_insert_point(case_empty);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    builder.create_ret(module.constant_int(i32, 7));
+
+    Verifier verifier;
+    std::string error;
+    REQUIRE(verifier.verify(module, error));
+    const auto change = empty_block_elimination(module);
+    CHECK(change.instructions_removed == 2);
+    CHECK(verifier.verify(module, error));
+    REQUIRE(sw->default_successor == join);
+    REQUIRE(sw->switch_cases.size() == 1);
+    CHECK(sw->switch_cases.front().second == join);
+    CHECK(function->blocks.size() == 2);
+}

@@ -1868,7 +1868,11 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                 if (!target || block_index.find(target) == block_index.end()) {
                     return function_fail("branch target is not a block in this function");
                 }
-                predecessors[target].push_back(block.get());
+                auto& preds = predecessors[target];
+                if (std::find(preds.begin(), preds.end(), block.get()) ==
+                    preds.end()) {
+                    preds.push_back(block.get());
+                }
             }
         }
 
@@ -2081,6 +2085,20 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                     }
                     if (!is_integer(operands[0]->type) || !is_integer(instruction.type)) {
                         return function_fail("integer cast has a non-integer type");
+                    }
+                    if (instruction.opcode == Opcode::Trunc) {
+                        if (operands[0]->type->bits <= instruction.type->bits) {
+                            return function_fail(
+                                "trunc must narrow its operand: " +
+                                type_to_string(operands[0]->type) + " to " +
+                                type_to_string(instruction.type));
+                        }
+                    } else if (operands[0]->type->bits >= instruction.type->bits) {
+                        return function_fail(
+                            std::string(opcode_name(instruction.opcode)) +
+                            " must widen its operand: " +
+                            type_to_string(operands[0]->type) + " to " +
+                            type_to_string(instruction.type));
                     }
                     break;
                 case Opcode::FPTrunc:
@@ -2539,21 +2557,58 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                         return function_fail("condbr condition is not i1");
                     }
                     break;
-                case Opcode::Switch:
+                case Opcode::Switch: {
                     if (!require_operands(1) || !check_operand_types()) {
                         return false;
                     }
-                    if (!is_integer(operands[0]->type) || !instruction.default_successor) {
-                        return function_fail("switch has an invalid condition or default");
+                    if (!is_integer(operands[0]->type)) {
+                        return function_fail("switch condition is not an integer");
                     }
+                    if (!instruction.default_successor ||
+                        block_index.find(instruction.default_successor) ==
+                            block_index.end()) {
+                        return function_fail(
+                            "switch default target is not a block in this function");
+                    }
+                    // `successors` mirrors the default for a builder-made Switch;
+                    // validate it rather than letting a dangling or foreign edge
+                    // reach the CFG walks.
+                    if (instruction.successors.size() > 1) {
+                        return function_fail(
+                            "switch has duplicate default successors");
+                    }
+                    for (const auto* successor : instruction.successors) {
+                        if (!successor ||
+                            block_index.find(successor) == block_index.end()) {
+                            return function_fail(
+                                "switch successor is not a block in this function");
+                        }
+                        if (successor != instruction.default_successor) {
+                            return function_fail(
+                                "switch successor is not its default target");
+                        }
+                    }
+                    std::unordered_set<std::int64_t> case_values;
                     for (const auto& switch_case : instruction.switch_cases) {
                         if (!switch_case.first || !switch_case.second ||
-                            !same_type(switch_case.first->type, operands[0]->type) ||
-                            block_index.find(switch_case.second) == block_index.end()) {
+                            switch_case.first->kind != ValueKind::ConstantInt ||
+                            !same_type(switch_case.first->type,
+                                       operands[0]->type)) {
                             return function_fail("switch case is invalid");
+                        }
+                        if (block_index.find(switch_case.second) ==
+                            block_index.end()) {
+                            return function_fail(
+                                "switch case target is not a block in this function");
+                        }
+                        if (!case_values.insert(switch_case.first->value).second) {
+                            return function_fail(
+                                "switch has duplicate case value " +
+                                std::to_string(switch_case.first->value));
                         }
                     }
                     break;
+                }
                 case Opcode::Ret:
                     if (is_void(function.type->return_type)) {
                         if (!operands.empty()) {
@@ -2585,11 +2640,22 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                         if (!seen_incoming.insert(incoming.second).second) {
                             return function_fail("phi has duplicate incoming blocks");
                         }
+                        if (std::find(preds.begin(), preds.end(),
+                                      incoming.second) == preds.end()) {
+                            return function_fail(
+                                "phi incoming block is not a predecessor of this block");
+                        }
                         if (!same_type(incoming.first->type, instruction.type)) {
                             return function_fail("phi incoming type mismatch");
                         }
                         if (!check_value(incoming.first, incoming.second, 0, true)) {
                             return false;
+                        }
+                    }
+                    for (const auto* predecessor : preds) {
+                        if (seen_incoming.count(predecessor) == 0) {
+                            return function_fail(
+                                "phi is missing an incoming value for a predecessor");
                         }
                     }
                     break;

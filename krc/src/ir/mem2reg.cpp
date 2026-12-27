@@ -134,6 +134,13 @@ bool address_is_private(const Instruction& alloca, const Function& function) {
                     return false;
                 }
             }
+            // A phi incoming value is a use of the address that is not in
+            // `operands`; the address is not private to load/store pairings.
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first == &alloca) {
+                    return false;
+                }
+            }
         }
     }
     return true;

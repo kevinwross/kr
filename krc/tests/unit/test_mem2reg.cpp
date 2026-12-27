@@ -609,3 +609,194 @@ TEST_CASE("A call between two reads keeps the second load for a register target"
     CHECK(frame_fixture.verifies());
     CHECK(frame_fixture.count("= load") == 1);
 }
+
+TEST_CASE("A phi address use keeps a slot out of load forwarding") {
+    // The alloca's address is an incoming value of a phi, so the pass cannot
+    // see every use of the slot through direct load/store operands; forwarding
+    // a direct load would assume the address alone (IR-02 M-21).
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto pointer = fixture.module.types().pointer_type(i32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* then_block = fixture.function->add_block("then");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, then_block, join);
+    builder.set_insert_point(then_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* address = builder.create_phi(pointer, "address");
+    address->incoming.push_back({slot, entry});
+    address->incoming.push_back({slot, then_block});
+    auto* read = builder.create_load(i32, slot, false, 0, "read");
+    builder.create_ret(read);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("= load") == 1);
+    CHECK(fixture.print().find("%read = load i32, %slot") != std::string::npos);
+}
+
+TEST_CASE("A phi address use keeps a slot from same-block promotion") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto pointer = fixture.module.types().pointer_type(i32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* then_block = fixture.function->add_block("then");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* loaded = builder.create_load(i32, slot, false, 0, "loaded");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, then_block, join);
+    builder.set_insert_point(then_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* address = builder.create_phi(pointer, "address");
+    address->incoming.push_back({slot, entry});
+    address->incoming.push_back({slot, then_block});
+    builder.create_ret(builder.create_add(loaded, fixture.right, "sum"));
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::alloca_promotion(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("alloca") == 1);
+    CHECK(fixture.count("= load") == 1);
+}
+
+TEST_CASE("A phi address use keeps a slot from dead-store elimination") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto pointer = fixture.module.types().pointer_type(i32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* then_block = fixture.function->add_block("then");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, then_block, join);
+    builder.set_insert_point(then_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* address = builder.create_phi(pointer, "address");
+    address->incoming.push_back({slot, entry});
+    address->incoming.push_back({slot, then_block});
+    builder.create_ret(fixture.right);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_dead_alloca_stores(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("alloca") == 1);
+    CHECK(fixture.count("store") == 1);
+}
+
+TEST_CASE("A phi address use prevents cross-block promotion in mem2reg") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto pointer = fixture.module.types().pointer_type(i32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* then_block = fixture.function->add_block("then");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, then_block, join);
+    builder.set_insert_point(then_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* address = builder.create_phi(pointer, "address");
+    address->incoming.push_back({slot, entry});
+    address->incoming.push_back({slot, then_block});
+    builder.create_ret(fixture.right);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::promote_cross_block_allocas(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("alloca") == 1);
+    CHECK(fixture.count("= load") == 0);
+}
+
+TEST_CASE("Constant folding rewrites phi incoming values before erasing the fold") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* left_block = fixture.function->add_block("left");
+    auto* right_block = fixture.function->add_block("right");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* sum = builder.create_add(fixture.module.constant_int(i32, 1),
+                                    fixture.module.constant_int(i32, 2), "sum");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 3), "cond");
+    builder.create_cond_br(condition, left_block, right_block);
+    builder.set_insert_point(left_block);
+    builder.create_br(join);
+    builder.set_insert_point(right_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* merged = builder.create_phi(i32, "merged");
+    merged->incoming.push_back({sum, left_block});
+    merged->incoming.push_back({sum, right_block});
+    builder.create_ret(merged);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::constant_folding(fixture.module);
+    CHECK(change.instructions_removed >= 1);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("add") == 0);
+    CHECK(fixture.print().find("phi i32") != std::string::npos);
+}
+
+TEST_CASE("Same-block alloca promotion rewrites phi incoming values") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* left_block = fixture.function->add_block("left");
+    auto* right_block = fixture.function->add_block("right");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* loaded = builder.create_load(i32, slot, false, 0, "loaded");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, left_block, right_block);
+    builder.set_insert_point(left_block);
+    builder.create_br(join);
+    builder.set_insert_point(right_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* merged = builder.create_phi(i32, "merged");
+    merged->incoming.push_back({loaded, left_block});
+    merged->incoming.push_back({loaded, right_block});
+    builder.create_ret(merged);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::alloca_promotion(fixture.module);
+    CHECK(change.instructions_removed >= 3);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("alloca") == 0);
+    CHECK(fixture.count("= load") == 0);
+    CHECK(fixture.print().find("phi i32") != std::string::npos);
+}
