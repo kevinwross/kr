@@ -28,7 +28,7 @@
 0000006C  00000A74                             CALL R5
 00000070  00180070 58000000                    JMP __krc_fini_loop
 00000078                                       __krc_fini_done:
-00000078  00180074 B0000000                    CALL __krc_run_atexit
+00000078  00180074 B8000000                    CALL __krc_run_atexit
 00000080  0000007A                             POP R0
 00000084  00000086                             HALT
 00000088                                       putchar:
@@ -38,9 +38,12 @@
 00000094  00000076                             RET
 00000098                                       exit:
 00000098  00000078                             PUSH R0
-0000009C  00180074 B0000000                    CALL __krc_run_atexit
+0000009C  00180074 B8000000                    CALL __krc_run_atexit
 000000A4  0000007A                             POP R0
 000000A8  20080082                             SYSCALL #32
 000000AC  00000086                             HALT
-000000B0                                       __krc_run_atexit:
-000000B0  00000076                             RET
+000000B0                                       __krc_exit_now:
+000000B0  20080082                             SYSCALL #32
+000000B4  00000086                             HALT
+000000B8                                       __krc_run_atexit:
+000000B8  00000076                             RET

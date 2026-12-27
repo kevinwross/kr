@@ -7,6 +7,7 @@
 00000000                       .text
 00000000                       .global _start
 00000000                       .extern main
+00000000                       .extern __krc_run_atexit
 00000000                       .extern __init_array_start
 00000000                       .extern __init_array_end
 00000000                       .extern __fini_array_start
@@ -36,13 +37,16 @@
 0000002B  47                       call r7
 0000002C  BFF4                     bra fini_loop
 0000002E                       fini_done:
-0000002E  12                       pop r2
-0000002F  5700 00                  ld r7, #0
-00000032  73                       sys
-00000033                       
-00000033                       ; unsigned krc_cycles(void) -- R2 carries a C function's result.
-00000033                       .global krc_cycles
-00000033                       krc_cycles:
-00000033  78                       rdcycle
-00000034  70                       ret
-00000035                       
+0000002E                           ; A return from main is exit(status): run the atexit handlers while the
+0000002E                           ; status is still on the stack, then exit with it.
+0000002E  D000 00                  call __krc_run_atexit
+00000031  12                       pop r2
+00000032  5700 00                  ld r7, #0
+00000035  73                       sys
+00000036                       
+00000036                       ; unsigned krc_cycles(void) -- R2 carries a C function's result.
+00000036                       .global krc_cycles
+00000036                       krc_cycles:
+00000036  78                       rdcycle
+00000037  70                       ret
+00000038                       
