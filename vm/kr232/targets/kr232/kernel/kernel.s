@@ -520,7 +520,7 @@ user_range_done:
 user_low:
   .word 0x08000000
 user_high:
-  .word 0xFC000000       ; one past the last user byte
+  .word 0x10000000       ; one past the last user byte (ADR 0083: 0x0FFFFFFF)
 terminal:
   .word 0xFFF08000       ; the display: DATA is standard output
 gfx:

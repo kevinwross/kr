@@ -5,14 +5,16 @@
  * `user_high`, a block that starts below the limit but ends past it, and a
  * block whose end wraps therefore passed the gate: the kernel then read or
  * wrote outside user RAM (a trap, or an access to the framebuffer/device
- * window). Every such pointer must now answer -1 and leave the caller running.
+ * window). `user_high` is now 0x10000000, one past ADR 0083's last user byte
+ * 0x0FFFFFFF, so the old 0x10000000..0xFC000000 window is refused too. Every
+ * such pointer must answer -1 and leave the caller running.
  * Valid blocks must keep working.
  *
  * The return value is the set of failed expectations (0 is success). The bits
  * are assigned in call order: for each of the five calls, bit 0 is a pointer
- * below user_low, bit 1 above user_high, bit 2 a block straddling user_high
- * and bit 3 one whose end wraps; the remaining bits cover the valid-block
- * checks.
+ * below user_low, bit 1 above user_high, bit 2 a block straddling user_high,
+ * bit 3 one whose end wraps, and bit 4 one in the old 0x10000000..0xFC000000
+ * window; the remaining bits cover the valid-block checks.
  */
 
 extern int __kr232_syscall6(int number, ...);
@@ -24,7 +26,8 @@ extern int __kr232_syscall6(int number, ...);
 #define KR232_CALL_FB_INFO 22
 
 #define USER_LOW 0x08000000u
-#define USER_HIGH 0xFC000000u /* the kernel's user_high word, checked by the kernel */
+#define USER_HIGH 0x10000000u /* one past the last user byte, checked by the kernel */
+#define OLD_WINDOW 0x20000000u /* accepted by the old 0xFC000000 user_high */
 
 static unsigned block[6];
 static unsigned source[4];
@@ -68,6 +71,9 @@ int main(void) {
         bit <<= 1;
         /* The block begins inside the limit but its end wraps in 32 bits. */
         expect_refused(number, 0u - size + 4u, bit);
+        bit <<= 1;
+        /* A block in the old user_high window is outside user RAM. */
+        expect_refused(number, OLD_WINDOW, bit);
         bit <<= 1;
     }
 
