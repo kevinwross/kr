@@ -8378,6 +8378,125 @@ TEST_CASE("KR32 reports an invalid aggregate member index instead of emitting HA
     CHECK(error.find("invalid aggregate member index") != std::string::npos);
 }
 
+TEST_CASE("KR232 fixed calls with more than four parameters use the frozen ABI") {
+    const auto generated = generate_for(R"SRC(
+int sum6(int a, int b, int c, int d, int e, int f) { return a + b + c + d + e + f; }
+int caller(void) { return sum6(1, 2, 3, 4, 5, 6); }
+)SRC", krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const auto text = *assembly;
+
+    // Callee: the first four integer arguments arrive in R2-R5; the fifth and
+    // sixth are 4-byte stack slots at FP+8 and FP+12.
+    CHECK(text.find("  st [r13-4], r2\n  st [r13-8], r3\n  st [r13-12], r4\n"
+                    "  st [r13-16], r5\n  ld r5, [r13+8]\n  st [r13-20], r5\n"
+                    "  ld r5, [r13+12]\n  st [r13-24], r5\n") != std::string::npos);
+    // Caller: only arguments 5 and 6 occupy an 8-byte outgoing area (4 bytes
+    // each); arguments 1-4 are loaded into R2-R5. The old all-8-byte stack form
+    // pushed every argument and reserved 48 bytes.
+    CHECK(text.find("  sub r15, #8\n  ld r6, #5\n  st [r15+0], r6\n"
+                    "  ld r6, #6\n  st [r15+4], r6\n") != std::string::npos);
+    CHECK(text.find("  mov r2, r1\n  ld r3, #2\n  ld r4, #3\n  ld r5, #4\n"
+                    "  call sum6\n  add r15, #8\n") != std::string::npos);
+    CHECK(text.find("  call sum6\n  add r15, #48\n") == std::string::npos);
+}
+
+TEST_CASE("KR232 mixed fixed arguments spill contiguously in declaration order") {
+    const auto generated = generate_for(R"SRC(
+double mixed(int a, int b, int c, int d, int e,
+             double x1, double x2, double x3, double x4, double x5) { return x5; }
+double callmix(void) {
+    return mixed(1, 2, 3, 4, 5, 1.5, 2.5, 3.5, 4.5, 5.5);
+}
+)SRC", krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const auto text = *assembly;
+
+    // e (the fifth integer) occupies the 4-byte slot at FP+8; x5 (the fifth
+    // floating value) follows at FP+12 in an 8-byte slot, with no alignment gap.
+    // x1-x4 arrive in F0-F3.
+    CHECK(text.find("  st [r13-4], r2\n  st [r13-8], r3\n  st [r13-12], r4\n"
+                    "  st [r13-16], r5\n  ld r5, [r13+8]\n  st [r13-20], r5\n"
+                    "  fst f0, [r13-28]\n  fst f1, [r13-36]\n"
+                    "  fst f2, [r13-44]\n  fst f3, [r13-52]\n"
+                    "  fld f0, [r13+12]\n  fst f0, [r13-60]\n") !=
+          std::string::npos);
+    // Caller reserves 12 bytes: e at +0, x5 at +4; x1-x4 fill F0-F3 last.
+    CHECK(text.find("  sub r15, #12\n  ld r6, #5\n  st [r15+0], r6\n") !=
+          std::string::npos);
+    CHECK(text.find("  fst f0, [r15+4]\n") != std::string::npos);
+    CHECK(text.find("  ld r3, #2\n  ld r4, #3\n  ld r5, #4\n") !=
+          std::string::npos);
+    CHECK(text.find("  call mixed\n  add r15, #12\n") != std::string::npos);
+    CHECK(text.find("  call mixed\n  add r15, #80\n") == std::string::npos);
+}
+
+TEST_CASE("KR232 variadic calls keep the all-eight-byte stack convention") {
+    const auto generated = generate_for(R"SRC(
+int vf(int a, int b, int c, int d, int e, ...) { return a + b + c + d + e; }
+int vcall(void) { return vf(1, 2, 3, 4, 5, 6, 7); }
+)SRC", krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const auto text = *assembly;
+
+    // The variadic callee reads every named parameter from its 8-byte slot.
+    for (const int offset : {8, 16, 24, 32, 40}) {
+        CHECK(text.find("  ld r5, [r13+" + std::to_string(offset) + "]\n") !=
+              std::string::npos);
+    }
+    // The caller still pushes all seven arguments in 8-byte slots and reserves
+    // 56 bytes; it must not take the fixed register path.
+    CHECK(text.find("  call vf\n  add r15, #56\n") != std::string::npos);
+    CHECK(text.find("  call vf\n  add r15, #8\n") == std::string::npos);
+}
+
+TEST_CASE("KR232 fixed indirect calls with more than four parameters share the stack layout") {
+    const auto generated = generate_for(R"SRC(
+typedef int (*Fn)(int, int, int, int, int, int);
+int icall(Fn f) { return f(1, 2, 3, 4, 5, 6); }
+)SRC", krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const auto text = *assembly;
+
+    CHECK(text.find("  sub r15, #8\n  ld r6, #5\n  st [r15+0], r6\n"
+                    "  ld r6, #6\n  st [r15+4], r6\n") != std::string::npos);
+    CHECK(text.find("  mov r2, r1\n  ld r3, #2\n  ld r4, #3\n  ld r5, #4\n") !=
+          std::string::npos);
+    CHECK(text.find("  call r7\n  add r15, #8\n") != std::string::npos);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

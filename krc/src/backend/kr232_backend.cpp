@@ -1134,13 +1134,72 @@ bool instruction_clobbers_caller_register(const ir::Instruction& instruction,
     }
 }
 
+// Where one fixed KR232 argument travels per docs/abi-kr232.md: the first four
+// integer/pointer words in R2-R5 and the first four floating-point values in
+// F0-F3, both allocated independently in parameter order. Every later argument
+// is spilled contiguously in parameter order from FP+8: four bytes for an
+// integer, pointer or hidden aggregate pointer, and eight bytes for a floating
+// argument. A variadic or unprototyped call uses the all-8-byte stack form
+// instead and does not consult this table.
+struct Kr232FixedArgument {
+    bool floating = false;
+    bool in_register = false;
+    unsigned register_index = 0;
+    std::uint32_t stack_offset = 0;
+    std::uint32_t bytes = 4;
+};
+
+std::vector<Kr232FixedArgument> classify_kr232_fixed_arguments(
+    const std::vector<ir::TypePtr>& parameters) {
+    std::vector<Kr232FixedArgument> result;
+    result.reserve(parameters.size());
+    unsigned integer_registers = 0;
+    unsigned float_registers = 0;
+    std::uint32_t stack_offset = 0;
+    for (const auto* parameter : parameters) {
+        Kr232FixedArgument argument;
+        argument.floating = parameter != nullptr &&
+                            parameter->kind == ir::TypeKind::Float;
+        argument.bytes = argument.floating ? 8u : 4u;
+        if (argument.floating) {
+            if (float_registers < 4) {
+                argument.in_register = true;
+                argument.register_index = float_registers++;
+            } else {
+                argument.stack_offset = stack_offset;
+                stack_offset += argument.bytes;
+            }
+        } else if (integer_registers < 4) {
+            argument.in_register = true;
+            argument.register_index = integer_registers++;
+        } else {
+            argument.stack_offset = stack_offset;
+            stack_offset += argument.bytes;
+        }
+        result.push_back(argument);
+    }
+    return result;
+}
+
+const ir::Type* function_type_of_value(const ir::Value* value) {
+    if (value == nullptr || value->type == nullptr) {
+        return nullptr;
+    }
+    const ir::Type* type = value->type;
+    if (type->kind == ir::TypeKind::Pointer) {
+        type = type->element;
+    }
+    return type != nullptr && type->kind == ir::TypeKind::Function ? type
+                                                                   : nullptr;
+}
+
 // True when a call reads `value` from its caller home before the argument setup
-// can overwrite that home. Integer arguments fill R2, R3, R4 and R5 in operand
-// order; an indirect callee pointer is materialised after every argument. A
-// value read after a different argument has filled its register would see the
-// wrong word even though the overwrite is "at the use". The stack form pushes
-// every argument through R6/F0 and R3/R7 padding, so it writes no caller-saved
-// integer register before the call.
+// can overwrite that home. Stack arguments are materialised first through
+// R6/R7/F0 and write no argument register; the register arguments then fill
+// R2-R5/F0-F3 in parameter order. A value read after a different argument has
+// filled its register would see the wrong word even though the overwrite is
+// "at the use". Variadic/unprototyped calls use the all-stack form and write no
+// caller-saved integer register before the call.
 bool call_reads_before_clobber(const ir::Instruction& call,
                                const ir::Value* value, unsigned reg) {
     if (call.operands.empty()) {
@@ -1148,27 +1207,31 @@ bool call_reads_before_clobber(const ir::Instruction& call,
     }
     const auto* callee = dynamic_cast<const ir::Function*>(call.operands[0]);
     const bool indirect = callee == nullptr;
-    const bool stack_call =
-        !indirect && callee->type != nullptr &&
-        (callee->type->variadic || callee->type->unprototyped ||
-         callee->type->parameters.size() > 4);
-    if (stack_call) {
+    const ir::Type* callee_type =
+        indirect ? function_type_of_value(call.operands[0])
+                 : (callee->type != nullptr ? callee->type : nullptr);
+    if (callee_type == nullptr || callee_type->variadic ||
+        callee_type->unprototyped) {
         return true;
     }
-    unsigned integer_arguments = 0;
+    const auto arguments = classify_kr232_fixed_arguments(callee_type->parameters);
     bool home_overwritten = false;
-    for (std::size_t index = 1; index < call.operands.size(); ++index) {
-        const ir::Value* operand = call.operands[index];
-        const bool is_float = operand != nullptr && operand->type != nullptr &&
-                              operand->type->kind == ir::TypeKind::Float;
-        const unsigned target = is_float ? 0u : 2u + integer_arguments++;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        const auto& argument = arguments[index];
+        if (!argument.in_register || argument.floating) {
+            continue;
+        }
+        if (index + 1 >= call.operands.size()) {
+            break;
+        }
+        const ir::Value* operand = call.operands[index + 1];
         if (operand == value) {
             if (home_overwritten) {
                 return false;
             }
             continue;
         }
-        if (!is_float && target == reg) {
+        if (2u + argument.register_index == reg) {
             home_overwritten = true;
         }
     }
@@ -4384,21 +4447,23 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         if (returns_record) {
             frame_store("st", return_pointer_slot, "r6");
         }
-        // Arguments arrive in R2-R5, except floating-point ones, which arrive in
-        // F0-F3 and are spilled to their slots with `fst`. A variadic function is
-        // the exception: every argument arrives in an eight-byte stack slot, the
-        // first at [FP+8], because the caller pushed them instead of filling
-        // registers (ADR 0057, variadic convention).
+        // Fixed arguments arrive in R2-R5, except floating-point ones, which
+        // arrive in F0-F3 and are spilled to their slots with `fst`. Arguments
+        // past the first four of either file are read from the contiguous stack
+        // area at [FP+8], four bytes for an integer and eight for a floating
+        // value (docs/abi-kr232.md; ADR 0057's variadic exception is below).
+        // A variadic function remains the exception: every argument arrives in
+        // an eight-byte stack slot from [FP+8].
         const bool variadic_function = function->type != nullptr && function->type->variadic;
-        const bool stack_arguments =
-            variadic_function || function->parameters.size() > 4;
-        std::size_t integer_argument = 0;
-        std::size_t float_argument = 0;
+        const auto fixed_arguments =
+            variadic_function || function->type == nullptr
+                ? std::vector<Kr232FixedArgument>{}
+                : classify_kr232_fixed_arguments(function->type->parameters);
         for (std::size_t i = 0; i < function->parameters.size(); ++i) {
             const auto slot = slot_of.at(function->parameters[i].get());
             const ir::Type* type = function->parameters[i]->type;
             const bool is_float = type != nullptr && type->kind == ir::TypeKind::Float;
-            if (stack_arguments) {
+            if (variadic_function) {
                 const std::uint32_t incoming = 8u + 8u * static_cast<std::uint32_t>(i);
                 if (is_float) {
                     out << "  fld f0, [r13+" << incoming << "]\n";
@@ -4409,10 +4474,28 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 }
                 continue;
             }
+            if (i < fixed_arguments.size() && fixed_arguments[i].in_register) {
+                if (is_float) {
+                    frame_store_float(
+                        "f" + std::to_string(fixed_arguments[i].register_index),
+                        slot);
+                } else {
+                    frame_store(
+                        "st", slot,
+                        "r" + std::to_string(2u + fixed_arguments[i].register_index));
+                }
+                continue;
+            }
+            const std::uint32_t incoming =
+                8u + (i < fixed_arguments.size()
+                          ? fixed_arguments[i].stack_offset
+                          : static_cast<std::uint32_t>(4 * i));
             if (is_float) {
-                frame_store_float("f" + std::to_string(float_argument++), slot);
+                out << "  fld f0, [r13+" << incoming << "]\n";
+                frame_store_float("f0", slot);
             } else {
-                frame_store("st", slot, "r" + std::to_string(2u + integer_argument++));
+                out << "  ld r5, [r13+" << incoming << "]\n";
+                frame_store("st", slot, "r5");
             }
         }
 
@@ -6716,11 +6799,6 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         // unwinder enters the landing pad directly, so the region
                         // is the descriptor's only trace of it (ADR 0065).
                         const bool invoke = instruction->opcode == ir::Opcode::Invoke;
-                        // Arguments are typed: integers fill r2-r5, doubles fill
-                        // f0-f3, each in its own order, which is how the callee's
-                        // prologue stores them.
-                        unsigned integer_arguments = 0;
-                        unsigned float_arguments = 0;
                         if (instruction->operands.empty()) {
                             error = "kr232 backend: call without a callee";
                             return std::nullopt;
@@ -6761,76 +6839,55 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         };
                         const auto* callee =
                             dynamic_cast<const ir::Function*>(instruction->operands[0]);
-                        if (callee == nullptr) {
-                            // An indirect call: a virtual dispatch reaches a function
-                            // pointer loaded from the vtable. The ISA has no call
-                            // through a register, so the return address is pushed and
-                            // the callee is reached with `jmp rD` -- `ret` pops what
-                            // was pushed, exactly as `call` would have left it. The
-                            // pushed address is this function's pc while the callee
-                            // runs, so it is the region's inclusive end.
-                            if (instruction->operands.size() > 5) {
-                                error =
-                                    "kr232 backend: more than four arguments needs the stack form";
-                                return std::nullopt;
-                            }
-                            for (std::size_t i = 1; i < instruction->operands.size(); ++i) {
-                                const ir::Value* argument = instruction->operands[i];
-                                if (argument->type != nullptr &&
-                                    argument->type->kind == ir::TypeKind::Float) {
-                                    materialize_float(argument, float_arguments++);
-                                } else {
-                                    materialize(argument, 2u + integer_arguments++);
+                        const bool indirect_call = callee == nullptr;
+                        const ir::Type* callee_type =
+                            indirect_call
+                                ? function_type_of_value(instruction->operands[0])
+                                : (callee->type != nullptr ? callee->type : nullptr);
+                        if (callee_type == nullptr) {
+                            error = "kr232 backend: call target has no function type";
+                            return std::nullopt;
+                        }
+                        // A variadic or unprototyped call keeps the all-eight-byte
+                        // stack convention. A fixed call uses the frozen ABI: the
+                        // first four integer/pointer words in R2-R5, the first four
+                        // FP values in F0-F3, and later arguments contiguously in
+                        // parameter order from FP+8 (4 bytes integer/pointer, 8 bytes
+                        // floating), as docs/abi-kr232.md describes.
+                        const bool callee_variadic =
+                            callee_type->variadic || callee_type->unprototyped;
+                        std::vector<Kr232FixedArgument> call_arguments;
+                        if (!callee_variadic) {
+                            call_arguments =
+                                classify_kr232_fixed_arguments(callee_type->parameters);
+                        }
+                        const std::size_t argument_count =
+                            instruction->operands.size() - 1;
+                        if (!callee_variadic &&
+                            call_arguments.size() < argument_count) {
+                            error =
+                                "kr232 backend: call has more arguments than its "
+                                "function type declares";
+                            return std::nullopt;
+                        }
+                        std::uint32_t stack_bytes = 0;
+                        if (callee_variadic) {
+                            stack_bytes =
+                                8u * static_cast<std::uint32_t>(argument_count);
+                        } else {
+                            for (std::size_t i = 0;
+                                 i < argument_count && i < call_arguments.size(); ++i) {
+                                if (!call_arguments[i].in_register) {
+                                    stack_bytes = std::max(
+                                        stack_bytes,
+                                        call_arguments[i].stack_offset +
+                                            call_arguments[i].bytes);
                                 }
                             }
-                            materialize(instruction->operands[0], kAddressReg);
-                            if (invoke) {
-                                out << region_start << ":\n";
-                            }
-                            out << "  call r" << kAddressReg << "\n";
-                            if (invoke) {
-                                out << region_start << ".end:\n";
-                            }
-                            if (instruction->type != nullptr &&
-                                instruction->type->kind == ir::TypeKind::Float) {
-                                // An indirect floating-point call returns in F0,
-                                // exactly like the direct form below.
-                                out << "  mov r7, r13\n";
-                                out << "  sub r7, #"
-                                    << (4u + 4u * slot_of.at(instruction.get()))
-                                    << "\n";
-                                out << "  fst f0, [r7]\n";
-                            } else if (instruction->type != nullptr &&
-                                       instruction->type->kind !=
-                                           ir::TypeKind::Void) {
-                                out << "  mov r" << kValueReg << ", r2\n";
-                                store_result(instruction.get(), kValueReg);
-                            }
-                            // Reload after the result has been captured; R2 may
-                            // hold the return value before this point.
-                            if (!emit_caller_spill(instruction.get(), true)) {
-                                return std::nullopt;
-                            }
-                            record_region();
-                            emit_normal_edge();
-                            break;
                         }
-                        // A variadic callee has no register limit: every argument
-                        // is pushed in an eight-byte slot below. A fixed function
-                        // with more than four parameters uses the same stack form,
-                        // with the callee reading every parameter from the stack.
-                        const bool callee_variadic =
-                            callee->type != nullptr &&
-                            (callee->type->variadic || callee->type->unprototyped);
-                        const bool stack_call =
-                            callee_variadic ||
-                            (callee->type != nullptr &&
-                             callee->type->parameters.size() > 4);
-                        // Every stack argument is an eight-byte slot, pushed last
-                        // first so the first sits at [FP+8] in the callee. Fill the
-                        // stack form before R2-R5: its padding uses the second
-                        // scratch, which is an argument register (R3).
-                        if (stack_call) {
+                        if (callee_variadic) {
+                            // Every argument is an eight-byte slot, pushed last
+                            // first so the first sits at [FP+8] in the callee.
                             for (std::size_t i = instruction->operands.size(); i-- > 1;) {
                                 const ir::Value* argument = instruction->operands[i];
                                 const bool argument_float =
@@ -6859,18 +6916,55 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 }
                             }
                         } else {
-                            for (std::size_t i = 1; i < instruction->operands.size(); ++i) {
-                                const ir::Value* argument = instruction->operands[i];
-                                if (argument->type != nullptr &&
-                                    argument->type->kind == ir::TypeKind::Float) {
-                                    materialize_float(argument, float_arguments++);
+                            // Spilled arguments first: they materialise through
+                            // R6/F0 and do not overwrite an argument register.
+                            if (stack_bytes != 0) {
+                                out << "  sub r15, #" << stack_bytes << "\n";
+                                for (std::size_t i = 0; i < argument_count; ++i) {
+                                    const auto& location = call_arguments[i];
+                                    if (location.in_register) {
+                                        continue;
+                                    }
+                                    const ir::Value* argument =
+                                        instruction->operands[i + 1];
+                                    if (location.floating) {
+                                        materialize_float(argument, 0);
+                                        out << "  fst f0, [r15+"
+                                            << location.stack_offset << "]\n";
+                                    } else {
+                                        materialize(argument, kValueReg);
+                                        out << "  st [r15+"
+                                            << location.stack_offset << "], r"
+                                            << kValueReg << "\n";
+                                    }
+                                }
+                            }
+                            // Then the register arguments in parameter order.
+                            for (std::size_t i = 0; i < argument_count; ++i) {
+                                const auto& location = call_arguments[i];
+                                if (!location.in_register) {
+                                    continue;
+                                }
+                                const ir::Value* argument =
+                                    instruction->operands[i + 1];
+                                if (location.floating) {
+                                    materialize_float(argument,
+                                                      location.register_index);
                                 } else {
-                                    materialize(argument, 2u + integer_arguments++);
+                                    materialize(argument,
+                                                2u + location.register_index);
                                 }
                             }
                         }
+                        // An indirect target is materialised after every argument,
+                        // exactly as before; the direct target is named by CALL.
+                        if (indirect_call) {
+                            materialize(instruction->operands[0], kAddressReg);
+                        }
                         // A record return needs a destination the callee copies
-                        // into; the caller names it in R6.
+                        // into; the caller names it in R6. Load it after argument
+                        // evaluation and target materialisation so neither can
+                        // overwrite it.
                         const auto destination = aggregate_destination.find(instruction.get());
                         if (destination != aggregate_destination.end()) {
                             out << "  mov r6, r13\n";
@@ -6879,20 +6973,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         if (invoke) {
                             out << region_start << ":\n";
                         }
-                        out << "  call " << callee->name << "\n";
+                        if (indirect_call) {
+                            out << "  call r" << kAddressReg << "\n";
+                        } else {
+                            out << "  call " << callee->name << "\n";
+                        }
                         if (invoke) {
                             // The return address the callee pushes is this label's
                             // address: the unwinder matches it as the region's
                             // inclusive end_pc.
                             out << region_start << ".end:\n";
                         }
-                        if (stack_call) {
-                            out << "  add r15, #"
-                                << (8u * static_cast<unsigned>(
-                                              instruction->operands.size() - 1))
-                                << "\n";
-                        }
-                        if (instruction->type != nullptr &&
+                        if (stack_bytes != 0) {
+                            out << "  add r15, #" << stack_bytes << "\n";
+                        }                        if (instruction->type != nullptr &&
                             instruction->type->kind == ir::TypeKind::Float) {
                             // A floating-point result comes back in F0.
                             out << "  mov r7, r13\n";
