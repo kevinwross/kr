@@ -276,6 +276,62 @@ void Lexer::lex_string(std::vector<Token>& tokens, std::size_t prefix_length) {
     tokens.push_back(make_token(TokenKind::String, start, position_ - start));
 }
 
+void Lexer::lex_raw_string(std::vector<Token>& tokens, std::size_t prefix_length) {
+    const auto start = position_;
+    // `prefix_length` counts the encoding/raw prefix before the opening quote:
+    // R" = 1, uR"/UR"/LR" = 2, u8R" = 3. The encoding (without the R) is kept
+    // on the normalized token so the existing literal path sees u8/u/U/L.
+    const std::string encoding = std::string(source_.substr(start, prefix_length - 1));
+    position_ += prefix_length;
+    ++position_;  // opening quote
+    const auto delimiter_start = position_;
+    while (!at_end() && peek() != '(' && peek() != '\n' && peek() != '"') {
+        ++position_;
+    }
+    if (at_end() || peek() != '(') {
+        diagnostics_.report(Severity::Error,
+                            sources_.location(file_id_, static_cast<std::uint32_t>(start)),
+                            "malformed raw string literal");
+        tokens.push_back(make_token(TokenKind::String, start, position_ - start));
+        return;
+    }
+    const std::string delimiter(
+        source_.substr(delimiter_start, position_ - delimiter_start));
+    ++position_;  // '('
+    const std::string terminator = ")" + delimiter + "\"";
+    std::string body;
+    bool closed = false;
+    while (!at_end()) {
+        if (source_.substr(position_).rfind(terminator, 0) == 0) {
+            position_ += terminator.size();
+            closed = true;
+            break;
+        }
+        body.push_back(peek());
+        ++position_;
+    }
+    if (!closed) {
+        diagnostics_.report(Severity::Error,
+                            sources_.location(file_id_, static_cast<std::uint32_t>(start)),
+                            "unterminated raw string literal");
+    }
+    // Normalize to an ordinary string token whose escapes decode back to the
+    // raw characters: backslashes and quotes are escaped, everything else is
+    // literal. The parser and Sema then need no separate raw-string path.
+    std::string normalized = encoding;
+    normalized.push_back('"');
+    for (const char c : body) {
+        if (c == '\\' || c == '"') {
+            normalized.push_back('\\');
+        }
+        normalized.push_back(c);
+    }
+    normalized.push_back('"');
+    tokens.push_back(Token{TokenKind::String, std::move(normalized),
+                           SourceLocation{file_id_,
+                                          static_cast<std::uint32_t>(start)}});
+}
+
 bool Lexer::lex_punctuator(std::vector<Token>& tokens) {
     const auto start = position_;
     const char first = peek();
@@ -345,6 +401,19 @@ std::vector<Token> Lexer::tokenize() {
         const auto start = position_;
         const char c = peek();
         if (is_identifier_start(c)) {
+            const bool raw_string_prefix =
+                (c == 'R' && peek(1) == '"') ||
+                (c == 'u' && peek(1) == '8' && peek(2) == 'R' && peek(3) == '"') ||
+                ((c == 'u' || c == 'U' || c == 'L') && peek(1) == 'R' &&
+                 peek(2) == '"');
+            if (raw_string_prefix) {
+                const std::size_t prefix =
+                    (c == 'u' && peek(1) == '8')
+                        ? 3
+                        : ((c == 'u' || c == 'U' || c == 'L') ? 2 : 1);
+                lex_raw_string(tokens, prefix);
+                continue;
+            }
             const bool string_prefix =
                 (c == 'u' && peek(1) == '8' && (peek(2) == '"' || peek(2) == '\'')) ||
                 ((c == 'u' || c == 'U' || c == 'L') && (peek(1) == '"' || peek(1) == '\''));

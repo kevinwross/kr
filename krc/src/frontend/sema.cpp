@@ -1235,7 +1235,17 @@ TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
             info->is_final = true;
         }
         if (label.starts_with("base:")) {
-            info->base = type_named(label.substr(5));
+            const auto base_name = label.substr(5);
+            info->base = type_named(base_name);
+            if (info->base && (info->base->kind != TypeKind::Record ||
+                               !info->base->record)) {
+                error(specifier.location,
+                      "base '" + base_name + "' is not a class type");
+                info->base = nullptr;
+            } else if (!info->base) {
+                error(specifier.location,
+                      "unknown base class '" + base_name + "'");
+            }
             if (info->base && info->base->kind == TypeKind::Record &&
                 info->base->record && info->base->record->is_final) {
                 error(specifier.location,
@@ -1448,6 +1458,7 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
     }
 
     unsigned bit_width = 0;
+    long long bit_width_value = 0;
     bool has_bit_width = false;
     for (std::size_t index = 1; index < member.children.size(); ++index) {
         const auto* child = member.children[index].get();
@@ -1463,8 +1474,11 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
         }
         if (!is_declarator_kind(child->kind)) {
             long long width = 0;
-            if (evaluate_constant(*child, width) && width >= 0) {
-                bit_width = static_cast<unsigned>(width);
+            if (evaluate_constant(*child, width)) {
+                bit_width_value = width;
+                bit_width = width > 0 && width <= 0xFFFFFFFFLL
+                                ? static_cast<unsigned>(width)
+                                : 0u;
                 has_bit_width = true;
             }
             continue;
@@ -1587,6 +1601,26 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
             std::find(specifier_labels.begin(), specifier_labels.end(), "mutable") !=
             specifier_labels.end();
         if (has_bit_width) {
+            if (member_info.type && !is_integer(*member_info.type)) {
+                error(child->location,
+                      "bit-field has non-integral type '" +
+                          type_name(*member_info.type) + "'");
+            } else if (bit_width_value <= 0) {
+                error(child->location,
+                      "bit-field width must be a positive integer");
+            } else if (member_info.type) {
+                const auto declared_bits = integer_bits_of(*member_info.type);
+                if (declared_bits != 0 &&
+                    static_cast<unsigned long long>(bit_width_value) >
+                        declared_bits) {
+                    error(child->location,
+                          "bit-field width " +
+                              std::to_string(bit_width_value) +
+                              " exceeds the width of type '" +
+                              type_name(*member_info.type) + "' (" +
+                              std::to_string(declared_bits) + " bits)");
+                }
+            }
             member_info.bit_field = true;
             member_info.bit_width = bit_width;
             has_bit_width = false;
@@ -6129,6 +6163,9 @@ void Sema::analyze_statement(const AstNode& statement) {
             // same way IRGen does below.
             bool condition = true;
             if (!evaluate_constant_condition(*statement.children[0], condition)) {
+                error(statement.children[0]->location,
+                      "condition of 'if constexpr' is not an integer constant "
+                      "expression");
                 condition = true;
             }
             const auto branch = condition ? 1u : 2u;
@@ -9080,9 +9117,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                     null_pointer_constants.push_back(
                         argument && is_null_pointer_constant(*argument));
                 }
-                const FunctionOverload* selected = nullptr;
-                int best_score = std::numeric_limits<int>::max();
-                bool ambiguous = false;
+                struct FreeCandidate {
+                    const FunctionOverload* entry = nullptr;
+                    std::vector<int> ranks;
+                };
+                std::vector<FreeCandidate> candidates;
                 for (const auto& entry : overloads->second) {
                     if (!entry.type || entry.type->kind != TypeKind::Function) {
                         continue;
@@ -9098,7 +9137,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                         continue;
                     }
                     bool viable = true;
-                    int score = 0;
+                    std::vector<int> ranks;
                     for (std::size_t index = 0; index < arguments.size(); ++index) {
                         const auto rank = conversion_rank(
                             argument_types[index], parameters[index],
@@ -9107,16 +9146,55 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                             viable = false;
                             break;
                         }
-                        score += *rank;
+                        ranks.push_back(*rank);
                     }
-                    if (!viable) {
-                        continue;
+                    if (viable) {
+                        candidates.push_back({&entry, std::move(ranks)});
                     }
-                    if (score < best_score) {
-                        best_score = score;
-                        selected = &entry;
-                        ambiguous = false;
-                    } else if (score == best_score) {
+                }
+                const FunctionOverload* selected = nullptr;
+                bool ambiguous = false;
+                if (candidates.empty()) {
+                    selected = nullptr;
+                } else if (candidates.size() == 1) {
+                    selected = candidates.front().entry;
+                } else {
+                    // C++ [over.match.best]: a candidate is better only when it
+                    // is no worse on every argument and better on at least one.
+                    // Summing ranks can select a candidate that no per-argument
+                    // dominance relation supports.
+                    const auto better = [](const FreeCandidate& left,
+                                           const FreeCandidate& right) {
+                        bool strictly_better = false;
+                        for (std::size_t index = 0;
+                             index < left.ranks.size() && index < right.ranks.size();
+                             ++index) {
+                            if (left.ranks[index] > right.ranks[index]) {
+                                return false;
+                            }
+                            if (left.ranks[index] < right.ranks[index]) {
+                                strictly_better = true;
+                            }
+                        }
+                        return strictly_better;
+                    };
+                    std::vector<std::size_t> best;
+                    for (std::size_t index = 0; index < candidates.size(); ++index) {
+                        bool dominated = false;
+                        for (std::size_t other = 0; other < candidates.size(); ++other) {
+                            if (other != index &&
+                                better(candidates[other], candidates[index])) {
+                                dominated = true;
+                                break;
+                            }
+                        }
+                        if (!dominated) {
+                            best.push_back(index);
+                        }
+                    }
+                    if (best.size() == 1) {
+                        selected = candidates[best.front()].entry;
+                    } else {
                         ambiguous = true;
                     }
                 }
@@ -10323,9 +10401,6 @@ std::optional<long long> Sema::parse_character_literal(std::string_view text) co
             break;
         case '"':
             value = '"';
-            break;
-        case '0':
-            value = 0;
             break;
         case 'x': {
             value = 0;

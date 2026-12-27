@@ -223,6 +223,29 @@ TEST_CASE("preprocessor reports #error") {
     CHECK(result.had_errors);
 }
 
+TEST_CASE("preprocessor decodes octal and standard character escapes") {
+    // M-01: a leading-zero octal escape was shadowed by the '0' branch, and
+    // \\a/\\b/\\f/\\v were unhandled in #if character constants.
+    const auto result = preprocess(
+        "#if '\\012' == 10 && '\\a' == 7 && '\\b' == 8 && '\\f' == 12 && "
+        "'\\v' == 11 && '\\x1f' == 31\n"
+        "int escapes_ok;\n"
+        "#endif\n");
+    CHECK_FALSE(result.had_errors);
+    CHECK(text_of(result.tokens) == "int escapes_ok ;");
+}
+
+TEST_CASE("preprocessor diagnoses overflow and out-of-range shifts") {
+    // M-02: IfParser evaluated with unchecked signed arithmetic (host UB).
+    CHECK(preprocess("#if 1 << 64\nint x;\n#endif\n").had_errors);
+    CHECK(preprocess("#if 1 >> 64\nint x;\n#endif\n").had_errors);
+    CHECK(preprocess("#if 9223372036854775807 + 1\nint x;\n#endif\n").had_errors);
+    CHECK(preprocess("#if 9223372036854775807 * 2\nint x;\n#endif\n").had_errors);
+    CHECK(preprocess("#if -9223372036854775807 - 2\nint x;\n#endif\n").had_errors);
+    CHECK_FALSE(preprocess("#if (1 << 4) == 16 && (32 >> 2) == 8\nint ok;\n#endif\n")
+                    .had_errors);
+}
+
 TEST_CASE("preprocessor limits include nesting depth") {
     // H-04/F5: recursion was bounded only by #pragma once, so a chain of headers
     // without guards recursed without limit and eventually overflowed the host

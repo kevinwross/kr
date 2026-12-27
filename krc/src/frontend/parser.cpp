@@ -155,7 +155,10 @@ void Parser::error(const Token& token, std::string message) {
 
 void Parser::synchronize() {
     while (!at_end()) {
-        if (match(";")) {
+        // Stop before the terminator; callers advance past it once. Consuming
+        // the ';' here and letting the caller advance again dropped the token
+        // that followed the statement.
+        if (check(";")) {
             return;
         }
         if (check("}")) {
@@ -313,9 +316,6 @@ std::unique_ptr<AstNode> Parser::parse_external_declaration() {
                     parameters.push_back(peek().text);
                     parameter_is_value.push_back(is_value);
                     parameter_is_pack.push_back(is_pack);
-                    if (!is_value) {
-                        typedef_names_.insert(peek().text);
-                    }
                     ++position_;
                 } else {
                     ++position_;
@@ -347,7 +347,15 @@ std::unique_ptr<AstNode> Parser::parse_external_declaration() {
             declaration->children.push_back(std::move(init));
             block->children.push_back(std::move(declaration));
         }
+        std::unordered_set<std::string> template_parameter_scope;
+        for (std::size_t index = 0; index < parameters.size(); ++index) {
+            if (index >= parameter_is_value.size() || !parameter_is_value[index]) {
+                template_parameter_scope.insert(parameters[index]);
+            }
+        }
+        template_parameter_scopes_.push_back(std::move(template_parameter_scope));
         auto body = parse_external_declaration();
+        template_parameter_scopes_.pop_back();
         if (body) {
             // The parameter names are recorded on each definition so Sema can
             // instantiate the pattern for argument types the int substitution
@@ -946,8 +954,18 @@ std::unique_ptr<AstNode> Parser::parse_decl_specifiers() {
 }
 
 bool Parser::is_typedef_name(std::string_view name) const {
-    return !is_shadowed_local(name) &&
-           typedef_names_.find(std::string(name)) != typedef_names_.end();
+    if (is_shadowed_local(name)) {
+        return false;
+    }
+    if (typedef_names_.find(std::string(name)) != typedef_names_.end()) {
+        return true;
+    }
+    for (const auto& scope : template_parameter_scopes_) {
+        if (scope.find(std::string(name)) != scope.end()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Parser::is_shadowed_local(std::string_view name) const {
@@ -2289,6 +2307,12 @@ bool Parser::is_declaration_start() const {
     if (token.kind == TokenKind::Identifier && is_typedef_name(token.text)) {
         return true;
     }
+    // An unqualified class template-id starts a type name (`new Box<int>(1)`,
+    // `sizeof(Box<int>)`, functional construction of an instance).
+    if (cxx_mode_ && token.kind == TokenKind::Identifier &&
+        class_names_.count(token.text) != 0 && peek(1).is("<")) {
+        return true;
+    }
     if (cxx_mode_ && token.kind == TokenKind::Identifier && token.text == "decltype" &&
         peek(1).is("(")) {
         return true;
@@ -2798,6 +2822,17 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
             node->children.push_back(
                 make_ast(AstKind::TypeName, peek().location, peek().text));
             ++position_;
+        } else if (cxx_mode_ && peek().kind == TokenKind::Identifier &&
+                   peek(1).is("<") && class_names_.count(peek().text) != 0) {
+            // `new Box<int>(1)`: parse the class template-id as a type name
+            // without letting the abstract declarator parser read `(1)` as a
+            // parenthesised declarator; the argument list belongs to `new`.
+            auto specifiers = parse_decl_specifiers();
+            if (specifiers) {
+                auto type = make_ast(AstKind::TypeName, specifiers->location);
+                type->children.push_back(std::move(specifiers));
+                node->children.push_back(std::move(type));
+            }
         } else if (is_type_name_start()) {
             auto type = parse_type_name();
             if (type) {

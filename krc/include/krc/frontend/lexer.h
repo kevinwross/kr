@@ -50,6 +50,7 @@ private:
     void lex_number(std::vector<Token>& tokens);
     void lex_char(std::vector<Token>& tokens, std::size_t prefix_length);
     void lex_string(std::vector<Token>& tokens, std::size_t prefix_length);
+    void lex_raw_string(std::vector<Token>& tokens, std::size_t prefix_length);
     bool lex_punctuator(std::vector<Token>& tokens);
 
     const SourceManager& sources_;

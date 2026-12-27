@@ -173,6 +173,10 @@ private:
     bool nesting_reported_ = false;
     // Template parameter names whose int substitution has been emitted.
     std::unordered_set<std::string> template_stubs_;
+    // Template parameter names visible while parsing the template's own
+    // declaration. They are scoped here rather than left in typedef_names_ so
+    // a template parameter never leaks into the surrounding file scope.
+    std::vector<std::unordered_set<std::string>> template_parameter_scopes_;
     bool had_error_ = false;
 };
 

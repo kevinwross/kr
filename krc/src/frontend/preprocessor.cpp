@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -104,6 +105,21 @@ std::optional<long long> parse_character(std::string_view text) {
         case 'r':
             value = '\r';
             break;
+        case 'a':
+            value = 7;
+            break;
+        case 'b':
+            value = 8;
+            break;
+        case 'f':
+            value = 12;
+            break;
+        case 'v':
+            value = 11;
+            break;
+        case '?':
+            value = '?';
+            break;
         case '\\':
             value = '\\';
             break;
@@ -113,9 +129,31 @@ std::optional<long long> parse_character(std::string_view text) {
         case '"':
             value = '"';
             break;
-        case '0':
+        case 'x': {
             value = 0;
+            int digits = 0;
+            while (index < text.size()) {
+                const char character = text[index];
+                int digit = -1;
+                if (character >= '0' && character <= '9') {
+                    digit = character - '0';
+                } else if (character >= 'a' && character <= 'f') {
+                    digit = character - 'a' + 10;
+                } else if (character >= 'A' && character <= 'F') {
+                    digit = character - 'A' + 10;
+                }
+                if (digit < 0) {
+                    break;
+                }
+                value = value * 16 + digit;
+                ++digits;
+                ++index;
+            }
+            if (digits == 0) {
+                return std::nullopt;
+            }
             break;
+        }
         default:
             if (escape >= '0' && escape <= '7') {
                 value = escape - '0';
@@ -180,6 +218,66 @@ private:
             return true;
         }
         return false;
+    }
+
+    void report_overflow() {
+        diagnostics_.report(Severity::Error, location_,
+                            "integer overflow in preprocessor expression");
+    }
+
+    long long checked_add(long long left, long long right) {
+        const unsigned long long bits =
+            static_cast<unsigned long long>(left) +
+            static_cast<unsigned long long>(right);
+        const long long result = static_cast<long long>(bits);
+        if (((left >= 0) == (right >= 0)) && ((result >= 0) != (left >= 0))) {
+            report_overflow();
+            return 0;
+        }
+        return result;
+    }
+
+    long long checked_sub(long long left, long long right) {
+        const unsigned long long bits =
+            static_cast<unsigned long long>(left) -
+            static_cast<unsigned long long>(right);
+        const long long result = static_cast<long long>(bits);
+        if (((left >= 0) != (right >= 0)) && ((result >= 0) != (left >= 0))) {
+            report_overflow();
+            return 0;
+        }
+        return result;
+    }
+
+    long long checked_mul(long long left, long long right) {
+        const long long minimum = std::numeric_limits<long long>::min();
+        if ((left == -1 && right == minimum) ||
+            (right == -1 && left == minimum)) {
+            report_overflow();
+            return 0;
+        }
+        const unsigned long long bits =
+            static_cast<unsigned long long>(left) *
+            static_cast<unsigned long long>(right);
+        const long long result = static_cast<long long>(bits);
+        if (left != 0 && right != 0 && result / left != right) {
+            report_overflow();
+            return 0;
+        }
+        return result;
+    }
+
+    long long checked_shift(long long value, long long count, bool left) {
+        if (count < 0 || count >= 64) {
+            diagnostics_.report(Severity::Error, location_,
+                                "shift count out of range in preprocessor expression");
+            return 0;
+        }
+        if (left) {
+            return static_cast<long long>(
+                static_cast<unsigned long long>(value) << static_cast<unsigned>(count));
+        }
+        return value >> static_cast<unsigned>(count);
     }
 
     long long parse_conditional() {
@@ -272,9 +370,9 @@ private:
         auto value = parse_additive();
         for (;;) {
             if (match("<<")) {
-                value = value << parse_additive();
+                value = checked_shift(value, parse_additive(), true);
             } else if (match(">>")) {
-                value = value >> parse_additive();
+                value = checked_shift(value, parse_additive(), false);
             } else {
                 return value;
             }
@@ -285,9 +383,9 @@ private:
         auto value = parse_multiplicative();
         for (;;) {
             if (match("+")) {
-                value += parse_multiplicative();
+                value = checked_add(value, parse_multiplicative());
             } else if (match("-")) {
-                value -= parse_multiplicative();
+                value = checked_sub(value, parse_multiplicative());
             } else {
                 return value;
             }
@@ -298,12 +396,16 @@ private:
         auto value = parse_unary();
         for (;;) {
             if (match("*")) {
-                value *= parse_unary();
+                value = checked_mul(value, parse_unary());
             } else if (match("/")) {
                 const auto divisor = parse_unary();
                 if (divisor == 0) {
                     diagnostics_.report(Severity::Error, location_,
                                         "division by zero in preprocessor expression");
+                    value = 0;
+                } else if (value == std::numeric_limits<long long>::min() &&
+                           divisor == -1) {
+                    report_overflow();
                     value = 0;
                 } else {
                     value /= divisor;
@@ -313,6 +415,10 @@ private:
                 if (divisor == 0) {
                     diagnostics_.report(Severity::Error, location_,
                                         "division by zero in preprocessor expression");
+                    value = 0;
+                } else if (value == std::numeric_limits<long long>::min() &&
+                           divisor == -1) {
+                    report_overflow();
                     value = 0;
                 } else {
                     value %= divisor;
@@ -328,7 +434,12 @@ private:
             return parse_unary();
         }
         if (match("-")) {
-            return -parse_unary();
+            const auto operand = parse_unary();
+            if (operand == std::numeric_limits<long long>::min()) {
+                report_overflow();
+                return 0;
+            }
+            return -operand;
         }
         if (match("!")) {
             return parse_unary() == 0 ? 1 : 0;

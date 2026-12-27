@@ -2613,3 +2613,71 @@ int use() {
 }
 )SRC").had_errors);
 }
+
+TEST_CASE("Sema decodes octal and standard character escapes") {
+    // M-01: the leading-zero octal case was shadowed and some escapes missing.
+    CHECK_FALSE(analyze(
+                    "_Static_assert('\\012' == 10, \"octal newline\");\n"
+                    "_Static_assert('\\a' == 7 && '\\b' == 8 && '\\f' == 12 && "
+                    "'\\v' == 11 && '\\x1f' == 31, \"standard escapes\");\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp(
+                    "static_assert('\\012' == 10, \"octal newline\");\n"
+                    "static_assert('\\a' == 7 && '\\x1f' == 31, \"escapes\");\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema range-checks bit-field widths") {
+    // M-13: any non-negative width was accepted and negatives were dropped.
+    CHECK(analyze("struct S { int x : 33; }; int main(void) { return 0; }\n").had_errors);
+    CHECK(analyze("struct S { int x : 0; }; int main(void) { return 0; }\n").had_errors);
+    CHECK(analyze("struct S { int x : -1; }; int main(void) { return 0; }\n").had_errors);
+    CHECK(analyze("struct S { unsigned short x : 17; }; int main(void) { return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("struct S { int x : 3; unsigned short y : 16; };\n"
+                        "int main(void) { return 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("template parameters do not leak into file scope") {
+    // M-15: template parameter names were inserted into file-scope typedef_names_
+    // and never removed. They must be visible only while parsing the template.
+    CHECK_FALSE(analyze_cpp("template <typename T> T identity(T value) { return value; }\n"
+                            "int main() { return identity(1); }\n")
+                    .had_errors);
+    CHECK(analyze_cpp("template <typename T> T identity(T value) { return value; }\n"
+                      "int main() { T value = 0; return value; }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema overload resolution uses per-argument dominance") {
+    // M-09: summing ranks picked pick(int, double) for (int, int) even though
+    // pick(bool, bool) is better on the second argument and worse on the first.
+    CHECK(analyze_cpp("void pick(int, double); void pick(bool, bool);\n"
+                      "int main() { pick(1, 1); return 0; }\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("void pick(int, double); void pick(long, double);\n"
+                            "int main() { pick(1, 1.0); return 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema diagnoses non-constant if constexpr and unknown bases") {
+    CHECK(analyze_cpp("int f(int x) { if constexpr (x) { return 1; } return 0; }\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("int f() { if constexpr (1) { return 1; } return 0; }\n")
+                    .had_errors);
+    CHECK(analyze_cpp("struct D : Missing { int x; }; int main() { return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct D : int { int x; }; int main() { return 0; }\n").had_errors);
+    CHECK_FALSE(analyze_cpp("struct B { int x; }; struct D : B { int y; };\n"
+                            "int main() { struct D d; d.x = 1; return d.x; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema accepts new expressions of class template instances") {
+    // DGX Medium: `new Box<int>(1)` did not parse because the template-id was
+    // not treated as a type name in the new-expression path.
+    CHECK_FALSE(analyze_cpp("template <typename T> struct Box { T value; };\n"
+                            "Box<int>* make() { return new Box<int>(1); }\n"
+                            "int main() { return make() != 0; }\n")
+                    .had_errors);
+}

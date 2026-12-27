@@ -92,3 +92,22 @@ TEST_CASE("lexer diagnoses unterminated literals") {
     const auto comment_result = lex("/* unterminated");
     CHECK(comment_result.had_errors);
 }
+
+TEST_CASE("lexer recognizes raw string literals") {
+    // M-03: R"..." used to lex as identifier R followed by an ordinary string,
+    // so the raw spelling leaked into the meaning. Raw text is normalized to a
+    // regular string token whose escapes decode to the raw characters.
+    const auto result = lex("R\"(a\\nb)\" R\"xy(q)xy\" u8R\"(z)\"");
+    REQUIRE(result.tokens.size() == 4);
+    CHECK_FALSE(result.had_errors);
+    CHECK(result.tokens[0].kind == TokenKind::String);
+    CHECK(result.tokens[0].text == "\"a\\\\nb\"");
+    CHECK(result.tokens[1].kind == TokenKind::String);
+    CHECK(result.tokens[1].text == "\"q\"");
+    CHECK(result.tokens[2].kind == TokenKind::String);
+    CHECK(result.tokens[2].text == "u8\"z\"");
+    CHECK(result.tokens[3].kind == TokenKind::Eof);
+
+    const auto unterminated = lex("R\"(raw text\"");
+    CHECK(unterminated.had_errors);
+}

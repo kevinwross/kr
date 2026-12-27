@@ -312,3 +312,20 @@ TEST_CASE("parser diagnoses excessively deep nesting") {
     auto copy = krc::frontend::clone_ast(*deep_unary.root);
     REQUIRE(copy);
 }
+
+TEST_CASE("parser recovery does not consume the token after a terminator") {
+    // M-04: synchronize() consumed a ';' and its callers advanced again,
+    // dropping the first token of the next declaration. The following valid
+    // function must survive recovery from the bad using-alias declaration.
+    const auto result = parse_cpp("using = int;\nint good() { return 1; }\n");
+    CHECK(result.had_errors);
+    REQUIRE(result.root);
+    bool found_good = false;
+    for (const auto& child : result.root->children) {
+        if (child && child->kind == AstKind::FunctionDefinition &&
+            child->text == "good") {
+            found_good = true;
+        }
+    }
+    CHECK(found_good);
+}
