@@ -41,7 +41,17 @@ struct Generated {
     std::unique_ptr<krc::ir::Module> module;
     bool had_errors = false;
     std::string verifier_error;
+    std::string diagnostic_text;
 };
+
+std::string join_diagnostics(const DiagnosticEngine& diagnostics) {
+    std::string text;
+    for (const auto& diagnostic : diagnostics.diagnostics()) {
+        text += diagnostic.message;
+        text += '\n';
+    }
+    return text;
+}
 
 // The language comes from the declaration site rather than a bool at each call,
 // because the front end selects it from the input extension: `generate` is the C
@@ -59,12 +69,13 @@ Generated generate_for(std::string source, krc::target::TargetId target, bool cx
     Parser parser(std::move(tokens), diagnostics, sources, cxx);
     auto ast = parser.parse_translation_unit();
     if (!ast || parser.had_error()) {
-        return Generated{nullptr, diagnostics.has_errors(), {}};
+        return Generated{nullptr, diagnostics.has_errors(), {},
+                         join_diagnostics(diagnostics)};
     }
     Sema sema(diagnostics, profile, cxx);
     sema.analyze(*ast);
     if (diagnostics.has_errors()) {
-        return Generated{nullptr, true, {}};
+        return Generated{nullptr, true, {}, join_diagnostics(diagnostics)};
     }
     krc::irgen::CIRGen irgen(sema, *ast, profile, diagnostics);
     auto module = irgen.generate();
@@ -72,10 +83,12 @@ Generated generate_for(std::string source, krc::target::TargetId target, bool cx
     if (module) {
         krc::ir::Verifier verifier;
         if (!verifier.verify(*module, verifier_error)) {
-            return Generated{std::move(module), true, std::move(verifier_error)};
+            return Generated{std::move(module), true, std::move(verifier_error),
+                             join_diagnostics(diagnostics)};
         }
     }
-    return Generated{std::move(module), diagnostics.has_errors(), std::move(verifier_error)};
+    return Generated{std::move(module), diagnostics.has_errors(),
+                     std::move(verifier_error), join_diagnostics(diagnostics)};
 }
 
 Generated generate_in(std::string source, bool cxx) {
@@ -8029,4 +8042,242 @@ int probe() {
     REQUIRE(generated.module);
     CHECK_FALSE(generated.had_errors);
     CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("A record call converted to bool in a condition is evaluated once") {
+    const auto generated = generate_cxx(R"SRC(
+struct Flag {
+    int value;
+    operator bool() const { return value != 0; }
+};
+int calls = 0;
+Flag make(int v) { calls = calls + 1; Flag f; f.value = v; return f; }
+int in_if() { if (make(1)) return 1; return 0; }
+int in_while() { while (make(1)) { return 2; } return 0; }
+int negated() { return !make(1); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    // One evaluation of the call and one invocation of the conversion per
+    // `make(...)` in the source; the old lowering emitted the call twice.
+    CHECK(count_calls(*generated.module, "in_if", "make") == 1);
+    CHECK(count_calls(*generated.module, "in_if", "Flag_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "in_while", "make") == 1);
+    CHECK(count_calls(*generated.module, "in_while", "Flag_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "negated", "make") == 1);
+    CHECK(count_calls(*generated.module, "negated", "Flag_op_bool") == 1);
+}
+
+TEST_CASE("Record calls in logical operators are evaluated once per operand") {
+    const auto generated = generate_cxx(R"SRC(
+struct Flag {
+    int value;
+    operator bool() const { return value != 0; }
+};
+int calls = 0;
+Flag make(int v) { calls = calls + 1; Flag f; f.value = v; return f; }
+int both() { return make(1) && make(2); }
+int either() { return make(1) || make(2); }
+int mixed() { return make(1) && 1; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "both", "make") == 2);
+    CHECK(count_calls(*generated.module, "both", "Flag_op_bool") == 2);
+    CHECK(count_calls(*generated.module, "either", "make") == 2);
+    CHECK(count_calls(*generated.module, "either", "Flag_op_bool") == 2);
+    CHECK(count_calls(*generated.module, "mixed", "make") == 1);
+    CHECK(count_calls(*generated.module, "mixed", "Flag_op_bool") == 1);
+}
+
+TEST_CASE("A record call converting through an integer operator is evaluated once") {
+    const auto generated = generate_cxx(R"SRC(
+struct Truth {
+    int value;
+    operator int() const { return value; }
+};
+int calls = 0;
+Truth make(int v) { calls = calls + 1; Truth t; t.value = v; return t; }
+int in_if() { if (make(1)) return 1; return 0; }
+int mixed() { return make(1) && 1; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "in_if", "make") == 1);
+    CHECK(count_calls(*generated.module, "in_if", "Truth_op_int") == 1);
+    CHECK(count_calls(*generated.module, "mixed", "make") == 1);
+    CHECK(count_calls(*generated.module, "mixed", "Truth_op_int") == 1);
+}
+
+TEST_CASE("std::min and std::max with explicit floating template arguments compare as floating point") {
+    const auto generated = generate_cxx(R"SRC(
+double low() { return std::min<double>(1, 2.0); }
+double high() { return std::max<double>(1, 2.0); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("define f64 @low()") != std::string::npos);
+    CHECK(text.find("define f64 @high()") != std::string::npos);
+    // Both operands are converted to the explicit double type and compared as
+    // floating point; the old lowering compared int and double with icmp.
+    CHECK(text.find("fcmp olt f64") != std::string::npos);
+    CHECK(text.find("icmp") == std::string::npos);
+    // min(a, b) is (b < a) ? b : a and max(a, b) is (a < b) ? b : a: both use
+    // the less-than predicate, with the operands in opposite order. The second
+    // operand of each function is the constant double 2.
+    CHECK(text.find("fcmp olt f64 2, %") != std::string::npos);
+}
+
+TEST_CASE("std::min and std::max compare mixed signedness with the common type") {
+    const auto generated = generate_cxx(R"SRC(
+int signed_left(int a, unsigned int b) { return std::min(a, b); }
+int unsigned_left(unsigned int a, int b) { return std::min(a, b); }
+int max_mixed(int a, unsigned int b) { return std::max(a, b); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // int and unsigned int have the same rank, so the common type is unsigned
+    // and both comparisons must use the unsigned predicate whichever side the
+    // unsigned operand is written on.
+    CHECK(text.find("icmp ult") != std::string::npos);
+    CHECK(text.find("icmp slt") == std::string::npos);
+    CHECK(text.find("icmp sgt") == std::string::npos);
+}
+
+TEST_CASE("std::min converts an integer and a floating operand to the common float type") {
+    const auto generated = generate_cxx(R"SRC(
+double mixed(int a, double b) { return std::min(a, b); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("define f64 @mixed") != std::string::npos);
+    CHECK(text.find("fcmp olt f64") != std::string::npos);
+    CHECK(text.find("sitofp i32") != std::string::npos);
+    CHECK(text.find("icmp") == std::string::npos);
+}
+
+TEST_CASE("std::min with an explicit integer template argument converts floating operands") {
+    const auto generated = generate_cxx(R"SRC(
+int narrowed() { return std::min<int>(1.5, 2.9); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("fptosi") != std::string::npos);
+    CHECK(text.find("icmp") != std::string::npos);
+    CHECK(text.find("icmp slt") != std::string::npos);
+}
+
+TEST_CASE("std::min and std::max diagnose non-arithmetic operands") {
+    const auto pointers = generate_cxx(R"SRC(
+int f(int* a, int* b) { return std::min(a, b) ? 1 : 0; }
+)SRC");
+    CHECK(pointers.had_errors);
+    CHECK(pointers.verifier_error.empty());
+    CHECK(pointers.diagnostic_text.find("std::min") != std::string::npos);
+
+    const auto records = generate_cxx(R"SRC(
+struct Item { int value; };
+int f(Item a, Item b) { return std::max(a, b) ? 1 : 0; }
+)SRC");
+    CHECK(records.had_errors);
+    CHECK(records.verifier_error.empty());
+    CHECK(records.diagnostic_text.find("std::max") != std::string::npos);
+}
+
+TEST_CASE("std::move and std::forward of a record are usable as values") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item { int value; };
+struct Holder { Item inner; Holder(Item&& source) : inner(std::move(source)) { } };
+int take(Item item) { return item.value; }
+int through_reference(Item& item) { return item.value; }
+int initialized() { Item source; source.value = 4; Item copy = std::move(source); return copy.value; }
+int direct() { Item source; source.value = 5; Item copy(std::move(source)); return copy.value; }
+Item returned_value() { Item source; source.value = 6; return std::move(source); }
+int passed() { Item source; source.value = 7; return take(std::move(source)); }
+int referenced() { Item source; source.value = 8; return through_reference(std::move(source)); }
+int member_initialized() {
+    Item source; source.value = 9; Holder holder(std::move(source));
+    return holder.inner.value;
+}
+template <typename T> T forward_value(T value) { return std::forward<T>(value); }
+int forwarded() { Item source; source.value = 10; return forward_value(source).value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // A moved record is a value where a value is wanted (a whole-record load
+    // and store), but still the source object's address where one is wanted
+    // (reference binding and a reference parameter).
+    CHECK(text.find("store %Item %") != std::string::npos);
+    CHECK(text.find("ret %Item %") != std::string::npos);
+    CHECK(count_calls(*generated.module, "passed", "take") == 1);
+    CHECK(count_calls(*generated.module, "referenced", "through_reference") == 1);
+}
+
+TEST_CASE("A record call reached through a member is evaluated once in a boolean context") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    operator bool() const { return value != 0; }
+};
+struct Outer { Inner inner; };
+int calls = 0;
+Outer make(int v) { calls = calls + 1; Outer o; o.inner.value = v; return o; }
+int in_if() { if (make(1).inner) return 1; return 0; }
+int in_logical() { return make(1).inner && 1; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "in_if", "make") == 1);
+    CHECK(count_calls(*generated.module, "in_if", "Inner_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "in_logical", "make") == 1);
+    CHECK(count_calls(*generated.module, "in_logical", "Inner_op_bool") == 1);
+}
+
+TEST_CASE("A record conversion in a boolean context still acts on the original object") {
+    const auto generated = generate_cxx(R"SRC(
+struct Counter {
+    int value;
+    operator bool() { value = value + 1; return value != 0; }
+};
+int in_if() { Counter c; c.value = 0; if (c) { } return c.value; }
+int in_logical() { Counter c; c.value = 0; return (c && 1) + c.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Reusing the emitted record value must not copy it to a temporary: a
+    // non-const conversion operator observes and mutates the original object.
+    CHECK(text.find("call i1 @Counter_op_bool(ptr<%Counter> %c.addr)") !=
+          std::string::npos);
+    CHECK(text.find("tobool.temp") == std::string::npos);
+    CHECK(text.find("logical.temp") == std::string::npos);
+    CHECK(count_calls(*generated.module, "in_if", "Counter_op_bool") == 1);
+    CHECK(count_calls(*generated.module, "in_logical", "Counter_op_bool") == 1);
 }

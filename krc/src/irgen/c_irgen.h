@@ -743,6 +743,16 @@ private:
     [[nodiscard]] Expression emit_typeid(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_sizeof(const frontend::AstNode& expression);
 
+    // The `this` object for a conversion operator applied to a record-valued
+    // operand that has already been emitted. An address-valued result is reused
+    // as it is, a record load keeps the address it read from (so a conversion
+    // operator still acts on the original object), and any other record value
+    // is materialised into a temporary. The operand is never emitted a second
+    // time: re-emitting a record-returning call ran its side effects twice
+    // (H-09).
+    [[nodiscard]] Expression record_conversion_self(const Expression& value,
+                                                    const char* temp_name);
+
     [[nodiscard]] ir::Value* emit_condition(const frontend::AstNode& expression);
     void emit_branch(ir::BasicBlock* target);
     // Emits a two-way branch on `condition`, or a one-way branch to `else_block` when

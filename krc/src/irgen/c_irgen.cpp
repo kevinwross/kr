@@ -3278,7 +3278,11 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
         if (frontend_type && frontend_type->is_reference) {
             if (init->children.size() > 1 && init->children[1]) {
                 Expression target;
-                if (init->children[1]->kind ==
+                if (is_move_call(*init->children[1])) {
+                    // A move names the source object; binding a reference to it
+                    // aliases that object, not a temporary copy of its value.
+                    target = emit_lvalue(*init->children[1]);
+                } else if (init->children[1]->kind ==
                     frontend::AstKind::CallExpression) {
                     // A record value is its address, and a reference-returning
                     // call answers with one, so the binding names the object
@@ -6019,6 +6023,48 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
     builder_.create_ret(converted);
 }
 
+CIRGen::Expression CIRGen::record_conversion_self(const Expression& value,
+                                                  const char* temp_name) {
+    if (!value.value || !value.type) {
+        return {};
+    }
+    // A reference-returning call (or an assignment, whose result is the left
+    // object's address) already produced the record's address; it is the object
+    // the conversion operator should act on, not a copy of it.
+    if (value.value->type &&
+        value.value->type->kind == ir::TypeKind::Pointer &&
+        value.value->type->element &&
+        ir::same_type(value.value->type->element, value.type)) {
+        return value;
+    }
+    // An addressable record reached the value through a load from the object's
+    // home. Keeping that address lets the conversion operator act on the
+    // original object without lowering the operand's expression a second time
+    // (which duplicated calls, increments and member side effects).
+    if (value.value->kind == ir::ValueKind::Instruction) {
+        const auto* load = static_cast<const ir::Instruction*>(value.value);
+        if (load->opcode == ir::Opcode::Load && !load->operands.empty() &&
+            load->operands[0] && load->operands[0]->type &&
+            load->operands[0]->type->kind == ir::TypeKind::Pointer &&
+            load->operands[0]->type->element &&
+            ir::same_type(load->operands[0]->type->element, value.type)) {
+            Expression self;
+            self.value = const_cast<ir::Value*>(load->operands[0]);
+            self.type = value.type;
+            return self;
+        }
+    }
+    // A prvalue record (a by-value call result, a conditional, a cast) has no
+    // address until it is stored. Use the value already emitted for the
+    // operand, so a call with side effects runs exactly once.
+    auto* storage = builder_.create_alloca(value.type, 0, temp_name);
+    builder_.create_store(value.value, storage);
+    Expression self;
+    self.value = storage;
+    self.type = value.type;
+    return self;
+}
+
 ir::Value* CIRGen::emit_condition(const frontend::AstNode& expression) {
     auto value = emit_expression(expression);
     if (!value.value || !value.type) {
@@ -6035,20 +6081,8 @@ ir::Value* CIRGen::emit_condition(const frontend::AstNode& expression) {
                 const bool from_integer =
                     !ir::same_type(method->type->return_type,
                                    module_->types().bool_type());
-                Expression self;
-                if (expression.kind == frontend::AstKind::CallExpression) {
-                    auto record_value = emit_expression(expression);
-                    if (record_value.value && record_value.type &&
-                        record_value.type->kind == ir::TypeKind::Struct) {
-                        auto* storage = builder_.create_alloca(
-                            record_value.type, 0, "tobool.temp");
-                        builder_.create_store(record_value.value, storage);
-                        self.value = storage;
-                        self.type = record_value.type;
-                    }
-                } else {
-                    self = emit_lvalue(expression);
-                }
+                Expression self =
+                    record_conversion_self(value, "tobool.temp");
                 if (self.value) {
                     if (self.value->type != method->type->parameters[0]) {
                         self.value = builder_.create(
@@ -7240,34 +7274,60 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
     }
     if (left_names_object) {
         const auto method_name = "operator" + expression.text;
-        auto self = emit_lvalue(*expression.children[0]);
-        if (self.value && self.type) {
-            const auto record = ir_records_.find(self.type);
-            if (record != ir_records_.end() && record->second) {
-                ir::Function* method_function = nullptr;
-                // A call the front end ranked uses the exact overload it chose;
-                // a lone operator keeps the historical name lookup.
-                const auto* const selection =
-                    sema_.member_call_selection(expression);
-                if (selection != nullptr) {
-                    method_function = find_method_overload(
-                        record->second->tag, method_name, selection->is_const,
-                        selection->type);
-                }
-                if (method_function == nullptr) {
-                    const auto methods = class_methods_.find(record->second->tag);
-                    if (methods != class_methods_.end()) {
-                        const auto found = methods->second.find(method_name);
-                        if (found != methods->second.end()) {
-                            method_function = found->second;
+        // Probe the left operand for a member operator only when its record can
+        // declare one. Lowering it merely to look for an operator that does not
+        // exist made a record-returning call (or another side-effecting lvalue)
+        // run once for the probe and again on the general path below (H-09).
+        bool may_have_operator = true;
+        if (auto frontend = expression_frontend_type(*expression.children[0])) {
+            while (frontend && frontend->is_reference && frontend->element) {
+                frontend = frontend->element;
+            }
+            if (frontend && frontend->kind == frontend::TypeKind::Record &&
+                frontend->record) {
+                may_have_operator = false;
+                const auto methods = class_methods_.find(frontend->record->tag);
+                if (methods != class_methods_.end()) {
+                    for (const auto& entry : methods->second) {
+                        if (entry.first == method_name ||
+                            entry.first.starts_with(method_name + "#")) {
+                            may_have_operator = true;
+                            break;
                         }
                     }
                 }
-                if (method_function != nullptr) {
-                    auto result = binary_operator_call(
-                        method_function, self, *expression.children[1]);
-                    if (result.value) {
-                        return result;
+            }
+        }
+        if (may_have_operator) {
+            auto self = emit_lvalue(*expression.children[0]);
+            if (self.value && self.type) {
+                const auto record = ir_records_.find(self.type);
+                if (record != ir_records_.end() && record->second) {
+                    ir::Function* method_function = nullptr;
+                    // A call the front end ranked uses the exact overload it chose;
+                    // a lone operator keeps the historical name lookup.
+                    const auto* const selection =
+                        sema_.member_call_selection(expression);
+                    if (selection != nullptr) {
+                        method_function = find_method_overload(
+                            record->second->tag, method_name, selection->is_const,
+                            selection->type);
+                    }
+                    if (method_function == nullptr) {
+                        const auto methods = class_methods_.find(record->second->tag);
+                        if (methods != class_methods_.end()) {
+                            const auto found = methods->second.find(method_name);
+                            if (found != methods->second.end()) {
+                                method_function = found->second;
+                            }
+                        }
+                    }
+                    if (method_function != nullptr) {
+                        auto result = binary_operator_call(
+                            method_function, self, *expression.children[1]);
+                        if (result.value) {
+                            return result;
+                        }
                     }
                 }
             }
@@ -7433,20 +7493,8 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
                 if (method == nullptr) {
                     return nullptr;
                 }
-                Expression self;
-                if (node.kind == frontend::AstKind::CallExpression) {
-                    auto record_value = emit_expression(node);
-                    if (record_value.value && record_value.type &&
-                        record_value.type->kind == ir::TypeKind::Struct) {
-                        auto* storage = builder_.create_alloca(
-                            record_value.type, 0, "logical.temp");
-                        builder_.create_store(record_value.value, storage);
-                        self.value = storage;
-                        self.type = record_value.type;
-                    }
-                } else {
-                    self = emit_lvalue(node);
-                }
+                Expression self =
+                    record_conversion_self(value, "logical.temp");
                 if (!self.value) {
                     return nullptr;
                 }

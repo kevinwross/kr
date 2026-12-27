@@ -4705,6 +4705,11 @@ CIRGen::Expression CIRGen::emit_by_value_argument(
     // parameter object: the reference-argument paths bind it, and a copy here
     // would duplicate a whole object for every call.
     if (frontend_parameter && frontend_parameter->is_reference) {
+        // A move call names its operand's object: binding a reference parameter
+        // must alias that object rather than a temporary copy of its value.
+        if (is_move_call(node)) {
+            return emit_lvalue(node);
+        }
         return emit_expression(node);
     }
     const bool hidden_pointer =
@@ -4779,10 +4784,15 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     }
     if (is_move_call(expression)) {
         // `std::move(x)` and `std::forward<T>(x)` name x and are typed as an
-        // rvalue reference, so in a value context a scalar move is the
-        // referent's value. A record keeps its address -- a record value is its
-        // address here -- and the ordinary call path already answers correctly
-        // for that, so this branch only settles the scalar case.
+        // rvalue reference, so in a value context a move is the referent's
+        // value. A record value in this IR is a loaded value (an initialiser,
+        // return or by-value argument compares its emitted type against the
+        // target's), not its address: returning the address typed as the
+        // record produced `store ptr<%T> ..., %record.addr` and pointer-typed
+        // returns for `T t = std::move(s)` / `return std::move(s)`. Paths that
+        // want the address (reference binding, a reference parameter, a
+        // copy/move constructor) call emit_lvalue, which still answers the
+        // referent's address for a move call.
         auto address = emit_lvalue(*expression.children[1]->children.front());
         if (address.value) {
             auto* element = address.value->type &&
@@ -4790,11 +4800,12 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                                 ? address.value->type->element
                                 : nullptr;
             if (element && (element->kind == ir::TypeKind::Struct ||
-                            element->kind == ir::TypeKind::Array)) {
-                // A record value is its address, and it must carry the record
-                // type: an initialiser compares the emitted type against its
-                // target's, and a pointer type never matches, which sent a moved
-                // record down the aggregate path.
+                            element->kind == ir::TypeKind::Union)) {
+                return {builder_.create_load(element, address.value, false, 0,
+                                             "move.record"),
+                        element};
+            }
+            if (element && element->kind == ir::TypeKind::Array) {
                 return {address.value, element};
             }
             if (element) {
@@ -4807,46 +4818,116 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     if (expression.children[0]->kind == frontend::AstKind::Identifier &&
         (expression.children[0]->text == "std::min" ||
          expression.children[0]->text == "std::max")) {
+        const bool minimum = expression.children[0]->text == "std::min";
+        const std::string name = minimum ? "std::min" : "std::max";
         const auto& arguments = expression.children[1]->children;
-        if (arguments.size() < 2 || !arguments[0] || !arguments[1]) {
-            return {};
+        if (arguments.size() != 2 || !arguments[0] || !arguments[1]) {
+            error(expression.location, name + " expects two arguments");
+            return {module_->constant_int(int_type(), 0), int_type()};
         }
         auto left = emit_expression(*arguments[0]);
         auto right = emit_expression(*arguments[1]);
-        if (!left.value || !right.value || !left.type) {
+        if (!left.value || !right.value || !left.type || !right.type) {
             return {};
         }
-        const bool minimum =
-            expression.children[0]->text == "std::min";
-        ir::Value* condition = nullptr;
-        if (ir::is_integer(left.type)) {
-            condition = builder_.create_icmp(
-                minimum ? ir::ICmpPredicate::Slt
-                        : ir::ICmpPredicate::Sgt,
-                left.value, right.value, "minmax.compare");
-        } else if (ir::is_float(left.type)) {
-            condition = builder_.create_fcmp(
-                minimum ? ir::FCmpPredicate::Olt
-                        : ir::FCmpPredicate::Ogt,
-                left.value, right.value, "minmax.compare");
+        // An explicit template argument fixes the parameter and result type;
+        // otherwise the usual arithmetic conversions of the argument types do.
+        // The parser keeps the explicit spelling in a label on the callee, so
+        // resolve it through Sema.
+        ir::TypePtr explicit_type = nullptr;
+        for (const auto& label : expression.children[0]->labels) {
+            constexpr std::string_view prefix = "template-arg:";
+            if (label.rfind(prefix.data(), 0) != 0) {
+                continue;
+            }
+            auto frontend_type =
+                sema_.type_from_spelling(label.substr(prefix.size()));
+            while (frontend_type && frontend_type->is_reference &&
+                   frontend_type->element) {
+                frontend_type = frontend_type->element;
+            }
+            if (frontend_type) {
+                explicit_type = map_type(frontend_type);
+            }
+        }
+        // std::min/std::max order arithmetic values. Pointer, record and void
+        // operands have no ordering the comparison can express; report them
+        // rather than returning a silent null expression.
+        const auto arithmetic = [](const ir::TypePtr& type) {
+            return ir::is_integer(type) || ir::is_float(type);
+        };
+        if (!arithmetic(left.type) || !arithmetic(right.type)) {
+            error(expression.location, name + " requires arithmetic operands");
+            return {module_->constant_int(int_type(), 0), int_type()};
+        }
+        ir::TypePtr common;
+        if (explicit_type) {
+            common = explicit_type;
+        } else if (ir::is_float(left.type) || ir::is_float(right.type)) {
+            // double outranks float; an integer operand converts to whichever
+            // floating type the other operand has.
+            common = ir::is_float(left.type) ? left.type : right.type;
+            if (ir::is_float(left.type) && ir::is_float(right.type) &&
+                right.type->bits > common->bits) {
+                common = right.type;
+            }
         } else {
-            return {};
+            common = common_integer_type(promoted_operand_type(left),
+                                         promoted_operand_type(right));
         }
-        auto* storage = builder_.create_alloca(left.type, 0, "minmax.temp");
+        if (!arithmetic(common)) {
+            error(expression.location,
+                  name + " requires an arithmetic template argument");
+            return {module_->constant_int(int_type(), 0), int_type()};
+        }
+        // Sema is the authority for the expression's type. Once the front end
+        // resolves the explicit template argument or the arithmetic common
+        // type it agrees with the computation above and is kept; until then
+        // (the old first-argument typing) this local conversion is the
+        // fallback that keeps the IR types consistent with the operands.
+        if (const auto cached_frontend =
+                sema_.cached_expression_type(expression)) {
+            if (const auto cached = map_type(cached_frontend);
+                cached && arithmetic(cached) && ir::same_type(cached, common)) {
+                common = cached;
+            }
+        }
+        left.value = promote(left.value, left.type, common);
+        left.type = common;
+        right.value = promote(right.value, right.type, common);
+        right.type = common;
+        // C++ defines min(a, b) as (b < a) ? b : a and max(a, b) as
+        // (a < b) ? b : a. Both test with less-than, so equal values return the
+        // first operand and NaN follows the standard rather than the `>` arm;
+        // the predicate signedness comes from the common type, not an operand.
+        ir::Value* condition = nullptr;
+        if (ir::is_float(common)) {
+            condition = builder_.create_fcmp(
+                ir::FCmpPredicate::Olt,
+                minimum ? right.value : left.value,
+                minimum ? left.value : right.value, "minmax.compare");
+        } else {
+            condition = builder_.create_icmp(
+                common->is_signed ? ir::ICmpPredicate::Slt
+                                  : ir::ICmpPredicate::Ult,
+                minimum ? right.value : left.value,
+                minimum ? left.value : right.value, "minmax.compare");
+        }
+        auto* storage = builder_.create_alloca(common, 0, "minmax.temp");
         auto* then_block = current_function_->add_block("minmax.then");
         auto* else_block = current_function_->add_block("minmax.else");
         auto* end_block = current_function_->add_block("minmax.end");
         emit_conditional_branch(condition, then_block, else_block);
         builder_.set_insert_point(then_block);
-        builder_.create_store(left.value, storage);
+        builder_.create_store(right.value, storage);
         builder_.create_br(end_block);
         builder_.set_insert_point(else_block);
-        builder_.create_store(right.value, storage);
+        builder_.create_store(left.value, storage);
         builder_.create_br(end_block);
         builder_.set_insert_point(end_block);
         auto* loaded =
-            builder_.create_load(left.type, storage, false, 0, "minmax.value");
-        return {loaded, left.type};
+            builder_.create_load(common, storage, false, 0, "minmax.value");
+        return {loaded, common};
     }
     if (expression.children[0]->kind == frontend::AstKind::Identifier &&
         expression.children[0]->text == "std::swap") {
@@ -5818,8 +5899,12 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         }
         Expression argument;
         if (reference_parameter) {
-            if (argument_nodes[index]->kind ==
-                frontend::AstKind::CallExpression) {
+            if (is_move_call(*argument_nodes[index])) {
+                // std::move/std::forward names the source object; a reference
+                // parameter binds that object, not a copy of its value.
+                argument = emit_lvalue(*argument_nodes[index]);
+            } else if (argument_nodes[index]->kind ==
+                       frontend::AstKind::CallExpression) {
                 auto value = emit_expression(*argument_nodes[index]);
                 if (value.value && value.type &&
                     value.type->kind == ir::TypeKind::Struct) {
