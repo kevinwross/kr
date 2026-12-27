@@ -9164,11 +9164,11 @@ int f() { return s.x; }
 )SRC");
     CHECK(record.had_errors);
     CHECK(record.verifier_error.empty());
-    CHECK(record.diagnostic_text.find("global initializer") != std::string::npos);
-    CHECK(record.diagnostic_text.find("IntegerLiteral") != std::string::npos);
+    // Sema now rejects the invalid record initializer before IRGen sees it.
+    CHECK(record.diagnostic_text.find("cannot initialize") != std::string::npos);
 
     const auto pointer = generate_cxx(R"SRC(
-int* p = 5;
+int* p = (int*)5;
 int f() { return p != 0; }
 )SRC");
     REQUIRE(pointer.module);
@@ -9240,7 +9240,6 @@ int f() { S s; s.x = 1; int x = s; return x; }
 )SRC");
     CHECK(generated.had_errors);
     CHECK(generated.verifier_error.empty());
-    CHECK(generated.diagnostic_text.find("cannot convert") != std::string::npos);
-    CHECK(generated.diagnostic_text.find("%S") != std::string::npos);
-    CHECK(generated.diagnostic_text.find("i32") != std::string::npos);
+    // Sema now rejects the invalid record-to-int initializer before IRGen.
+    CHECK(generated.diagnostic_text.find("cannot initialize") != std::string::npos);
 }
