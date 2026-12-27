@@ -2852,3 +2852,45 @@ TEST_CASE("atomic pointer fetch_add/fetch_sub accept an integer pointer delta") 
     CHECK(analyze("int *slot; int main(void) { return __atomic_fetch_add(&slot, slot, 0) != 0; }\n")
               .had_errors);
 }
+
+TEST_CASE("V-05 conversion follow-ups: postfix operators, nullptr constructors, arithmetic conversions") {
+    // Postfix `counter++` selects operator++(int) and takes its return type.
+    CHECK_FALSE(analyze_cpp(
+                    "class Counter { public:\n"
+                    "  Counter(int value) : value_(value) {}\n"
+                    "  int operator++() { value_ = value_ + 1; return value_; }\n"
+                    "  int operator++(int) { int old = value_; value_ = value_ + 1; return old; }\n"
+                    "  int get() const { return value_; }\n"
+                    " private: int value_;\n"
+                    "};\n"
+                    "int main() { Counter counter(3); int old = counter++; return old * 10 + counter.get(); }\n")
+                    .had_errors);
+    // nullptr (and integer literal 0) reach a pointer parameter through a
+    // converting constructor; a non-null integer does not.
+    CHECK_FALSE(analyze_cpp(
+                    "struct S { int *pointer; S(int *input) : pointer(input) {} };\n"
+                    "int main() { S s = nullptr; return s.pointer == nullptr ? 0 : 1; }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp(
+                    "struct S { int *pointer; S(int *input) : pointer(input) {} };\n"
+                    "int main() { S s = 0; return 0; }\n")
+                    .had_errors);
+    CHECK(analyze_cpp(
+              "struct S { int *pointer; S(int *input) : pointer(input) {} };\n"
+              "int main() { S s = 1; return 0; }\n")
+              .had_errors);
+    // A record conversion operator makes a temporary usable in built-in
+    // arithmetic on either side.
+    CHECK_FALSE(analyze_cpp(
+                    "struct S { int value; S(int input) : value(input) {} "
+                    "operator int() const { return value; } };\n"
+                    "S make() { return {7}; }\n"
+                    "int main() { return make() + 1 + (1 + make()); }\n")
+                    .had_errors);
+    // A record with no conversion still cannot be returned as int.
+    CHECK(analyze(
+              "struct Plain { int value; };\n"
+              "Plain make(void) { Plain p; p.value = 7; return p; }\n"
+              "int take(void) { return make(); }\n")
+              .had_errors);
+}

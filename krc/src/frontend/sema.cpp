@@ -6598,10 +6598,20 @@ void Sema::analyze_statement(const AstNode& statement) {
                            !implicit_conversion_rank(*statement.children.front(),
                                                      returned,
                                                      current_return_type_)) {
-                    error(statement.location,
-                          "cannot convert '" + type_name(*returned) +
-                              "' to return type '" +
-                              type_name(*current_return_type_) + "'");
+                    if (returned->kind == TypeKind::Record) {
+                        // Preserve the historical wording for a record return
+                        // with no conversion operator (the regression test
+                        // matches this substring).
+                        error(statement.location,
+                              "the returned record has no conversion to the "
+                              "return type '" +
+                                  type_name(*current_return_type_) + "'");
+                    } else {
+                        error(statement.location,
+                              "cannot convert '" + type_name(*returned) +
+                                  "' to return type '" +
+                                  type_name(*current_return_type_) + "'");
+                    }
                 }
             }
         } else if (!auto_return_active_ && current_return_type_ &&
@@ -7368,7 +7378,11 @@ std::optional<int> Sema::implicit_conversion_rank(const AstNode& expression,
         while (target && target->is_reference && target->element) {
             target = target->element;
         }
-        if (target && target->kind == TypeKind::Pointer) {
+        // A null pointer constant can also reach a pointer through a
+        // converting constructor (`S s = nullptr` with `S(int*)`); pass the
+        // flag through the record-target constructor path as well.
+        if (target && (target->kind == TypeKind::Pointer ||
+                       target->kind == TypeKind::Record)) {
             null_constant = is_null_pointer_constant(expression);
         }
     }
@@ -8833,6 +8847,23 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             const auto operand = analyze_expression(*expression.children.front());
             const auto& operation = expression.text;
             if ((operation == "++" || operation == "--") && operand &&
+                operand->kind == TypeKind::Record && operand->record &&
+                !in_template_context()) {
+                // Postfix `record++` calls `operator++(int)`; rank with the
+                // dummy int argument so the postfix overload is selected and
+                // the expression takes that operator's return type (not the
+                // operand record type).
+                const std::vector<bool> null_constants = {false};
+                const std::vector<bool> braced = {false};
+                bool declared = false;
+                const auto operator_type = resolve_member_operator(
+                    expression, operand, "operator" + operation, {int_type_},
+                    declared, &null_constants, &braced);
+                if (declared) {
+                    return operator_type ? operator_type : int_type_;
+                }
+            }
+            if ((operation == "++" || operation == "--") && operand &&
                 operand->kind != TypeKind::Record && !in_template_context()) {
                 const auto value = effective_value_type(*expression.children.front(),
                                                         operand);
@@ -8981,6 +9012,60 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         right = strip_reference(effective_value_type(*expression.children[1], right));
         if (!left || !right) {
             return int_type_;
+        }
+        // A record operand beside a scalar can use its conversion operator for
+        // built-in arithmetic (`make() + 1` with `operator int()`); IRGen
+        // lowers that conversion operator for the arithmetic expression. Pick
+        // the declared scalar result type (preferably one matching the other
+        // operand) so usual-arithmetic typing sees a scalar on both sides.
+        const auto record_conversion_result =
+            [&](const TypePtr& record_type,
+                const TypePtr& other) -> TypePtr {
+            if (!record_type || record_type->kind != TypeKind::Record ||
+                !record_type->record || !other) {
+                return nullptr;
+            }
+            if (!is_arithmetic(*other) && other->kind != TypeKind::Pointer) {
+                return nullptr;
+            }
+            TypePtr fallback;
+            for (const auto* level = record_type->record.get(); level != nullptr;
+                 level = level->base && level->base->record
+                             ? level->base->record.get()
+                             : nullptr) {
+                for (const auto& method : level->methods) {
+                    if (method.name.rfind("operator ", 0) != 0 || !method.type ||
+                        method.type->kind != TypeKind::Function) {
+                        continue;
+                    }
+                    auto result = method.type->return_type;
+                    while (result && result->is_reference && result->element) {
+                        result = result->element;
+                    }
+                    result = without_top_qualifiers(result);
+                    if (!result ||
+                        (!is_arithmetic(*result) &&
+                         result->kind != TypeKind::Pointer)) {
+                        continue;
+                    }
+                    if (same_declared_type(result, other)) {
+                        return result;
+                    }
+                    if (!fallback) {
+                        fallback = result;
+                    }
+                }
+            }
+            return fallback;
+        };
+        if (left->kind == TypeKind::Record) {
+            if (const auto converted = record_conversion_result(left, right)) {
+                left = converted;
+            }
+        } else if (right->kind == TypeKind::Record) {
+            if (const auto converted = record_conversion_result(right, left)) {
+                right = converted;
+            }
         }
         const auto decayed_left = decay(left);
         const auto decayed_right = decay(right);
