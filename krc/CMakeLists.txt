@@ -61,8 +61,11 @@ set(KRC_KR32_RUNTIME_DIR "${KRC_STAGE_RUNTIME}" CACHE PATH "The staged kr32 runt
 set(KRC_TEST_OUTPUT_DIR "${KRC_STAGE_DIR}/tests")
 file(MAKE_DIRECTORY "${KRC_TEST_OUTPUT_DIR}")
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CompilerWarnings.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Sanitizers.cmake)
+# Vendored copies of the root cmake modules, so a krc-only checkout configures
+# standalone (T4). CheckThirdPartyConsistency keeps the copies identical to the
+# root files.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompilerWarnings.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Sanitizers.cmake)
 include(cmake/Determinism.cmake)
 
 option(KRC_BUILD_TESTS "Build the KRCompiler test suite" ON)

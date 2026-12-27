@@ -3,8 +3,11 @@ project(krcm VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CompilerWarnings.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Sanitizers.cmake)
+# Vendored copies of the root cmake modules, so a krcm-only checkout configures
+# standalone. CheckThirdPartyConsistency keeps the copies identical to the root
+# files.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompilerWarnings.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Sanitizers.cmake)
 
 option(KRC_BUILD_TESTS "Build the krcm test rows" ON)
 option(KRC_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (GCC/Clang)" OFF)

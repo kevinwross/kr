@@ -45,5 +45,13 @@ require_same("krcm/src/presenter/fonts/OFL-JetBrainsMono.txt"
              "vm/kr32/third_party/fonts/OFL-JetBrainsMono.txt")
 require_same("debugger/third_party/fonts/OFL-Inter.txt"
              "vm/kr32/third_party/fonts/OFL-Inter.txt")
+# The components vendor the root warning/sanitizer modules so each can configure
+# standalone (T4); the root copy stays canonical, so the copies must not drift.
+require_same("cmake/CompilerWarnings.cmake"
+             "krc/cmake/CompilerWarnings.cmake"
+             "krcm/cmake/CompilerWarnings.cmake")
+require_same("cmake/Sanitizers.cmake"
+             "krc/cmake/Sanitizers.cmake"
+             "krcm/cmake/Sanitizers.cmake")
 
 message(STATUS "CheckThirdPartyConsistency: PASS (surviving vendored copies are identical)")
