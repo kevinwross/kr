@@ -1,6 +1,7 @@
 #include "kr232_parser.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -105,13 +106,35 @@ bool parse_number(const std::string& text, std::int32_t& value) {
     if (digits.empty()) {
         return false;
     }
-    char* end = nullptr;
-    const unsigned long magnitude = std::strtoul(digits.c_str(), &end, 0);
-    if (end == nullptr || *end != '\0') {
+    // strtoull skips leading whitespace and accepts a second sign; the operand
+    // was already trimmed, so both are malformed here.
+    if (std::isspace(static_cast<unsigned char>(digits.front())) != 0 ||
+        digits.front() == '+' || digits.front() == '-') {
         return false;
     }
-    const auto wide = static_cast<std::int64_t>(magnitude);
-    value = static_cast<std::int32_t>(negative ? -wide : wide);
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long magnitude = std::strtoull(digits.c_str(), &end, 0);
+    if (end == digits.c_str() || end == nullptr || *end != '\0' ||
+        errno == ERANGE) {
+        return false;
+    }
+    // A positive literal may name any 32-bit bit pattern (so #0xFFFFFFFF is the
+    // word -1, as the hand-written assembly uses); a negative literal has to fit
+    // the signed 32-bit range, with INT32_MIN's magnitude allowed.
+    constexpr unsigned long long kMaxUnsigned = 0xFFFFFFFFull;
+    constexpr unsigned long long kMinMagnitude = 0x80000000ull;
+    if (negative) {
+        if (magnitude > kMinMagnitude) {
+            return false;
+        }
+        value = static_cast<std::int32_t>(-static_cast<std::int64_t>(magnitude));
+    } else {
+        if (magnitude > kMaxUnsigned) {
+            return false;
+        }
+        value = static_cast<std::int32_t>(static_cast<std::uint32_t>(magnitude));
+    }
     return true;
 }
 

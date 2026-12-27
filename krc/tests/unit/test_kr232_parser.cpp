@@ -132,3 +132,30 @@ TEST_CASE("KR232 integer addresses beyond d8 take the generic form") {
     expect_parse("lea r2, [r3+128]", {0xF0, 0x13, 0x02, 0x63, 0x80, 0x00});
     expect_parse("ldhu r2, [r3+128]", {0xF0, 0x1C, 0x02, 0x63, 0x80, 0x00});
 }
+
+TEST_CASE("KR232 parser rejects number literals outside the 32-bit immediate range") {
+    std::string error;
+    // The whole unsigned 32-bit pattern is a legal load immediate (`#0xFFFFFFFF`
+    // is the word -1), and INT32_MIN is a legal negative immediate.
+    const char* valid[] = {
+        "ld r2, #0xFFFFFFFF", "ld r2, #4294967295", "ld r2, #0x80000000",
+        "ld r2, #-2147483648", "mov r2, #0x99aabbcc", "add r2, #-2147483648",
+    };
+    for (const char* text : valid) {
+        error.clear();
+        CAPTURE(text);
+        CHECK_MESSAGE(parse_instruction(text, error).has_value(), error);
+    }
+    // One past the range must not truncate/saturate to a different value.
+    const char* invalid[] = {
+        "ld r2, #4294967296", "ld r2, #4294967297", "ld r2, #0x100000000",
+        "ld r2, #-2147483649", "mov r2, #0x100000000",
+        "ld r2, #99999999999999999999",
+    };
+    for (const char* text : invalid) {
+        error.clear();
+        CAPTURE(text);
+        CHECK_FALSE(parse_instruction(text, error).has_value());
+        CHECK_FALSE(error.empty());
+    }
+}
