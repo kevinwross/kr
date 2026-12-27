@@ -281,3 +281,34 @@ Holder<int> holder;
 )SRC");
     CHECK_FALSE(template_parameter_default.had_errors);
 }
+
+TEST_CASE("parser diagnoses excessively deep nesting") {
+    // F1: hostile input used to recurse until the host stack overflowed. Past
+    // the nesting limit the parser must stop with a diagnostic instead.
+    const std::string parens = std::string(600, '(') + "1" + std::string(600, ')');
+    const auto expression = parse_cpp("int f() { return " + parens + "; }\n");
+    CHECK(expression.had_errors);
+
+    std::string blocks;
+    for (int index = 0; index < 600; ++index) {
+        blocks += '{';
+    }
+    blocks += "return 0;";
+    for (int index = 0; index < 600; ++index) {
+        blocks += '}';
+    }
+    const auto statements = parse("int main(void) " + blocks + "\n");
+    CHECK(statements.had_errors);
+
+    // dump_ast is recursive too, but gets a bounded rendering. 56 unary
+    // operators parse (the expression tree is the hostile shape here) and the
+    // dump must stop rather than walk an unlimited tree.
+    const auto deep_unary = parse_cpp("int f() { return " + std::string(56, '!') + "1; }\n");
+    CHECK_FALSE(deep_unary.had_errors);
+    REQUIRE(deep_unary.root);
+    std::ostringstream out;
+    krc::frontend::dump_ast(*deep_unary.root, out);
+    CHECK(out.str().find("too deep") != std::string::npos);
+    auto copy = krc::frontend::clone_ast(*deep_unary.root);
+    REQUIRE(copy);
+}

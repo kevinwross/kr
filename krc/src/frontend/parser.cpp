@@ -100,6 +100,21 @@ bool Parser::expect(std::string_view spelling, std::string_view context) {
     return false;
 }
 
+bool Parser::enter_nesting(int& depth, int limit, std::string_view what) {
+    if (depth < limit) {
+        return true;
+    }
+    if (!nesting_reported_) {
+        nesting_reported_ = true;
+        error(peek(), std::string(what) + " nesting is too deep (limit " +
+                         std::to_string(limit) + ")");
+    }
+    // Stop parsing: each enclosing production unwinds on the end-of-stream
+    // token without consuming the hostile input one level at a time.
+    position_ = tokens_.size();
+    return false;
+}
+
 bool Parser::check_angle_close() const {
     const auto& text = peek().text;
     return text == ">" || text == ">>" || text == ">>>";
@@ -1113,6 +1128,10 @@ bool Parser::parse_parameter_list(AstNode& function) {
 }
 
 std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
+    if (!enter_nesting(declarator_depth_, kMaxDeclaratorNesting, "declarator")) {
+        return nullptr;
+    }
+    NestingGuard declarator_guard{declarator_depth_};
     int pointer_count = 0;
     // One entry per `*`, in source order. Only `_Atomic` is recorded: it names
     // the pointer object itself (`int * _Atomic p`), so dropping it made the
@@ -2308,6 +2327,10 @@ bool Parser::is_type_name_start() const {
 }
 
 std::unique_ptr<AstNode> Parser::parse_statement() {
+    if (!enter_nesting(statement_depth_, kMaxStatementNesting, "statement")) {
+        return nullptr;
+    }
+    NestingGuard statement_guard{statement_depth_};
     if (check("{")) {
         return parse_compound_statement();
     }
@@ -2543,6 +2566,10 @@ std::unique_ptr<AstNode> Parser::parse_static_assert() {
 }
 
 std::unique_ptr<AstNode> Parser::parse_expression() {
+    if (!enter_nesting(expression_depth_, kMaxExpressionNesting, "expression")) {
+        return nullptr;
+    }
+    NestingGuard expression_guard{expression_depth_};
     auto expression = parse_assignment_expression();
     if (!expression) {
         return nullptr;
@@ -2561,6 +2588,10 @@ std::unique_ptr<AstNode> Parser::parse_expression() {
 }
 
 std::unique_ptr<AstNode> Parser::parse_assignment_expression() {
+    if (!enter_nesting(assignment_depth_, kMaxAssignmentNesting, "assignment expression")) {
+        return nullptr;
+    }
+    NestingGuard assignment_guard{assignment_depth_};
     auto left = parse_conditional_expression();
     if (is_assignment_operator(peek().text)) {
         const auto location = peek().location;
@@ -2576,6 +2607,10 @@ std::unique_ptr<AstNode> Parser::parse_assignment_expression() {
 }
 
 std::unique_ptr<AstNode> Parser::parse_conditional_expression() {
+    if (!enter_nesting(conditional_depth_, kMaxConditionalNesting, "conditional expression")) {
+        return nullptr;
+    }
+    NestingGuard conditional_guard{conditional_depth_};
     auto condition = parse_binary_expression(1);
     if (!condition) {
         return nullptr;
@@ -2661,6 +2696,10 @@ std::unique_ptr<AstNode> Parser::parse_binary_expression(int minimum_precedence)
 }
 
 std::unique_ptr<AstNode> Parser::parse_unary_expression() {
+    if (!enter_nesting(unary_depth_, kMaxUnaryNesting, "unary expression")) {
+        return nullptr;
+    }
+    NestingGuard unary_guard{unary_depth_};
     const auto location = peek().location;
     if (cxx_mode_ && peek().kind == TokenKind::Identifier &&
         (peek().text == "static_cast" || peek().text == "reinterpret_cast" ||

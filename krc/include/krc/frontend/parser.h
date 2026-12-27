@@ -23,6 +23,28 @@ public:
     [[nodiscard]] bool had_error() const { return had_error_; }
 
 private:
+    // Hostile input can nest expressions or statements arbitrarily far. Each
+    // recursive production has its own budget so a legitimate deep expression
+    // is not penalised by unrelated constructs, and exceeding the budget stops
+    // parsing with one diagnostic instead of overflowing the host stack.
+    // These budgets are deliberately modest: each nested construct costs
+    // several host stack frames in a Debug build, and the default Windows stack
+    // is 1 MiB. Real sources stay far below 64; the limits stop hostile input
+    // well before the stack does.
+    static constexpr int kMaxExpressionNesting = 64;
+    static constexpr int kMaxUnaryNesting = 64;
+    static constexpr int kMaxAssignmentNesting = 64;
+    static constexpr int kMaxConditionalNesting = 64;
+    static constexpr int kMaxStatementNesting = 64;
+    static constexpr int kMaxDeclaratorNesting = 64;
+
+    struct NestingGuard {
+        int& depth;
+        explicit NestingGuard(int& value) : depth(value) { ++depth; }
+        ~NestingGuard() { --depth; }
+    };
+    [[nodiscard]] bool enter_nesting(int& depth, int limit, std::string_view what);
+
     [[nodiscard]] const Token& peek(std::size_t lookahead = 0) const;
     [[nodiscard]] bool at_end() const;
     [[nodiscard]] bool check(std::string_view spelling) const;
@@ -142,6 +164,13 @@ private:
     std::string current_class_name_;
     bool specifiers_have_typedef_ = false;
     bool cxx_mode_ = false;
+    int expression_depth_ = 0;
+    int unary_depth_ = 0;
+    int assignment_depth_ = 0;
+    int conditional_depth_ = 0;
+    int statement_depth_ = 0;
+    int declarator_depth_ = 0;
+    bool nesting_reported_ = false;
     // Template parameter names whose int substitution has been emitted.
     std::unordered_set<std::string> template_stubs_;
     bool had_error_ = false;

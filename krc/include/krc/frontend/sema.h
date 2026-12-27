@@ -494,14 +494,34 @@ private:
                              TypePtr& result);
     // The conversion sequence rank from `argument` to `parameter`: 0 is an exact
     // match and larger ranks are worse. Null when the argument is not implicitly
-    // convertible to the parameter, which makes the candidate not viable.
+    // convertible to the parameter, which makes the candidate not viable. An
+    // integer argument converts to a pointer only when it is a null pointer
+    // constant, which the type alone cannot say.
     [[nodiscard]] std::optional<int> conversion_rank(TypePtr argument,
-                                                     TypePtr parameter) const;
+                                                     TypePtr parameter,
+                                                     bool null_pointer_constant = false) const;
+    // Whether `expression` is an integer constant expression with value zero.
+    [[nodiscard]] bool is_null_pointer_constant(const AstNode& expression);
+    // Whether `expression` names a modifiable object of an assignable type;
+    // `type` is its already-resolved type. Used for assignment and ++/--.
+    [[nodiscard]] bool is_modifiable_lvalue(const AstNode& expression,
+                                            TypePtr type);
+    // conversion_rank for a concrete expression, supplying the null-pointer-
+    // constant fact when the destination is a pointer.
+    [[nodiscard]] std::optional<int> implicit_conversion_rank(
+        const AstNode& expression, TypePtr argument, TypePtr parameter);
+    // Diagnoses each supplied argument that cannot implicitly convert to the
+    // corresponding parameter type.
+    void check_argument_conversions(
+        const std::vector<std::unique_ptr<AstNode>>& arguments,
+        const std::vector<TypePtr>& argument_types, const Type& function,
+        std::string_view callee);
     // The best candidate for `argument_types`, or null when none is viable or two
     // candidates are equally good; `ambiguous` distinguishes the two.
     [[nodiscard]] const RecordMethod* rank_member_overloads(
         const std::vector<const RecordMethod*>& candidates, bool receiver_const,
-        const std::vector<TypePtr>& argument_types, bool& ambiguous) const;
+        const std::vector<TypePtr>& argument_types, bool& ambiguous,
+        const std::vector<bool>* null_pointer_constants = nullptr) const;
     // Ranks the overloads of `operator<op>` declared in `object`'s class chain
     // against `argument_types` and records the selection for code generation,
     // which lowers the operator expression to that exact function. `declared`
@@ -511,7 +531,8 @@ private:
     // good (the diagnostic is reported here).
     [[nodiscard]] TypePtr resolve_member_operator(
         const AstNode& expression, TypePtr object, std::string_view operator_name,
-        const std::vector<TypePtr>& argument_types, bool& declared);
+        const std::vector<TypePtr>& argument_types, bool& declared,
+        const std::vector<bool>* null_pointer_constants = nullptr);
     // The type a type-name node resolved to while its template bindings were
     // active. A class-template instance's body is analysed then, and IR
     // generation re-analyses the node later to lower a cast, `new`, `sizeof` or
@@ -695,6 +716,20 @@ private:
     // The function a call resolves to when the callee is a template name.
     std::unordered_map<const AstNode*, std::string> call_targets_;
     std::unordered_map<const AstNode*, std::string> function_address_targets_;
+    // Recursion budgets for hostile ASTs. Parser limits normally stop deep
+    // source first; these are defense in depth for instantiated or hand-built
+    // trees, and keep Sema from overflowing the host stack.
+    int expression_depth_ = 0;
+    int statement_depth_ = 0;
+    bool nesting_reported_ = false;
+    // True while a template pattern or an instantiated template body is being
+    // analysed. Substitution for some dependent types (notably T* and member
+    // pointers) is still limited, so the new conversion diagnostics must not
+    // reject a valid instantiation whose analysed parameter still names a stub.
+    [[nodiscard]] bool in_template_context() const {
+        return !active_template_parameters_.empty() ||
+               !template_bindings_.empty();
+    }
     // The overload each member call resolved to, keyed by the call node.
     std::unordered_map<const AstNode*, MemberCallSelection> member_call_selections_;
     std::unordered_map<const AstNode*, MemberAddressTarget> member_address_targets_;
@@ -793,6 +828,10 @@ private:
     std::vector<PendingGoto> function_gotos_;
     std::uint64_t next_scope_id_ = 1;
     std::string current_function_name_;
+    // The declared return type of the function body being analysed, for
+    // return-statement checking. Null in contexts without a known return type
+    // (for example a lambda, whose return type is deduced).
+    TypePtr current_return_type_;
     // Whether the member body being analysed is `const`, so an unqualified call
     // resolves against a const `this`.
     bool current_member_is_const_ = false;

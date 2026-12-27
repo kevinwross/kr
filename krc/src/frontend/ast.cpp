@@ -2,6 +2,7 @@
 
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace krc::frontend {
 
@@ -159,31 +160,73 @@ std::unique_ptr<AstNode> make_ast(AstKind kind, SourceLocation location, std::st
 
 std::unique_ptr<AstNode> clone_ast(const AstNode& node) {
     auto copy = std::make_unique<AstNode>();
-    copy->kind = node.kind;
-    copy->location = node.location;
-    copy->text = node.text;
-    copy->labels = node.labels;
-    copy->children.reserve(node.children.size());
-    for (const auto& child : node.children) {
-        copy->children.push_back(child ? clone_ast(*child) : nullptr);
+    struct Pending {
+        const AstNode* source = nullptr;
+        AstNode* target = nullptr;
+    };
+    std::vector<Pending> pending;
+    pending.push_back({&node, copy.get()});
+    while (!pending.empty()) {
+        const Pending current = pending.back();
+        pending.pop_back();
+        current.target->kind = current.source->kind;
+        current.target->location = current.source->location;
+        current.target->text = current.source->text;
+        current.target->labels = current.source->labels;
+        current.target->children.resize(current.source->children.size());
+        for (std::size_t index = 0; index < current.source->children.size(); ++index) {
+            const auto& child = current.source->children[index];
+            if (!child) {
+                continue;
+            }
+            auto child_copy = std::make_unique<AstNode>();
+            current.target->children[index] = std::move(child_copy);
+            pending.push_back(
+                {child.get(), current.target->children[index].get()});
+        }
     }
     return copy;
 }
+
+namespace {
+
+// A guard for rendering a pathological AST. Normal programs are far below this;
+// the hostile-input case must not overflow the renderer's stack.
+constexpr int kMaxDumpDepth = 48;
+
+}  // namespace
+
 void dump_ast(const AstNode& node, std::ostream& out, int indent) {
-    for (int i = 0; i < indent; ++i) {
-        out << "  ";
-    }
-    out << ast_kind_name(node.kind);
-    if (!node.text.empty()) {
-        out << " '" << node.text << "'";
-    }
-    for (const auto& label : node.labels) {
-        out << " [" << label << ']';
-    }
-    out << '\n';
-    for (const auto& child : node.children) {
-        if (child) {
-            dump_ast(*child, out, indent + 1);
+    struct Pending {
+        const AstNode* node = nullptr;
+        int indent = 0;
+        int depth = 0;
+    };
+    std::vector<Pending> pending;
+    pending.push_back({&node, indent, 0});
+    while (!pending.empty()) {
+        const Pending current = pending.back();
+        pending.pop_back();
+        for (int i = 0; i < current.indent; ++i) {
+            out << "  ";
+        }
+        if (current.depth > kMaxDumpDepth) {
+            out << "... (AST nesting too deep)\n";
+            continue;
+        }
+        out << ast_kind_name(current.node->kind);
+        if (!current.node->text.empty()) {
+            out << " '" << current.node->text << "'";
+        }
+        for (const auto& label : current.node->labels) {
+            out << " [" << label << ']';
+        }
+        out << '\n';
+        for (auto child = current.node->children.rbegin();
+             child != current.node->children.rend(); ++child) {
+            if (*child) {
+                pending.push_back({child->get(), current.indent + 1, current.depth + 1});
+            }
         }
     }
 }

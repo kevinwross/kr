@@ -2460,3 +2460,132 @@ int main() { return pick(1) == 2 && pick(2.0) == 2.5 ? 0 : 1; }
                             krc::target::TargetId::Kr32)
                     .had_errors);
 }
+
+TEST_CASE("Sema diagnoses excessively deep expression nesting") {
+    // F1: 56 nested unary operators are accepted by the parser's unary depth
+    // budget but exceed Sema's own recursion limit, so Sema must diagnose them
+    // instead of recursing until the stack overflows.
+    const auto result = analyze_cpp("int f() { return " + std::string(56, '!') + "1; }\n");
+    CHECK(result.had_errors);
+}
+
+TEST_CASE("Sema rejects incompatible ordinary call arguments") {
+    // H-02/F4: arity was checked but argument types were not. Incompatible
+    // arguments to free functions, function pointers, member functions and
+    // qualified member functions must be diagnosed.
+    CHECK(analyze("void take(int); int main(void) { take(\"text\"); return 0; }\n").had_errors);
+    CHECK(analyze("void take(int); int main(void) { take((int*)0); return 0; }\n").had_errors);
+    CHECK(analyze("void take(int*); int main(void) { take(5); return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("void take(int*); int main(void) { take(0); return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("void take(double); int main(void) { take(1); return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("void take(const char*); int main(void) { take(\"ok\"); return 0; }\n").had_errors);
+
+    CHECK(analyze_cpp("void take(int); int main() { void (*fn)(int) = take; fn(\"text\"); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { void take(int); }; int main() { struct S s; s.take(\"text\"); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { static void take(int); }; int main() { S::take(\"text\"); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { void take(double); }; int main() { struct S s; s.take(1); return 0; }\n")
+              .had_errors == false);
+}
+
+TEST_CASE("Sema rejects incompatible initializers and return values") {
+    // H-02/F4: analyze_initializer and ReturnStatement never compared the
+    // expression type with the destination type.
+    CHECK(analyze("int main(void) { int value = (char*)0; return value; }\n").had_errors);
+    CHECK(analyze_cpp("int main() { int value = (char*)0; return value; }\n").had_errors);
+    CHECK(analyze("int f(void) { int* p = (int*)4; return p; }\n").had_errors);
+    CHECK(analyze("int* f(void) { int* p = (int*)4; return 5; }\n").had_errors);
+    CHECK_FALSE(analyze("int f(void) { return 1.5; }\n").had_errors);
+    CHECK_FALSE(analyze("int* f(void) { return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("void* f(void) { int* p = (int*)4; return p; }\n").had_errors);
+}
+
+TEST_CASE("Sema checks pointer conversions") {
+    // M-08: integer-to-pointer requires a null pointer constant, and void* to
+    // T* is a C conversion only, not an implicit C++ one.
+    CHECK(analyze("int main(void) { int* p = 5; return p != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; return p != 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { int* p = 0; double* q = p; return q != 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { const int* p = 0; int* q = p; return q != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; const int* q = p; return q != 0; }\n").had_errors);
+
+    CHECK(analyze_cpp("int main() { void* raw = (void*)0; int* p = raw; return p != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { void* raw = (void*)0; int* p = raw; return p != 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema rejects unrelated record conversions") {
+    // H-03: conversion_rank returned rank 4 for any record-to-record pair
+    // without looking for a converting constructor or conversion operator.
+    CHECK(analyze_cpp("struct A { int x; }; struct B { int y; }; "
+                      "void take(struct B); int main() { struct A a; take(a); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct A { int x; }; struct B { int y; }; "
+                      "int main() { struct A a; struct B b; b = a; return 0; }\n")
+              .had_errors);
+
+    // A real user-defined conversion remains viable.
+    CHECK_FALSE(analyze_cpp("struct A { int x; }; struct B { int y; B(const A& a); }; "
+                            "void take(struct B); int main() { struct A a; take(a); return 0; }\n")
+                    .had_errors);
+    CHECK(analyze_cpp("struct A { int x; }; struct B { int y; explicit B(const A& a); }; "
+                      "void take(struct B); int main() { struct A a; take(a); return 0; }\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("struct B { int y; }; "
+                            "struct A { int x; operator B() { struct B b; return b; } }; "
+                            "void take(struct B); int main() { struct A a; take(a); return 0; }\n")
+                    .had_errors);
+    // Derived-to-base is a standard conversion and must stay viable.
+    CHECK_FALSE(analyze_cpp("struct A { int x; }; struct B : A { int y; }; "
+                            "void take(struct A); int main() { struct B b; take(b); "
+                            "struct A* p = &b; return p != 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("Sema requires modifiable arithmetic operands for increment and decrement") {
+    // M-10: ++/-- on a non-record operand fell through to `return operand`
+    // without checking the lvalue or the operand type.
+    CHECK(analyze("int main(void) { 5++; return 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { ++5; return 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { const int x = 0; x++; return 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { int x = 0; (x + 1)++; return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int x = 0; x++; ++x; return x; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; p++; ++p; return p != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { double d = 0; d++; return 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { int* p = 0; return (p + 1)++; }\n").had_errors);
+}
+
+TEST_CASE("Sema checks assignment conversions") {
+    // M-11: only lvalue-ness and constness were checked; the assigned value's
+    // type was never compared with the destination type.
+    CHECK(analyze("int main(void) { int* p = 0; int x = 0; x = p; return x; }\n").had_errors);
+    CHECK(analyze("int main(void) { int x = 0; int* p = 0; p = x; return p != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; p = 0; return p != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int x = 0; int* p = 0; x = 1; p = 0; return x; }\n")
+                    .had_errors);
+    CHECK(analyze("int main(void) { int x = 0; x += (int*)0; return x; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; p += 1; return p != 0; }\n").had_errors);
+}
+
+TEST_CASE("Sema rejects invalid binary operands and types comparisons as bool in C++") {
+    // M-12: ptr + ptr and 5 - ptr silently produced a pointer, shifts accepted
+    // floating operands, and C++ comparisons/logical operators returned int.
+    CHECK(analyze("int main(void) { int a[2]; int* p = a; int* q = a; return (p + q) != 0; }\n")
+              .had_errors);
+    CHECK(analyze("int main(void) { int* p = 0; return (5 - p) != 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { int* p = 0; return p * 2; }\n").had_errors);
+    CHECK(analyze("int main(void) { double d = 1.5; return (d << 1) != 0; }\n").had_errors);
+    CHECK(analyze("int main(void) { double d = 1.5; return (1 << d) != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int a[2]; int* p = a; return (p + 1) != 0; }\n").had_errors);
+    CHECK_FALSE(analyze("int main(void) { int* p = 0; int* q = 0; return (p - q) != 0; }\n")
+                    .had_errors);
+
+    CHECK_FALSE(analyze("_Static_assert(sizeof(1 == 1) == sizeof(int), \"C comparison\");\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("static_assert(sizeof(1 == 1) == sizeof(bool), \"C++ comparison\");\n"
+                            "static_assert(sizeof(1 && 2) == sizeof(bool), \"C++ logical\");\n"
+                            "static_assert(sizeof(!1) == sizeof(bool), \"C++ not\");\n")
+                    .had_errors);
+}
