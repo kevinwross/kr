@@ -29,6 +29,10 @@ cmake --preset linux-gcc-debug && cmake --build --preset linux-gcc-debug && ctes
 
 The gate entry points are `scripts/gate-windows.ps1` and `scripts/gate-linux.sh`: each runs
 `scripts/doctor`, configures, builds, tests and asserts the row-count table.
+`scripts/gate-x64.ps1` is the local x64 matrix entry point (its Linux half is
+`scripts/gate-x64.sh`). **Remote CI is not configured**, and no `check-family.ps1` exists in
+this tree: every gate is a local run on the host named. See
+[`docs/q4-family-gate-decision-brief.md`](docs/q4-family-gate-decision-brief.md).
 
 ## Release
 

@@ -23,11 +23,16 @@ cmake --preset linux-gcc-debug && cmake --build --preset linux-gcc-debug && ctes
 
 Components also build standalone (`cmake -S krc -B krc/build/...`, same for `krcm`), which
 is how a component change is checked before the root configure.
+A standalone configure with tests on registers no VM-backed executed rows and warns with
+the skipped count; configure the merged root for those rows.
 
 ## Cadence (`migration.md` §7.1a)
 
 - **Inner loop:** Windows x64 Debug only, the touched target and the touched rows.
-- **Batch gate:** Windows Debug + WSL Debug, full suites; Release at milestones.
+- **Batch gate:** Windows Debug + WSL Debug, full suites; Release at milestones. The
+  local x64 gate is `scripts/gate-x64.ps1` (`-IncludeLinux` adds the four Linux rows;
+  `scripts/gate-x64.sh` is its Linux half). There is no remote CI and no
+  `check-family.ps1` in this tree; every gate is a local run.
 - The suite runs at the presets' `jobs: 8`; builds use `-j 30`; one build directory per
   agent.
 - **Linux builds run from the ext4 mirror** (`~/mirrors/<repo>`), never from `/mnt/c`.

@@ -21,6 +21,23 @@ toolchain collections.
 | `tests/` | Focused script tests; today the canonical-refresh test pair. |
 | `release-trial/` | Release-layout trial tooling: staging and restage runbook, promotion list, examples matrix, KDBG/SDK/DAP probes; see `release-trial/README.md`. |
 
+## Family gate, pre-merge imports and CI
+
+The root scripts in the table above are the merged tree's gate entry points.
+`scripts/gate-x64.ps1` is the local x64 family gate (`-IncludeLinux` adds the
+four Linux rows; `scripts/gate-x64.sh` is its Linux half and the native Linux
+x64 entry point). There is **no remote CI** configured and no
+`check-family.ps1` in this tree or its history; every gate is a local run on
+the host named. The Q4 decision brief is
+[`docs/q4-family-gate-decision-brief.md`](../docs/q4-family-gate-decision-brief.md).
+
+The T2/M-37 and H-13 review paths (`gate-clean.ps1`, `install-tools.ps1`,
+`check-family.ps1`, the pre-merge `gate-windows.ps1`/`gate-linux.sh`/
+`verify-release.ps1`, and `docs/kr-build-instructions.md`) refer to the
+imported pre-merge copies under `krc/scripts/` and `krc/docs/`, not to the
+root scripts. [`krc/scripts/README.md`](../krc/scripts/README.md) lists every
+reviewed script or build document with its status and current replacement.
+
 ## x64 gate
 
 `scripts/gate-x64.ps1` is the x64 gate entry point on the Windows dev host (Developer
