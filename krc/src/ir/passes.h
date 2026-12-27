@@ -27,6 +27,12 @@ struct PassChange {
     }
 };
 
+// A source variable is the alloca IRGen named `<variable>.addr`; the backend
+// writes a `V` record for it, so the address must survive promotion. A shadowed
+// declaration's numeric suffix (`x.addr.4`) is recorded just the same. Shared
+// by the load/store passes and mem2reg so both answer the question identically.
+[[nodiscard]] bool is_recorded_variable(const Instruction& alloca);
+
 // Folds a pure integer operation whose operands are all constants into a constant
 // of the operation's own type, then rewrites every use. A bitcast between two
 // same-width integer types folds to the same constant in the result type: it
@@ -107,7 +113,7 @@ enum class InlinePolicy {
 };
 
 // Inlines a leaf function with one basic block. The callee must take and return
-// scalar values and contain no call, phi, invoke, landing pad, or variadic
+// scalar values and contain no alloca, call, phi, invoke, landing pad, or variadic
 // convention. The body is cloned at the call site, parameters are replaced by
 // arguments, and the call result is replaced by the cloned return value.
 //

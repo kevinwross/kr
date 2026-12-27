@@ -377,6 +377,13 @@ struct BasicBlock {
     [[nodiscard]] bool terminated() const { return terminator() != nullptr; }
 };
 
+// Every block `instruction` can transfer control to, in edge order and without
+// duplicates: the explicit `successors`, plus a switch's default and case
+// targets, which producers may keep out of `successors`. All CFG walks share
+// this so a switch edge can never be visible to one pass and invisible to
+// another.
+[[nodiscard]] std::vector<BasicBlock*> successor_blocks(const Instruction& instruction);
+
 struct Function final : Value {
     Linkage linkage = Linkage::External;
     CallingConvention calling_convention = CallingConvention::C;

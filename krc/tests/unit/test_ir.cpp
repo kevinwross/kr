@@ -735,3 +735,23 @@ TEST_CASE("empty block elimination rewrites switch targets before erasing blocks
     CHECK(sw->switch_cases.front().second == join);
     CHECK(function->blocks.size() == 2);
 }
+
+TEST_CASE("The verifier rejects an entry block with a predecessor") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    auto* function = module.add_function(
+        "loop", types.function_type(i32, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    auto* body = function->add_block("body");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    builder.create_br(body);
+    builder.set_insert_point(body);
+    builder.create_br(entry);
+
+    Verifier verifier;
+    std::string error;
+    CHECK_FALSE(verifier.verify(module, error));
+    CHECK(error.find("entry block") != std::string::npos);
+}

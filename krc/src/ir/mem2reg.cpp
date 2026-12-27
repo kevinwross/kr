@@ -50,9 +50,17 @@ Graph build_graph(const Function& function) {
             if (!instruction) {
                 continue;
             }
-            for (const auto* successor : instruction->successors) {
+            // One entry per distinct edge target, including switch default and
+            // case targets: a duplicate case edge or a repeatedly named target is
+            // one predecessor, and a case target is not invisible to the graph.
+            for (const auto* successor : successor_blocks(*instruction)) {
                 const auto found = graph.index.find(successor);
                 if (found == graph.index.end()) {
+                    continue;
+                }
+                if (std::find(graph.successors[block].begin(),
+                              graph.successors[block].end(),
+                              found->second) != graph.successors[block].end()) {
                     continue;
                 }
                 graph.successors[block].push_back(found->second);
@@ -89,26 +97,6 @@ Graph build_graph(const Function& function) {
     }
     graph.reverse_postorder.assign(postorder.rbegin(), postorder.rend());
     return graph;
-}
-
-// A source variable is the alloca IRGen named `<variable>.addr`; the backend
-// writes a `V` record for it, so its slot must survive (docs/symbols.md). A
-// shadowed declaration's alloca carries a unique numeric suffix after the marker
-// (`x.addr.4`) and is recorded just the same.
-bool is_recorded_variable(const Instruction& alloca) {
-    const auto& name = alloca.name;
-    const auto marker = name.find(".addr");
-    if (marker == std::string::npos) {
-        return false;
-    }
-    const std::string tail = name.substr(marker + 5);
-    if (tail.empty()) {
-        return true;
-    }
-    return tail.front() == '.' && tail.size() > 1 &&
-           std::all_of(tail.begin() + 1, tail.end(), [](char character) {
-               return std::isdigit(static_cast<unsigned char>(character)) != 0;
-           });
 }
 
 bool address_is_private(const Instruction& alloca, const Function& function) {
@@ -364,11 +352,22 @@ PassChange promote_cross_block_allocas(Module& module) {
             // A replacement may name another load being replaced, or a phi, so the
             // chain is followed to a value that survives the rewrite.
             const auto resolve = [&](const Value* value) -> const Value* {
-                for (int guard = 0; guard < 16; ++guard) {
+                // Follow the replacement chain to a value that survives. There is
+                // no fixed hop limit: a chain of stores that each feed the next
+                // load is as long as the function's instructions, and stopping
+                // early would leave a use naming a load this pass is about to
+                // delete. The visited list is the cycle guard.
+                std::vector<const Instruction*> visited;
+                while (value != nullptr) {
                     const auto* as_instruction = dynamic_cast<const Instruction*>(value);
                     if (!as_instruction) {
-                        return value;
+                        break;
                     }
+                    if (std::find(visited.begin(), visited.end(), as_instruction) !=
+                        visited.end()) {
+                        break;
+                    }
+                    visited.push_back(as_instruction);
                     const auto of_phi = plan.loads_of_phi.find(as_instruction);
                     if (of_phi != plan.loads_of_phi.end()) {
                         value = phi_of.at(of_phi->second);
@@ -376,7 +375,7 @@ PassChange promote_cross_block_allocas(Module& module) {
                     }
                     const auto found = plan.loads.find(as_instruction);
                     if (found == plan.loads.end()) {
-                        return value;
+                        break;
                     }
                     value = found->second;
                 }
@@ -447,13 +446,18 @@ PassChange split_critical_edges(Module& module) {
             }
         }
         for (const auto* block : blocks) {
+            // Distinct edge targets only: two branches to the same block are one
+            // successor, not a second edge, and a switch's case targets are
+            // successors even though they live outside `instruction->successors`.
             std::vector<BasicBlock*> successors;
             for (const auto& instruction : block->instructions) {
                 if (!instruction) {
                     continue;
                 }
-                for (auto* successor : instruction->successors) {
-                    if (successor) {
+                for (auto* successor : successor_blocks(*instruction)) {
+                    if (successor &&
+                        std::find(successors.begin(), successors.end(),
+                                  successor) == successors.end()) {
                         successors.push_back(successor);
                     }
                 }
@@ -462,23 +466,33 @@ PassChange split_critical_edges(Module& module) {
                 continue;
             }
             for (auto* successor : successors) {
-                std::size_t predecessors = 0;
+                // Count predecessor blocks, not edges: duplicate edges from one
+                // block do not make the edge critical.
+                std::vector<const BasicBlock*> predecessor_blocks;
                 for (const auto& other : function->blocks) {
                     if (!other) {
                         continue;
                     }
+                    bool reaches = false;
                     for (const auto& instruction : other->instructions) {
                         if (!instruction) {
                             continue;
                         }
-                        for (auto* target : instruction->successors) {
-                            if (target == successor) {
-                                ++predecessors;
-                            }
+                        const auto targets = successor_blocks(*instruction);
+                        if (std::find(targets.begin(), targets.end(), successor) !=
+                            targets.end()) {
+                            reaches = true;
+                            break;
                         }
                     }
+                    if (reaches &&
+                        std::find(predecessor_blocks.begin(),
+                                  predecessor_blocks.end(), other.get()) ==
+                            predecessor_blocks.end()) {
+                        predecessor_blocks.push_back(other.get());
+                    }
                 }
-                if (predecessors < 2) {
+                if (predecessor_blocks.size() < 2) {
                     continue;
                 }
                 auto* split = function->add_block(successor->name + ".crit");
@@ -491,6 +505,8 @@ PassChange split_critical_edges(Module& module) {
                 terminator->parent = split;
                 terminator->successors.push_back(successor);
                 split->instructions.push_back(std::move(terminator));
+                // Redirect every edge in the source block that named the
+                // successor, including a switch's default and case channels.
                 for (const auto& instruction : block->instructions) {
                     if (!instruction) {
                         continue;
@@ -498,6 +514,16 @@ PassChange split_critical_edges(Module& module) {
                     for (auto*& target : instruction->successors) {
                         if (target == successor) {
                             target = split;
+                        }
+                    }
+                    if (instruction->opcode == Opcode::Switch) {
+                        if (instruction->default_successor == successor) {
+                            instruction->default_successor = split;
+                        }
+                        for (auto& entry : instruction->switch_cases) {
+                            if (entry.second == successor) {
+                                entry.second = split;
+                            }
                         }
                     }
                 }

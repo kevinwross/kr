@@ -51,9 +51,10 @@ ConstantInt* fold_instruction(Module& module, const Instruction& instruction,
     if (!instruction.type || instruction.type->kind != TypeKind::Integer) {
         return nullptr;
     }
-    // A boolean argument arrives as `trunc i32 <literal> to i1`. Folding that
-    // truncation lets the call pass the constant directly instead of masking a
-    // materialized 0/1 in the backend.
+    // An i1 storage conversion (for example a `_Bool` bit-field write) arrives
+    // as `trunc i32 <literal> to i1`. Folding that truncation lets the consumer
+    // take the constant directly instead of masking a materialized 0/1 in the
+    // backend; boolean conditions themselves are lowered as `icmp ne` tests.
     if (instruction.opcode == Opcode::Trunc && instruction.type->bits == 1 &&
         instruction.operands.size() == 1 && instruction.operands[0] &&
         instruction.operands[0]->type &&
@@ -396,12 +397,11 @@ PassChange copy_propagation(Module& module) {
     return change;
 }
 
-namespace {
-
 // A source variable is the alloca IRGen named `<variable>.addr`; the backend
 // writes a `V` record for it (docs/symbols.md), so the address must survive. A
 // shadowed declaration gets a unique numeric suffix after the marker
 // (`x.addr.4`) and is just as recorded: promoting it would drop the record's slot.
+// Shared by the load/store passes and mem2reg so both decide the same question.
 bool is_recorded_variable(const Instruction& alloca) {
     const auto& name = alloca.name;
     const auto marker = name.find(".addr");
@@ -417,6 +417,8 @@ bool is_recorded_variable(const Instruction& alloca) {
                return std::isdigit(static_cast<unsigned char>(character)) != 0;
            });
 }
+
+namespace {
 
 // True when every use of `alloca` is a load or a store in `block`, and none of
 // them is volatile: the address neither escapes nor is observed anywhere else.
@@ -467,30 +469,6 @@ bool is_promotable(const Instruction& alloca, const BasicBlock& block,
 
 namespace {
 
-// Every block a terminator can transfer control to. A `switch` carries its
-// default beside its case targets; `successors` normally repeats the default,
-// but a CFG walk must not miss it if a producer left the vector empty, and it
-// must include every case target, which are not in `successors` at all.
-std::vector<BasicBlock*> branch_targets(const Instruction& terminator) {
-    std::vector<BasicBlock*> targets;
-    const auto add = [&targets](BasicBlock* target) {
-        if (target != nullptr &&
-            std::find(targets.begin(), targets.end(), target) == targets.end()) {
-            targets.push_back(target);
-        }
-    };
-    for (auto* successor : terminator.successors) {
-        add(successor);
-    }
-    if (terminator.opcode == Opcode::Switch) {
-        add(terminator.default_successor);
-        for (const auto& entry : terminator.switch_cases) {
-            add(entry.second);
-        }
-    }
-    return targets;
-}
-
 // The blocks reachable from entry, in the order a depth-first walk of the
 // successors finds them. The dataflow reaches a fixed point from any order; this
 // one is deterministic and visits a predecessor first where the CFG allows it, so
@@ -516,7 +494,7 @@ std::vector<BasicBlock*> reachable_blocks(Function& function) {
         if (!terminator) {
             continue;
         }
-        for (auto* successor : branch_targets(*terminator)) {
+        for (auto* successor : successor_blocks(*terminator)) {
             if (successor != nullptr) {
                 stack.push_back(successor);
             }
@@ -671,7 +649,7 @@ std::size_t eliminate_redundant_loads_once(Function& function,
         if (!terminator) {
             continue;
         }
-        for (auto* successor : branch_targets(*terminator)) {
+        for (auto* successor : successor_blocks(*terminator)) {
             const auto found = predecessors.find(successor);
             if (found != predecessors.end()) {
                 found->second.push_back(block);

@@ -320,3 +320,50 @@ TEST_CASE("The size policy prices a larger single-site body's frame growth") {
         CHECK_FALSE(fixture.callee->declaration);
     }
 }
+
+TEST_CASE("A body containing an alloca is not inlined") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* callee_entry = fixture.callee->blocks.front().get();
+    callee_entry->instructions.clear();
+    IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(callee_entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* parameter = fixture.callee->parameters.front().get();
+    builder.create_store(parameter, slot);
+    auto* loaded = builder.create_load(i32, slot, false, 0, "loaded");
+    auto* sum = builder.create_add(loaded, fixture.module.constant_int(i32, 1), "sum");
+    builder.create_ret(sum);
+    std::string error;
+    REQUIRE(Verifier().verify(fixture.module, error));
+
+    const auto change = inline_small_functions(fixture.module);
+    CHECK(change.functions_inlined == 0);
+    CHECK_FALSE(fixture.callee->declaration);
+    CHECK(Verifier().verify(fixture.module, error));
+}
+
+TEST_CASE("A function address routed through an integer global prevents inlining") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto fn_pointer = fixture.module.types().pointer_type(fixture.callee->type);
+    auto* address = fixture.module.add_global("address", i32, false, 4);
+    auto* init = fixture.module.add_function(
+        "init", fixture.module.types().function_type(
+                    fixture.module.types().void_type(), {}),
+        Linkage::Internal);
+    auto* entry = init->add_block("entry");
+    IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* cast = builder.create(Opcode::BitCast, fn_pointer,
+                                {fixture.callee}, "function.ptr");
+    auto* integer = builder.create(Opcode::PtrToInt, i32, {cast}, "cast");
+    builder.create_store(integer, address);
+    builder.create_ret(nullptr);
+    std::string error;
+    REQUIRE(Verifier().verify(fixture.module, error));
+
+    const auto change = inline_small_functions(fixture.module);
+    CHECK(change.functions_inlined == 0);
+    CHECK_FALSE(fixture.callee->declaration);
+}

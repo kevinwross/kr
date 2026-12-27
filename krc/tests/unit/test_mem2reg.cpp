@@ -8,6 +8,8 @@
 #include "ir/ir.h"
 #include "ir/passes.h"
 
+using namespace krc::ir;
+
 namespace {
 
 // A function `i32 @pick(i32 %flag, i32 %a, i32 %b)` whose body the caller builds.
@@ -799,4 +801,144 @@ TEST_CASE("Same-block alloca promotion rewrites phi incoming values") {
     CHECK(fixture.count("alloca") == 0);
     CHECK(fixture.count("= load") == 0);
     CHECK(fixture.print().find("phi i32") != std::string::npos);
+}
+
+TEST_CASE("split_critical_edges does not split duplicate successor edges") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* left = fixture.function->add_block("left");
+    auto* right = fixture.function->add_block("right");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, left, right);
+    builder.set_insert_point(left);
+    auto* second = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                        fixture.module.constant_int(i32, 1), "second");
+    // Both edges of this branch name join; it is one successor, not two.
+    builder.create_cond_br(second, join, join);
+    builder.set_insert_point(right);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    builder.create_ret(fixture.left);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::split_critical_edges(fixture.module);
+    CHECK(change.edges_split == 0);
+    CHECK(fixture.verifies());
+}
+
+TEST_CASE("split_critical_edges follows switch case edges") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    auto* function = module.add_function(
+        "dispatch", types.function_type(i32, {i32, i32}), Linkage::External);
+    auto* flag = function->add_parameter(i32, "flag");
+    auto* value = function->add_parameter(i32, "value");
+    auto* entry = function->add_block("entry");
+    auto* default_block = function->add_block("default");
+    auto* join = function->add_block("join");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* sw = builder.create_switch(flag, default_block);
+    sw->switch_cases.push_back({module.constant_int(i32, 1), join});
+    builder.set_insert_point(default_block);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* merged = builder.create_phi(i32, "merged");
+    merged->incoming.push_back({value, entry});
+    merged->incoming.push_back({value, default_block});
+    builder.create_ret(merged);
+
+    Verifier verifier;
+    std::string error;
+    REQUIRE(verifier.verify(module, error));
+    const auto change = krc::ir::split_critical_edges(module);
+    CHECK(change.edges_split == 1);
+    CHECK(verifier.verify(module, error));
+    REQUIRE(sw->switch_cases.size() == 1);
+    auto* split = sw->switch_cases.front().second;
+    CHECK(split != join);
+    CHECK(split != nullptr);
+    REQUIRE(merged->incoming.size() == 2);
+    bool renamed = false;
+    for (const auto& incoming : merged->incoming) {
+        if (incoming.second == split) {
+            renamed = true;
+        }
+        CHECK(incoming.second != entry);
+    }
+    CHECK(renamed);
+}
+
+TEST_CASE("mem2reg follows switch case edges when promoting a slot") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    auto* function = module.add_function(
+        "pick", types.function_type(i32, {i32, i32, i32}), Linkage::External);
+    auto* flag = function->add_parameter(i32, "flag");
+    auto* left_value = function->add_parameter(i32, "left");
+    auto* right_value = function->add_parameter(i32, "right");
+    auto* entry = function->add_block("entry");
+    auto* left = function->add_block("left");
+    auto* right = function->add_block("right");
+    auto* join = function->add_block("join");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* sw = builder.create_switch(flag, right);
+    sw->switch_cases.push_back({module.constant_int(i32, 1), left});
+    builder.set_insert_point(left);
+    builder.create_store(left_value, slot);
+    builder.create_br(join);
+    builder.set_insert_point(right);
+    builder.create_store(right_value, slot);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* loaded = builder.create_load(i32, slot, false, 0, "loaded");
+    builder.create_ret(loaded);
+
+    Verifier verifier;
+    std::string error;
+    REQUIRE(verifier.verify(module, error));
+    const auto change = krc::ir::promote_cross_block_allocas(module);
+    CHECK(change.instructions_removed >= 4);
+    CHECK(verifier.verify(module, error));
+    std::ostringstream out;
+    krc::ir::print_module(module, out);
+    const auto text = out.str();
+    CHECK(text.find("phi i32") != std::string::npos);
+    CHECK(text.find("alloca") == std::string::npos);
+}
+
+TEST_CASE("mem2reg resolves a load chain longer than the old 16-link guard") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* previous = static_cast<krc::ir::Value*>(fixture.left);
+    for (int index = 0; index < 20; ++index) {
+        auto* loaded = builder.create_load(i32, slot, false, 0,
+                                           "chain" + std::to_string(index));
+        builder.create_store(loaded, slot);
+        previous = loaded;
+    }
+    auto* final_load = builder.create_load(i32, slot, false, 0, "final");
+    static_cast<void>(previous);
+    builder.create_ret(final_load);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::promote_cross_block_allocas(fixture.module);
+    CHECK(change.instructions_removed >= 40);
+    CHECK(fixture.verifies());
+    CHECK(fixture.print().find("ret i32 %left") != std::string::npos);
+    CHECK(fixture.count("alloca") == 0);
 }

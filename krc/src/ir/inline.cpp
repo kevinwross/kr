@@ -55,6 +55,7 @@ bool is_inlineable(const Function& function, std::size_t max_body_instructions) 
             continue;
         }
         switch (instruction->opcode) {
+        case Opcode::Alloca:
         case Opcode::Call:
         case Opcode::Invoke:
         case Opcode::Phi:
@@ -98,9 +99,13 @@ std::size_t call_sites(const Module& module, const Function* callee,
 }
 
 // A global initializer can name a function without any instruction mentioning
-// it — a vtable slot or a callback table. Clearing such a definition would leave
-// a dangling symbol, so a reference count has to include these references: the
-// instruction scan below cannot see them.
+// it — a vtable slot or a callback table, which IRGen emits as a relocated
+// ConstantAddressArray. Clearing such a definition would leave a dangling
+// symbol, so a reference count has to include these references: the instruction
+// scan below cannot see them. An address cast to an integer is not a relocatable
+// initializer: IRGen lowers it to a `ptrtoint` store in `__krc_init_globals`,
+// whose operand the instruction scan does count, so no numeric constant can
+// name a function here.
 bool referenced_by_global(const Module& module, const Value* function) {
     for (const auto& global : module.globals()) {
         if (!global || !global->initializer) {

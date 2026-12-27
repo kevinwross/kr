@@ -636,6 +636,26 @@ bool is_terminator(Opcode opcode) {
     }
 }
 
+std::vector<BasicBlock*> successor_blocks(const Instruction& instruction) {
+    std::vector<BasicBlock*> targets;
+    const auto add = [&targets](BasicBlock* target) {
+        if (target != nullptr &&
+            std::find(targets.begin(), targets.end(), target) == targets.end()) {
+            targets.push_back(target);
+        }
+    };
+    for (auto* successor : instruction.successors) {
+        add(successor);
+    }
+    if (instruction.opcode == Opcode::Switch) {
+        add(instruction.default_successor);
+        for (const auto& entry : instruction.switch_cases) {
+            add(entry.second);
+        }
+    }
+    return targets;
+}
+
 std::string_view opcode_name(Opcode opcode) {
     switch (opcode) {
     case Opcode::Add:
@@ -1874,6 +1894,10 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                     preds.push_back(block.get());
                 }
             }
+        }
+        if (function.entry_block() &&
+            !predecessors[function.entry_block()].empty()) {
+            return function_fail("entry block has a predecessor");
         }
 
         std::unordered_set<const BasicBlock*> reachable;
