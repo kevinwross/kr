@@ -99,6 +99,10 @@ bool write_kr216_image(const LinkedImage& image, std::vector<std::uint8_t>& byte
         error = "kr216 image entry must be a non-zero 16-bit address";
         return false;
     }
+    if (image.base > 0xFFFFFFFFu) {
+        error = "kr216 image base exceeds 32 bits";
+        return false;
+    }
 
     std::vector<WriteSection> sections;
     sections.reserve(image.sections.size() + 1);

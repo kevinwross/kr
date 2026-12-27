@@ -427,10 +427,21 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
     }
 
     const auto target_id = parsed.front().target_id;
-    const auto default_base = target_id == 2   ? std::uint64_t{0x100}
-                              : target_id == 4 ? std::uint64_t{0x200}
-                              : target_id == 5 ? std::uint64_t{0x200}
-                                               : std::uint64_t{0x00010000};
+    // Only targets with an executable writer may reach one. KRO target IDs 2
+    // (removed KR16) and 3 (the profile-only KR64) used to fall through to the
+    // KR32 writer and be emitted as KR32 containers.
+    if (target_id != linker::kROTargetId(target::TargetId::Kr32) &&
+        target_id != linker::kROTargetId(target::TargetId::Kr216) &&
+        target_id != linker::kROTargetId(target::TargetId::Kr232)) {
+        result.error = "target id " + std::to_string(target_id) +
+                       " has no executable image writer";
+        return output;
+    }
+    // KR216 and KR232 load above their reset vectors at 0x200; KR32 (and the
+    // removed KR16's 0x100 branch is gone) uses the flat default.
+    const auto default_base = target_id == 4 || target_id == 5
+                                  ? std::uint64_t{0x200}
+                                  : std::uint64_t{0x00010000};
 
     linker::LinkedImage image;
     std::string error;

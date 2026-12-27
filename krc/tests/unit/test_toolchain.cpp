@@ -980,3 +980,41 @@ TEST_CASE("a --sym request for a non-kr32 link is refused before an image exists
         CHECK(linked.error.find("--sym is defined for kr32 images") != std::string::npos);
     }
 }
+
+TEST_CASE("a KRO target id without an image writer is refused") {
+    // DGX Low: target ids 2 (removed KR16) and 3 (profile-only KR64) fell through
+    // to the KR32 executable writer instead of erroring.
+    for (const std::uint32_t target : {2u, 3u}) {
+        krc::linker::KroObject object;
+        object.target_id = target;
+        object.pointer_width = target == 2 ? 16 : 64;
+        object.abi_version = 1;
+        krc::linker::KroSection text;
+        text.name = ".text";
+        text.type = krc::linker::KroSectionType::Text;
+        text.flags = 0x1 | 0x4;
+        text.alignment = 4;
+        text.data = {0, 0};
+        text.size = 2;
+        object.sections.push_back(text);
+        krc::linker::KroSymbol start;
+        start.name = "_start";
+        start.binding = krc::linker::KroSymbolBinding::Global;
+        start.type = krc::linker::KroSymbolType::Function;
+        start.section = 0;
+        object.symbols.push_back(start);
+        std::vector<std::uint8_t> bytes;
+        std::string error;
+        REQUIRE_MESSAGE(krc::linker::write_object(object, bytes, error), error);
+        krc::toolchain::Options options;
+        options.entry = "_start";
+        std::vector<krc::toolchain::Object> inputs;
+        inputs.push_back(krc::toolchain::Object{"old-target.o", bytes});
+        const auto linked = krc::toolchain::link(inputs, options);
+        CHECK_FALSE(linked.ok);
+        CHECK(linked.image.empty());
+        CHECK(linked.error.find("has no executable image writer") != std::string::npos);
+        CHECK(linked.error.find("target id " + std::to_string(target)) !=
+              std::string::npos);
+    }
+}

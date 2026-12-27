@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <stdexcept>
 #include <string_view>
 
 namespace krc::target {
@@ -218,7 +219,12 @@ std::optional<TargetId> parse_target(std::string_view name) noexcept {
 
 const TargetProfile& get_target(TargetId id) {
     const auto index = static_cast<std::size_t>(id);
-    assert(index < kProfiles.size());
+    // The profile table is indexed by the enum value; an id cast from outside
+    // the enum used to rely on a debug-only assert and read past the table in
+    // release builds. Refuse it loudly instead.
+    if (index >= kProfiles.size()) {
+        throw std::out_of_range("target id is outside the profile table");
+    }
     return kProfiles[index];
 }
 

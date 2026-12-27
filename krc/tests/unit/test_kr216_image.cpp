@@ -161,3 +161,16 @@ TEST_CASE("kr216 image writer bounds a huge nobits extent without 32-bit wrap") 
     CHECK_FALSE(krc::linker::write_kr216_image(image, bytes, error));
     CHECK(error.find("allocated window") != std::string::npos);
 }
+
+TEST_CASE("kr216 image writer refuses an image base wider than 32 bits") {
+    krc::linker::LinkedImage image;
+    image.target_id = 4;
+    image.base = 0x1'0000'0000ull;
+    image.entry = 0x0200;
+    image.sections.push_back({".text", krc::linker::KroSectionType::Text,
+                              0x1 | 0x4, 0x0200, 2, {0x71}, 1});
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_FALSE(krc::linker::write_kr216_image(image, bytes, error));
+    CHECK(error.find("base exceeds 32 bits") != std::string::npos);
+}

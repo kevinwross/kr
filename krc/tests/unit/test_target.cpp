@@ -1,4 +1,5 @@
 #include <ostream>
+#include <stdexcept>
 
 #include "doctest.h"
 #include "krc/target/target.h"
@@ -132,4 +133,9 @@ TEST_CASE("the extension table names every runnable target") {
     CHECK_FALSE(krc::target::is_image_extension(".kex"));
     CHECK_FALSE(krc::target::is_image_extension(".k232"));
     CHECK_FALSE(krc::target::is_image_extension(".k216"));
+}
+
+TEST_CASE("get_target refuses an id outside the profile table") {
+    CHECK_THROWS_AS((void)get_target(static_cast<TargetId>(99)), std::out_of_range);
+    CHECK_THROWS_AS((void)get_target(static_cast<TargetId>(4)), std::out_of_range);
 }
