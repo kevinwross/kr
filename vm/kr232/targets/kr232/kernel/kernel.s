@@ -39,101 +39,72 @@ syscall_handler:
   push r8
   push r9
   push r10
-  ld r8, #0
-  cmp r7, r8
+  cmp r7, #0
   beq exit_call
-  ld r8, #1
-  cmp r7, r8
+  cmp r7, #1
   beq write_call
-  ld r8, #2
-  cmp r7, r8
+  cmp r7, #2
   beq read_call
   ; SYS 3 (time) and SYS 5 (display hypercall) are host services in kernel
   ; mode; forward the unchanged arguments for user-mode callers.
-  ld r8, #3
-  cmp r7, r8
+  cmp r7, #3
   beq forward_call
-  ld r8, #5
-  cmp r7, r8
+  cmp r7, #5
   beq forward_call
-  ld r8, #6
-  cmp r7, r8
+  cmp r7, #6
   beq memory_call
-  ld r8, #16
-  cmp r7, r8
+  cmp r7, #16
   beq fill_call
-  ld r8, #17
-  cmp r7, r8
+  cmp r7, #17
   beq flip_call
-  ld r8, #18
-  cmp r7, r8
+  cmp r7, #18
   beq copy_call
-  ld r8, #19
-  cmp r7, r8
+  cmp r7, #19
   beq line_call
-  ld r8, #20
-  cmp r7, r8
+  cmp r7, #20
   beq text_call
-  ld r8, #21
-  cmp r7, r8
+  cmp r7, #21
   beq upload_call
-  ld r8, #22
-  cmp r7, r8
+  cmp r7, #22
   beq fb_info_call
-  ld r8, #23
-  cmp r7, r8
+  cmp r7, #23
   beq input_next_call
-  ld r8, #24
-  cmp r7, r8
+  cmp r7, #24
   beq input_pending_call
-  ld r8, #25
-  cmp r7, r8
+  cmp r7, #25
   beq blit_copy_call
-  ld r8, #26
-  cmp r7, r8
+  cmp r7, #26
   beq blit_fill_call
   ; File calls: the guest side of the host sandbox (kr232-devices.md ?11). The
   ; kernel forwards the call unchanged: SYS 35/36/37/38/39 open/close/read/write/
   ; seek and SYS 52-57 unlink/rename/stat/truncate/getcwd/chdir, the same numbers
   ; kr32 uses, with the arguments already in R2-R5 and the result in R2.
-  ld r8, #35
-  cmp r7, r8
+  cmp r7, #35
   beq forward_call
-  ld r8, #36
-  cmp r7, r8
+  cmp r7, #36
   beq forward_call
-  ld r8, #37
-  cmp r7, r8
+  cmp r7, #37
   beq forward_call
-  ld r8, #38
-  cmp r7, r8
+  cmp r7, #38
   beq forward_call
-  ld r8, #39
-  cmp r7, r8
+  cmp r7, #39
   beq forward_call
-  ld r8, #52
-  cmp r7, r8
+  cmp r7, #52
   beq forward_call
-  ld r8, #53
-  cmp r7, r8
+  cmp r7, #53
   beq forward_call
-  ld r8, #54
-  cmp r7, r8
+  cmp r7, #54
   beq forward_call
-  ld r8, #55
-  cmp r7, r8
+  cmp r7, #55
   beq forward_call
-  ld r8, #56
-  cmp r7, r8
+  cmp r7, #56
   beq forward_call
-  ld r8, #57
-  cmp r7, r8
+  cmp r7, #57
   beq forward_call
   ; SYS 64, the family millisecond sleep (ADR 0081): R2 is the duration and the
   ; host sleeps with the CPU released. No pointer crosses the boundary, so the
   ; kernel forwards it unchanged like the file calls.
-  ld r8, #64
-  cmp r7, r8
+  cmp r7, #64
   beq forward_call
   jmp bad_call
 
