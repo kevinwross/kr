@@ -39,6 +39,22 @@ double round_to_float_width(double value, std::uint32_t bits) {
     return value;
 }
 
+// A braced-init-list argument (`f({1, 2})`) is list-initialisation of the
+// parameter, not an expression with the placeholder int type analyze_expression
+// gives an InitializerList. It is valid for aggregate record and array targets.
+bool braced_list_initializes_target(const AstNode& expression,
+                                    const TypePtr& parameter) {
+    if (expression.kind != AstKind::InitializerList || !parameter) {
+        return false;
+    }
+    TypePtr target = parameter;
+    while (target && target->is_reference && target->element) {
+        target = target->element;
+    }
+    return target &&
+           (target->kind == TypeKind::Record || target->kind == TypeKind::Array);
+}
+
 long long signed_min_value(unsigned bits) {
     return bits >= 64 ? std::numeric_limits<long long>::min()
                       : -(1LL << (bits - 1));
@@ -6577,6 +6593,8 @@ void Sema::analyze_statement(const AstNode& statement) {
                         error(statement.location, "void function should not return a value");
                     }
                 } else if (returned &&
+                           !braced_list_initializes_target(
+                               *statement.children.front(), current_return_type_) &&
                            !implicit_conversion_rank(*statement.children.front(),
                                                      returned,
                                                      current_return_type_)) {
@@ -7081,7 +7099,15 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter,
                     if (name.find(":explicit") != std::string::npos) {
                         continue;
                     }
-                    if (method.type->parameters.size() != 1 ||
+                    // A constructor with one required parameter and trailing
+                    // defaults is a converting constructor too
+                    // (`Conv(int a, int b = 2)` accepts `Conv x = 3`).
+                    const auto parameter_count = method.type->parameters.size();
+                    const auto required_count =
+                        parameter_count > method.type->default_argument_count
+                            ? parameter_count - method.type->default_argument_count
+                            : std::size_t{0};
+                    if (parameter_count == 0 || required_count > 1 ||
                         !method.type->parameters.front()) {
                         continue;
                     }
@@ -7144,7 +7170,12 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter,
                     name[to_record->record->tag.size()] != '#') {
                     continue;
                 }
-                if (method.type->parameters.size() != 1 ||
+                const auto parameter_count = method.type->parameters.size();
+                const auto required_count =
+                    parameter_count > method.type->default_argument_count
+                        ? parameter_count - method.type->default_argument_count
+                        : std::size_t{0};
+                if (parameter_count == 0 || required_count > 1 ||
                     !method.type->parameters.front()) {
                     continue;
                 }
@@ -7357,6 +7388,10 @@ void Sema::check_argument_conversions(
             !argument_types[index] || !function.parameters[index]) {
             continue;
         }
+        if (braced_list_initializes_target(*arguments[index],
+                                           function.parameters[index])) {
+            continue;
+        }
         if (implicit_conversion_rank(*arguments[index], argument_types[index],
                                      function.parameters[index])) {
             continue;
@@ -7372,7 +7407,8 @@ void Sema::check_argument_conversions(
 const RecordMethod* Sema::rank_member_overloads(
     const std::vector<const RecordMethod*>& candidates, bool receiver_const,
     const std::vector<TypePtr>& argument_types, bool& ambiguous,
-    const std::vector<bool>* null_pointer_constants) const {
+    const std::vector<bool>* null_pointer_constants,
+    const std::vector<bool>* braced_arguments) const {
     ambiguous = false;
     struct Scored {
         const RecordMethod* method = nullptr;
@@ -7412,6 +7448,18 @@ const RecordMethod* Sema::rank_member_overloads(
                 // A variadic parameter accepts any extra argument.
                 entry.ranks.push_back(2);
                 continue;
+            }
+            if (braced_arguments != nullptr && index < braced_arguments->size() &&
+                (*braced_arguments)[index]) {
+                TypePtr target = function.parameters[index];
+                while (target && target->is_reference && target->element) {
+                    target = target->element;
+                }
+                if (target && (target->kind == TypeKind::Record ||
+                               target->kind == TypeKind::Array)) {
+                    entry.ranks.push_back(2);
+                    continue;
+                }
             }
             const bool null_constant =
                 null_pointer_constants != nullptr &&
@@ -7471,7 +7519,8 @@ TypePtr Sema::resolve_member_operator(const AstNode& expression, TypePtr object,
                                       std::string_view operator_name,
                                       const std::vector<TypePtr>& argument_types,
                                       bool& declared,
-                                      const std::vector<bool>* null_pointer_constants) {
+                                      const std::vector<bool>* null_pointer_constants,
+                                      const std::vector<bool>* braced_arguments) {
     declared = false;
     if (!object || object->kind != TypeKind::Record || !object->record) {
         return nullptr;
@@ -7494,7 +7543,7 @@ TypePtr Sema::resolve_member_operator(const AstNode& expression, TypePtr object,
         bool ambiguous = false;
         const RecordMethod* selected = rank_member_overloads(
             candidates, object->is_const, argument_types, ambiguous,
-            null_pointer_constants);
+            null_pointer_constants, braced_arguments);
         const std::string qualified =
             record->tag + "::" + std::string(operator_name);
         if (selected == nullptr) {
@@ -7994,20 +8043,23 @@ bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
     const bool receiver_const = base->is_const;
     std::vector<TypePtr> argument_types;
     std::vector<bool> null_pointer_constants;
+    std::vector<bool> braced_arguments;
     for (const auto& argument : call.children[1]->children) {
         if (!argument) {
             argument_types.push_back(nullptr);
             null_pointer_constants.push_back(false);
+            braced_arguments.push_back(false);
             continue;
         }
         const auto type = analyze_expression(*argument);
         argument_types.push_back(effective_value_type(*argument, type));
         null_pointer_constants.push_back(is_null_pointer_constant(*argument));
+        braced_arguments.push_back(argument->kind == AstKind::InitializerList);
     }
     bool ambiguous = false;
     const RecordMethod* selected = rank_member_overloads(
         candidates, receiver_const, argument_types, ambiguous,
-        &null_pointer_constants);
+        &null_pointer_constants, &braced_arguments);
     const std::string qualified = owning->tag + "::" + member.text;
     if (selected == nullptr) {
         const bool any_const =
@@ -8214,8 +8266,19 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
             return failure_type();
         }
         const auto target = value_type(element);
-        if (!require_convertible(1, target) || !require_integer(2)) {
-            return failure_type();
+        // C11 7.17.7.5: atomic_fetch_add/sub on an atomic pointer take an
+        // integer pointer delta, not a value of the pointer type itself.
+        const bool pointer_delta =
+            target && target->kind == TypeKind::Pointer &&
+            (fetch_op == "add" || fetch_op == "sub");
+        if (pointer_delta) {
+            if (!require_integer(1) || !require_integer(2)) {
+                return failure_type();
+            }
+        } else {
+            if (!require_convertible(1, target) || !require_integer(2)) {
+                return failure_type();
+            }
         }
         return target;
     }
@@ -8868,8 +8931,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             const std::vector<bool> null_constants = {
                 expression.children[1] &&
                 is_null_pointer_constant(*expression.children[1])};
+            const std::vector<bool> braced = {
+                expression.children[1] &&
+                expression.children[1]->kind == AstKind::InitializerList};
             const auto operator_type = resolve_member_operator(
-                expression, left, name, {right}, declared, &null_constants);
+                expression, left, name, {right}, declared, &null_constants,
+                &braced);
             if (declared) {
                 return operator_type ? operator_type : int_type_;
             }
@@ -9059,9 +9126,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             const std::vector<bool> null_constants = {
                 expression.children[1] &&
                 is_null_pointer_constant(*expression.children[1])};
+            const std::vector<bool> braced = {
+                expression.children[1] &&
+                expression.children[1]->kind == AstKind::InitializerList};
             (void)resolve_member_operator(expression, left,
                                           "operator" + expression.text, {right},
-                                          declared, &null_constants);
+                                          declared, &null_constants, &braced);
         }
         // A plain record assignment is selected from the operand's value
         // category by the lowering path, but that never consults a declared
@@ -9356,12 +9426,16 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                 const auto& arguments = expression.children[1]->children;
                 std::vector<TypePtr> argument_types;
                 std::vector<bool> null_pointer_constants;
+                std::vector<bool> braced_arguments;
                 for (const auto& argument : arguments) {
                     argument_types.push_back(argument
                                                  ? analyze_expression(*argument)
                                                  : nullptr);
                     null_pointer_constants.push_back(
                         argument && is_null_pointer_constant(*argument));
+                    braced_arguments.push_back(
+                        argument &&
+                        argument->kind == AstKind::InitializerList);
                 }
                 struct FreeCandidate {
                     const FunctionOverload* entry = nullptr;
@@ -9385,6 +9459,19 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                     bool viable = true;
                     std::vector<int> ranks;
                     for (std::size_t index = 0; index < arguments.size(); ++index) {
+                        if (braced_arguments[index]) {
+                            TypePtr target = parameters[index];
+                            while (target && target->is_reference &&
+                                   target->element) {
+                                target = target->element;
+                            }
+                            if (target &&
+                                (target->kind == TypeKind::Record ||
+                                 target->kind == TypeKind::Array)) {
+                                ranks.push_back(2);
+                                continue;
+                            }
+                        }
                         const auto rank = conversion_rank(
                             argument_types[index], parameters[index],
                             null_pointer_constants[index]);
@@ -9807,6 +9894,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
 
         std::vector<TypePtr> argument_types;
         std::vector<bool> argument_null_constants;
+        std::vector<bool> argument_braced;
         // Member overload ranking uses the value type a direct bit-field member
         // contributes (width-promoted); template deduction and arity checks keep
         // the analysed expression type.
@@ -9848,9 +9936,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                     effective_value_type(*argument, type));
                 argument_null_constants.push_back(
                     is_null_pointer_constant(*argument));
+                argument_braced.push_back(argument->kind ==
+                                          AstKind::InitializerList);
             }
             if (!argument) {
                 argument_null_constants.push_back(false);
+                argument_braced.push_back(false);
             }
             ++argument_index;
         }
@@ -9862,7 +9953,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             bool member_ambiguous = false;
             const RecordMethod* selected = rank_member_overloads(
                 member_candidates, current_member_is_const_, member_ranking_types,
-                member_ambiguous, &argument_null_constants);
+                member_ambiguous, &argument_null_constants, &argument_braced);
             if (selected != nullptr) {
                 if (member_ambiguous) {
                     error(expression.location, "call to member function '" +

@@ -521,7 +521,8 @@ private:
     [[nodiscard]] const RecordMethod* rank_member_overloads(
         const std::vector<const RecordMethod*>& candidates, bool receiver_const,
         const std::vector<TypePtr>& argument_types, bool& ambiguous,
-        const std::vector<bool>* null_pointer_constants = nullptr) const;
+        const std::vector<bool>* null_pointer_constants = nullptr,
+        const std::vector<bool>* braced_arguments = nullptr) const;
     // Ranks the overloads of `operator<op>` declared in `object`'s class chain
     // against `argument_types` and records the selection for code generation,
     // which lowers the operator expression to that exact function. `declared`
@@ -532,7 +533,8 @@ private:
     [[nodiscard]] TypePtr resolve_member_operator(
         const AstNode& expression, TypePtr object, std::string_view operator_name,
         const std::vector<TypePtr>& argument_types, bool& declared,
-        const std::vector<bool>* null_pointer_constants = nullptr);
+        const std::vector<bool>* null_pointer_constants = nullptr,
+        const std::vector<bool>* braced_arguments = nullptr);
     // The type a type-name node resolved to while its template bindings were
     // active. A class-template instance's body is analysed then, and IR
     // generation re-analyses the node later to lower a cast, `new`, `sizeof` or

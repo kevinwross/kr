@@ -2810,3 +2810,45 @@ TEST_CASE("template return type with a parameter pack remains a function templat
         "int main() { return 0; }\n");
     CHECK_FALSE(result.had_errors);
 }
+
+TEST_CASE("conversion checks accept converting constructors with defaulted trailing parameters") {
+    // V-05 regression: Conv(int, int = 2) accepts `Conv x = 3` and `return 3`.
+    CHECK_FALSE(analyze_cpp(
+                    "struct Conv { int v; Conv(int a, int b = 2) : v(a * 10 + b) {} };\n"
+                    "Conv return_conv() { return 3; }\n"
+                    "int main() { Conv converted = 3; return converted.v == 32 ? 0 : 1; }\n")
+                    .had_errors);
+    // A constructor still needs at most one required parameter.
+    CHECK(analyze_cpp(
+              "struct NeedsTwo { int v; NeedsTwo(int a, int b) : v(a + b) {} };\n"
+              "int main() { NeedsTwo bad = 3; return 0; }\n")
+              .had_errors);
+}
+
+TEST_CASE("braced-init-list arguments and returns initialize aggregate parameters") {
+    // V-05 regression: {9, 8} was typed as int before conversion checking.
+    CHECK_FALSE(analyze_cpp(
+                    "struct Pair { int x; int y; };\n"
+                    "int sum_pair(Pair p) { return p.x * 10 + p.y; }\n"
+                    "Pair make_pair() { return {1, 2}; }\n"
+                    "struct Holder { int get(Pair p) const { return p.x * 10 + p.y; } };\n"
+                    "int main() { Holder h; return sum_pair({9, 8}) + h.get({4, 6}); }\n")
+                    .had_errors);
+}
+
+TEST_CASE("atomic pointer fetch_add/fetch_sub accept an integer pointer delta") {
+    // V-05 regression: C11 7.17.7.5 allows an integer delta for atomic pointers.
+    CHECK_FALSE(analyze(
+                    "int *slot;\n"
+                    "int main(void) {\n"
+                    "  int *a = __atomic_fetch_add(&slot, 1, 0);\n"
+                    "  int *b = __atomic_add_fetch(&slot, 2, 0);\n"
+                    "  int *c = __atomic_fetch_sub(&slot, 1, 0);\n"
+                    "  int *d = __atomic_sub_fetch(&slot, 2, 0);\n"
+                    "  return a != 0 || b != 0 || c != 0 || d != 0;\n"
+                    "}\n")
+                    .had_errors);
+    // The delta must still be an integer, not a pointer.
+    CHECK(analyze("int *slot; int main(void) { return __atomic_fetch_add(&slot, slot, 0) != 0; }\n")
+              .had_errors);
+}
