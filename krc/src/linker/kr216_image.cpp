@@ -173,8 +173,11 @@ bool write_kr216_image(const LinkedImage& image, std::vector<std::uint8_t>& byte
             error = "kr216 section '.reset' is reserved for the reset vector";
             return false;
         }
-        if (out.address < kFirstUsable ||
-            static_cast<std::uint32_t>(out.address) + out.size > kLastUsable) {
+        // Widen before adding: a 32-bit sum wrapped a huge section's end back
+        // under kLastUsable and let it through the allocated-window check.
+        const std::uint64_t out_end =
+            static_cast<std::uint64_t>(out.address) + out.size;
+        if (out.address < kFirstUsable || out_end > kLastUsable) {
             if ((out.flags & kFlagAlloc) != 0) {
                 error = "kr216 section '" + section.name +
                         "' is outside the allocated window";
@@ -192,12 +195,12 @@ bool write_kr216_image(const LinkedImage& image, std::vector<std::uint8_t>& byte
     // Reject overlapping allocated sections before any payload is placed.
     for (std::size_t left = 0; left < sections.size(); ++left) {
         if ((sections[left].flags & kFlagAlloc) == 0) continue;
-        const std::uint32_t left_start = sections[left].address;
-        const std::uint32_t left_end = left_start + sections[left].size;
+        const std::uint64_t left_start = sections[left].address;
+        const std::uint64_t left_end = left_start + sections[left].size;
         for (std::size_t right = left + 1; right < sections.size(); ++right) {
             if ((sections[right].flags & kFlagAlloc) == 0) continue;
-            const std::uint32_t right_start = sections[right].address;
-            const std::uint32_t right_end = right_start + sections[right].size;
+            const std::uint64_t right_start = sections[right].address;
+            const std::uint64_t right_end = right_start + sections[right].size;
             if (left_start < right_end && right_start < left_end) {
                 error = "kr216 allocated sections overlap: '" + sections[left].name +
                         "' and '" + sections[right].name + "'";
@@ -211,7 +214,7 @@ bool write_kr216_image(const LinkedImage& image, std::vector<std::uint8_t>& byte
         if ((section.flags & (kFlagAlloc | kFlagExec)) != (kFlagAlloc | kFlagExec)) continue;
         if (section.type != kTypeProgbits) continue;
         if (image.entry >= section.address &&
-            image.entry < static_cast<std::uint32_t>(section.address) + section.size) {
+            image.entry < static_cast<std::uint64_t>(section.address) + section.size) {
             entry_inside = true;
         }
     }

@@ -143,3 +143,21 @@ TEST_CASE("kr216 image writer rejects overlapping allocated sections") {
     CHECK_FALSE(krc::linker::write_kr216_image(image, bytes, error));
     CHECK(error.find("overlap") != std::string::npos);
 }
+
+TEST_CASE("kr216 image writer bounds a huge nobits extent without 32-bit wrap") {
+    // DGX Medium: address + size was computed in u32, so a .bss whose extent
+    // wrapped the sum back under kLastUsable passed the allocated-window check
+    // and the overlap loop (which also added in u32).
+    krc::linker::LinkedImage image;
+    image.target_id = 4;
+    image.base = 0x0200;
+    image.entry = 0x0200;
+    image.sections.push_back({".text", krc::linker::KroSectionType::Text,
+                              0x1 | 0x4, 0x0200, 2, {0x71}, 1});
+    image.sections.push_back({".bss", krc::linker::KroSectionType::Bss,
+                              0x1 | 0x2, 0x0200, 2, {}, 0xFFFFFF00u});
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_FALSE(krc::linker::write_kr216_image(image, bytes, error));
+    CHECK(error.find("allocated window") != std::string::npos);
+}
