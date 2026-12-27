@@ -3169,3 +3169,44 @@ TEST_CASE("KR216 folds safe base updates into auto-increment addressing") {
     CHECK(folds("    LD R2, [R7]\n    ADD R7, #2\n    ADD R5, #1\n")
               .find("LD R2, [R7]+") != std::string::npos);
 }
+
+TEST_CASE("kr216 loads a far indirect aggregate-return target before setting R6") {
+    // R6 carries the aggregate-return destination into the call, but the indirect
+    // target load uses R6 as its address scratch when the callee's slot is past
+    // the 127-byte direct range. Setting the destination first let the target
+    // load overwrite it, so the callee wrote the aggregate to a garbage address.
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto record = module.types().struct_type(
+        "Ten", {i16, i16, i16, i16, i16}, {"a", "b", "c", "d", "e"});
+    const auto maker_type = module.types().function_type(record, {});
+    const auto maker_pointer = module.types().pointer_type(maker_type);
+    auto* function = module.add_function(
+        "call", module.types().function_type(record, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // The hidden return pointer is at 0, the aggregate result slot at 2 (10
+    // bytes), then the 140-byte pad, so the callee pointer's alloca lands at
+    // byte 152: past the 127-byte direct range.
+    auto* pad = builder.create_alloca(module.types().array_type(i16, 70), 0, "pad");
+    auto* maker = builder.create_alloca(maker_pointer, 0, "maker");
+    auto* call = builder.create_call(maker, {}, record, "res");
+    builder.create_ret(call);
+    static_cast<void>(pad);
+
+    const auto assembly = emit_assembly(module);
+    const auto call_at = assembly.find("    CALL R7\n");
+    REQUIRE(call_at != std::string::npos);
+    const auto dest_at = assembly.rfind("    MOV R6, SP\n", call_at);
+    REQUIRE(dest_at != std::string::npos);
+    // The far target load (MOV R7, SP; LD R6, #152; ADD R7, R6) comes first:
+    // its R6 scratch write must precede the destination setup, and nothing
+    // between that setup and the call may write R6 again.
+    const auto target_load_at = assembly.find("    LD R6, #152\n");
+    REQUIRE(target_load_at != std::string::npos);
+    CHECK(target_load_at < dest_at);
+    CHECK(assembly.find("    MOV R7, SP\n", target_load_at - 40) < target_load_at);
+    CHECK(assembly.substr(dest_at, call_at - dest_at) ==
+          "    MOV R6, SP\n    ADD R6, #2\n");
+}

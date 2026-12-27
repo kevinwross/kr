@@ -3175,6 +3175,17 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         ++pushed_words;
                     }
                 }
+                const ir::Value* direct_callee = resolve_elided(callee);
+                const bool indirect_call =
+                    direct_callee == nullptr ||
+                    direct_callee->kind != ir::ValueKind::Function;
+                // Load an indirect target before R6 receives the aggregate
+                // destination: a far target load uses R6 as its address scratch,
+                // so setting R6 first would leave the callee with a garbage
+                // destination pointer.
+                if (indirect_call) {
+                    load_word(callee, "R7", false, pushed_words * 2);
+                }
                 const bool aggregate_return = is_aggregate(instruction->type);
                 if (aggregate_return) {
                     const auto destination = slot(instruction.get()) + pushed_words * 2;
@@ -3191,13 +3202,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                    std::to_string(eh_regions_.size());
                     out += region_start + ":\n";
                 }
-                const ir::Value* direct_callee = resolve_elided(callee);
-                if (direct_callee != nullptr &&
-                    direct_callee->kind == ir::ValueKind::Function) {
-                    out += "    CALL " + direct_callee->name + "\n";
-                } else {
-                    load_word(callee, "R7", false, pushed_words * 2);
+                if (indirect_call) {
                     out += "    CALL R7\n";
+                } else {
+                    out += "    CALL " + direct_callee->name + "\n";
                 }
                 if (invoke) {
                     const std::string region_end = region_start + ".end";
