@@ -449,10 +449,14 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
         return output;
     }
 
-    // `--sym` is a kr32 sidecar. Refuse the request before any container writer
-    // runs, so a caller that only learns about the empty sidecar after `link`
-    // returns cannot have written an image on disk first (H-07).
-    if (options.symbol_sidecar && options.target != Target::Kr32) {
+    // `--sym` is a kr32 sidecar. Decide by the target inferred from the objects,
+    // not the declared Options::target: krld defaults that option to Kr32, so
+    // `krld --sym` on a kr232 object without --target looked like a kr32 request
+    // and wrote a KR32-format sidecar of a kr232 link. Refuse before any
+    // container writer runs, so a caller cannot have written an image on disk
+    // before learning the sidecar is unavailable (H-07).
+    if (options.symbol_sidecar &&
+        target_id != linker::kROTargetId(target::TargetId::Kr32)) {
         result.error = "--sym is defined for kr32 images; this target wrote none";
         return output;
     }
@@ -505,7 +509,7 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
     // CRC32 of the flat image the loader places in memory (symbols.h consumes
     // it and rejects a sidecar that does not match). The CRC is the same
     // polynomial and finalisation as the container writer's.
-    if (options.symbol_sidecar && options.target == Target::Kr32) {
+    if (options.symbol_sidecar) {
         const auto flat = flatten(result);
         const auto checksum = linker::crc32(flat);
         linker::LinkedImage augmented = image;

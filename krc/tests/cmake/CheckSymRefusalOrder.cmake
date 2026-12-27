@@ -42,6 +42,26 @@ endfunction()
 expect_sym_refusal(krld "${KRLD}" --target=kr216 --entry=_start "${asm}")
 expect_sym_refusal(krc_image "${KRC}" image --target=kr216 --entry=_start "${asm}")
 
+# A kr232 KRO object decides the linked target by itself. `--sym` must be
+# refused both with an explicit `--target=kr232` and with the tool's default
+# declared target (kr32), where the old code wrote a KR32-format sidecar of a
+# kr232 link before returning success.
+set(asm232 "${WORK}/probe232.s")
+file(WRITE "${asm232}"
+    ".globl main\n.text\nmain:\n  push r2\n  sys\n")
+set(obj232 "${WORK}/probe232.kro")
+file(REMOVE "${obj232}")
+execute_process(COMMAND "${KRC}" -c --target kr232 "${asm232}" -o "${obj232}"
+                RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err
+                TIMEOUT 30)
+if(NOT status EQUAL 0 OR NOT EXISTS "${obj232}")
+    message(FATAL_ERROR "could not build the kr232 probe object: ${out}${err}")
+endif()
+expect_sym_refusal(krld_kr232_inferred "${KRLD}" --entry=main "${obj232}")
+expect_sym_refusal(krld_kr232_declared "${KRLD}" --target=kr232 --entry=main "${obj232}")
+expect_sym_refusal(krc_image_kr232_inferred "${KRC}" image --entry=main "${obj232}")
+expect_sym_refusal(krc_image_kr232_declared "${KRC}" image --target=kr232 --entry=main "${obj232}")
+
 # A kr32 sidecar request still works and writes both files.
 set(asm32 "${WORK}/probe32.s")
 file(WRITE "${asm32}" ".text\n.global _start\n_start:\n    MOV R2, #7\n")

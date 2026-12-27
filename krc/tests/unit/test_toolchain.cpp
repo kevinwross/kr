@@ -964,14 +964,19 @@ TEST_CASE("a --sym request for a non-kr32 link is refused before an image exists
     std::vector<std::uint8_t> object_bytes;
     REQUIRE_MESSAGE(krc::linker::write_object(object, object_bytes, error), error);
 
-    krc::toolchain::Options options;
-    options.target = krc::toolchain::Target::Kr232;
-    options.symbol_sidecar = true;
     std::vector<krc::toolchain::Object> inputs;
     inputs.push_back(krc::toolchain::Object{"start.o", object_bytes});
-    const auto linked = krc::toolchain::link(inputs, options);
-    CHECK_FALSE(linked.ok);
-    CHECK(linked.image.empty());
-    CHECK(linked.sidecar.empty());
-    CHECK(linked.error.find("--sym is defined for kr32 images") != std::string::npos);
+    // Both spellings are refused: with --target=kr232 and with the tool's
+    // default declared target (kr32), because the linked object target is kr232.
+    for (const auto declared :
+         {krc::toolchain::Target::Kr32, krc::toolchain::Target::Kr232}) {
+        krc::toolchain::Options options;
+        options.target = declared;
+        options.symbol_sidecar = true;
+        const auto linked = krc::toolchain::link(inputs, options);
+        CHECK_FALSE(linked.ok);
+        CHECK(linked.image.empty());
+        CHECK(linked.sidecar.empty());
+        CHECK(linked.error.find("--sym is defined for kr32 images") != std::string::npos);
+    }
 }
