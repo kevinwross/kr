@@ -8264,6 +8264,34 @@ short call(int a, int b, int c, struct Six *ps) { return ext(a, b, c, *ps); }
     CHECK(call_error.find("ADR 0014") != std::string::npos);
 }
 
+TEST_CASE("KR32 does not fold an overflowing constant GEP index into a displacement") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto pointer = module.types().pointer_type(i32);
+    auto* function = module.add_function(
+        "offset", module.types().function_type(pointer, {pointer}),
+        krc::ir::Linkage::External);
+    auto* parameter = function->add_parameter(pointer, "p");
+    auto* entry = function->add_block("entry");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // 0x40000000 * sizeof(i32) is 2^32, outside the signed 32-bit displacement
+    // range. Folding it with a host 64-bit product truncated the offset to zero;
+    // the general path must materialise the index and use the machine multiply.
+    auto* index = module.constant_int(i32, 0x40000000LL);
+    auto* gep = builder.create_gep(i32, parameter, {index}, false, "addr");
+    builder.create_ret(gep);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    CHECK(assembly->find("MUL R1, R1, #4") != std::string::npos);
+    CHECK(assembly->find("MOV R1, #1073741824") != std::string::npos);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

@@ -820,13 +820,34 @@ bool Kr32Backend::is_memory_class_return(ir::TypePtr type) const {
     return error.empty() && size > 8;
 }
 
+// The signed 32-bit range of an encoded displacement. A constant GEP term
+// outside it is not folded: the general GEP path materialises the index and
+// uses the machine's 32-bit multiply/add, as kr232 does.
+constexpr std::int64_t kGepDisplacementLimit = 2147483647LL;
+
+std::optional<std::int32_t> scaled_gep_offset(const ir::ConstantInt& constant,
+                                              std::uint64_t stride) {
+    if (stride == 0 || constant.value == 0) {
+        return 0;
+    }
+    if (stride > static_cast<std::uint64_t>(kGepDisplacementLimit)) {
+        return std::nullopt;
+    }
+    const auto stride64 = static_cast<std::int64_t>(stride);
+    if (constant.value > kGepDisplacementLimit / stride64 ||
+        constant.value < -kGepDisplacementLimit / stride64) {
+        return std::nullopt;
+    }
+    return static_cast<std::int32_t>(constant.value * stride64);
+}
+
 std::optional<std::int32_t> Kr32Backend::constant_gep_offset(
     const ir::Instruction& instruction, std::string& error) const {
     if (instruction.operands.empty() || !instruction.source_type) {
         return std::nullopt;
     }
     ir::TypePtr current = instruction.source_type;
-    std::uint64_t pending = 0;
+    std::int64_t pending = 0;
     for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
         std::uint64_t stride = 1;
         if (current && (current->kind == ir::TypeKind::Struct ||
@@ -862,7 +883,11 @@ std::optional<std::int32_t> Kr32Backend::constant_gep_offset(
                 return std::nullopt;
             }
             current = current->fields[static_cast<std::size_t>(constant->value)];
-            pending += offset;
+            if (offset > static_cast<std::uint64_t>(kGepDisplacementLimit) ||
+                pending > kGepDisplacementLimit - static_cast<std::int64_t>(offset)) {
+                return std::nullopt;
+            }
+            pending += static_cast<std::int64_t>(offset);
             continue;
         }
         if (index == 1) {
@@ -884,9 +909,17 @@ std::optional<std::int32_t> Kr32Backend::constant_gep_offset(
             // general GEP path owns it.
             return std::nullopt;
         }
-        pending += static_cast<std::uint64_t>(constant->value) * stride;
+        const auto term = scaled_gep_offset(*constant, stride);
+        if (!term) {
+            return std::nullopt;
+        }
+        if (pending > kGepDisplacementLimit - *term ||
+            pending < -kGepDisplacementLimit - *term) {
+            return std::nullopt;
+        }
+        pending += *term;
     }
-    return static_cast<std::int32_t>(static_cast<std::uint32_t>(pending));
+    return static_cast<std::int32_t>(pending);
 }
 
 std::string Kr32Backend::block_label(const ir::Function& function,
@@ -5954,10 +5987,12 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         ir::TypePtr current = instruction.source_type;
         // A constant index or member offset is a byte displacement the address
         // register can take directly, so the offset accumulates here and leaves
-        // as one LEA (frame base) or one ADD. The width is 32-bit because every
-        // emitted ADD and MUL wraps at that width; unsigned arithmetic keeps the
-        // wrapping defined.
-        std::uint64_t pending = 0;
+        // as one LEA (frame base) or one ADD. A term that overflows the signed
+        // 32-bit displacement range is not folded: it takes the dynamic index
+        // path (materialise the constant, then machine MUL/ADD) so the address
+        // calculation is the machine's wrapping 32-bit arithmetic instead of a
+        // host 64-bit product cast to 32 bits (M-27).
+        std::int64_t pending = 0;
         bool base_loaded = false;
         const auto load_base = [&]() {
             if (base_loaded) {
@@ -6032,11 +6067,17 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     }
                 }
                 if (!error.empty()) {
-                    out += "        HALT ; " + error + "\n";
+                    fail("KR32: " + error);
+                    return;
+                }
+                if (offset > static_cast<std::uint64_t>(kGepDisplacementLimit) ||
+                    pending > kGepDisplacementLimit - static_cast<std::int64_t>(offset)) {
+                    fail("KR32: constant aggregate member offset overflows the 32-bit "
+                         "displacement range");
                     return;
                 }
                 current = current->fields[static_cast<std::size_t>(constant->value)];
-                pending += offset;
+                pending += static_cast<std::int64_t>(offset);
                 continue;
             }
             if (index == 1) {
@@ -6049,13 +6090,28 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 stride = size_of(current, error);
             }
             if (!error.empty()) {
-                out += "        HALT ; " + error + "\n";
+                fail("KR32: " + error);
                 return;
             }
             if (const auto* constant =
                     dynamic_cast<const ir::ConstantInt*>(instruction.operands[index])) {
-                pending += static_cast<std::uint64_t>(constant->value) * stride;
-                continue;
+                const auto term = scaled_gep_offset(*constant, stride);
+                if (term) {
+                    const auto total = pending + static_cast<std::int64_t>(*term);
+                    if (total <= kGepDisplacementLimit &&
+                        total >= -kGepDisplacementLimit) {
+                        pending = total;
+                        continue;
+                    }
+                    // The term is small enough to hold, but adding it to the
+                    // accumulated offset is not: fold what we have and start a
+                    // fresh displacement. Both additions wrap at 32 bits.
+                    flush_pending();
+                    pending = static_cast<std::int64_t>(*term);
+                    continue;
+                }
+                // The scaled index overflows/does not fit: emit it as a
+                // dynamic index through the machine MUL/ADD path.
             }
             flush_pending();
             load_base();
