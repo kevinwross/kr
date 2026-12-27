@@ -1052,15 +1052,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    toolchain::Options link_options = options;
-    if (target_id == krc::target::TargetId::Kr216) {
-        link_options.base = 0x100;
-        link_options.entry = "_start";
-    } else if (target_id == krc::target::TargetId::Kr232) {
-        link_options.base = 0x200;  // above the reset word and the vectors
-        link_options.entry = "main";
-    }
-
     std::vector<toolchain::Diagnostic> diagnostics;
     bool failed = false;
 
