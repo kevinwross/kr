@@ -1362,21 +1362,30 @@ int rand(void) {
  * before invoking the exit syscall. _Exit and abort stop through __krc_exit
  * directly, without running any handler.
  */
-static void (*atexit_handlers[32])(void);
-static int atexit_handler_count;
+/* The registries are integer arrays with a non-zero initialiser so they live in
+   .data, not .bss: the kr216 backend puts function-pointer arrays in .bss (no
+   data relocations), and crt0 always calls __krc_run_atexit, so a .bss registry
+   would retain the whole section and with it heap_next/free_head, defeating GC
+   pruning of the unused allocator. Slot 0 is a sentinel and atexit_next is the
+   first free slot (1..32); handler pointers are stored as 16-bit addresses. */
+static unsigned int atexit_handlers[33] = {1};
+static int atexit_next = 1;
 
 int atexit(void (*function)(void)) {
-    if (function == 0 || atexit_handler_count >= 32) {
+    if (function == 0 || atexit_next >= 33) {
         return -1;
     }
-    atexit_handlers[atexit_handler_count++] = function;
+    atexit_handlers[atexit_next++] =
+        (unsigned int)(unsigned long)(void (*)(void))function;
     return 0;
 }
 
 void __krc_run_atexit(void) {
-    while (atexit_handler_count > 0) {
-        atexit_handler_count--;
-        atexit_handlers[atexit_handler_count]();
+    while (atexit_next > 1) {
+        atexit_next--;
+        void (*handler)(void) =
+            (void (*)(void))(unsigned long)atexit_handlers[atexit_next];
+        handler();
     }
 }
 
@@ -1394,57 +1403,35 @@ void abort(void) {
 }
 
 void __krc_assert_fail(const char *expression, const char *file, int line) {
-    /* Written with character constants rather than a string literal: a literal
-       in libc.c would emit .str.0 and collide with the program's own literal
-       table on kr216. */
-    char prefix[] = {'a', 's', 's', 'e', 'r', 't', 'i', 'o', 'n', ' ',
-                     'f', 'a', 'i', 'l', 'e', 'd', ':', ' ', 0};
-    for (int index = 0; prefix[index] != 0; index++) {
-        putchar(prefix[index]);
-    }
-    while (*expression != 0) {
-        putchar(*expression++);
-    }
-    putchar(' ');
-    putchar('(');
-    while (*file != 0) {
-        putchar(*file++);
-    }
-    putchar(':');
-    if (line == 0) {
-        putchar('0');
-    } else {
-        char digits[12];
-        int count = 0;
-        int value = line;
-        while (value > 0) {
-            digits[count++] = (char)('0' + value % 10);
-            value /= 10;
-        }
-        while (count > 0) {
-            putchar(digits[--count]);
-        }
-    }
-    putchar(')');
-    putchar('\n');
+    /* Keep this tiny: on KR216 a no-GC image is close to __heap_end, and a
+       verbose diagnostic here (the first version was ~1 KiB) left no heap for
+       the program. The expression and source file are the two useful names;
+       line reporting is omitted to preserve the heap budget. No string literal
+       is used, so libc.c cannot collide with a program's .str.0 on kr216. */
+    (void)line;
+    puts(expression);
+    puts(file);
     abort();
 }
 
-static void (*quick_exit_handlers[16])(void);
-static int quick_exit_handler_count;
+static unsigned int quick_exit_handlers[17] = {1};
+static int quick_exit_next = 1;
 
 int at_quick_exit(void (*function)(void)) {
-    if (function == 0 || quick_exit_handler_count >= 16) {
+    if (function == 0 || quick_exit_next >= 17) {
         return -1;
     }
-    quick_exit_handlers[quick_exit_handler_count++] = function;
+    quick_exit_handlers[quick_exit_next++] =
+        (unsigned int)(unsigned long)(void (*)(void))function;
     return 0;
 }
 
 void quick_exit(int status) {
-    while (quick_exit_handler_count > 0) {
-        quick_exit_handler_count--;
-        quick_exit_handlers[quick_exit_handler_count]();
+    while (quick_exit_next > 1) {
+        quick_exit_next--;
+        void (*handler)(void) =
+            (void (*)(void))(unsigned long)quick_exit_handlers[quick_exit_next];
+        handler();
     }
     _Exit(status);
 }
