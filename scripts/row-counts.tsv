@@ -11,62 +11,64 @@
 # `krdbg_kr232_source_eol`). A Linux x64 section takes precedence over
 # [default] when present.
 #
-# Counts at 2026-12-23 include the 2026-12 review additions (for example the
-# kr32 serial and syscall-dispatch unit rows and the Linux-only SDL ownership
-# row) plus the constructor/aggregate/lifetime C++ fixtures and the KR216
+# Counts at 2026-12-27 include the 2026-12 review additions: the compiler Low
+# sweep rows (determinism, LNK tool rows), the RT-01/02/03 VM rows (per-target
+# limits, kernel pointer guard, runtime printf/stdio/math/exit/heap rows), plus
+# the earlier serial/syscall-dispatch unit rows, the Linux-only SDL ownership
+# row, the constructor/aggregate/lifetime C++ fixtures and the KR216
 # printf-minimal row; integration re-counts with `ctest -N` before a gate.
 
 [default]
 krc_	1528
 krld_	2
 krcm_	11
-kr216_	96
-kr232_	43
-kr32_	74
+kr216_	105
+kr232_	56
+kr32_	87
 krdbg_	46
 other	4
-total	1804
+total	1839
 
 [linux]
 krc_	1528
 krld_	2
 krcm_	11
-kr216_	96
-kr232_	43
-kr32_	74
+kr216_	105
+kr232_	56
+kr32_	87
 krdbg_	47
 other	4
-total	1805
+total	1840
 
 [sanitize]
 krc_	1528
 krld_	2
 krcm_	11
-kr216_	96
-kr232_	41
-kr32_	74
+kr216_	105
+kr232_	54
+kr32_	87
 krdbg_	47
 other	4
-total	1803
+total	1838
 
 [arm64]
 krc_	1528
 krld_	2
 krcm_	11
-kr216_	96
-kr232_	43
-kr32_	74
+kr216_	105
+kr232_	56
+kr32_	87
 krdbg_	44
 other	4
-total	1802
+total	1837
 
 [sanitize-arm64]
 krc_	1528
 krld_	2
 krcm_	11
-kr216_	96
-kr232_	41
-kr32_	74
+kr216_	105
+kr232_	54
+kr32_	87
 krdbg_	44
 other	4
-total	1800
+total	1835
