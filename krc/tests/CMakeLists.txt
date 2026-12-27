@@ -12535,6 +12535,21 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_longlong2.kro
                 -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
+    # Image, map and assembly determinism for the targets that previously had
+    # no image row. KR232's row is CheckKr232Determinism.cmake; these two run
+    # for every host (they need only krc and krld, not a VM executable).
+    foreach(image_determinism_target kr32 kr216)
+        add_test(NAME krc_${image_determinism_target}_determinism
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DKRC_TARGET=${image_determinism_target}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/${image_determinism_target}/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_add.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_${image_determinism_target}_determinism
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckImageDeterminism.cmake)
+    endforeach()
+
 
 
 

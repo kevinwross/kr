@@ -29,7 +29,7 @@ foreach(round 1 2)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "compiling ${SOURCE} failed: ${output}${error}")
     endif()
-    execute_process(COMMAND "${KRLD}" --entry=_start
+    execute_process(COMMAND "${KRLD}" --entry=_start "--map=${WORK}/det_${round}.map"
                             "${WORK}/det_crt0_${round}.o" "${WORK}/det_program_${round}.o"
                             -o "${WORK}/det_${round}.kr232"
                     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -44,7 +44,16 @@ if(NOT first STREQUAL second)
     message(FATAL_ERROR "two builds differ: ${first} vs ${second}")
 endif()
 
-message(STATUS "both builds hash ${first}")
+# The linker map is output too: a deterministic image with a map that names
+# paths or addresses in a different order would hide the problem from the image
+# hash. The two rounds write different paths, so a leaked path would differ.
+file(SHA256 "${WORK}/det_1.map" first_map)
+file(SHA256 "${WORK}/det_2.map" second_map)
+if(NOT first_map STREQUAL second_map)
+    message(FATAL_ERROR "two maps differ: ${first_map} vs ${second_map}")
+endif()
+
+message(STATUS "both builds hash ${first} and both maps hash ${first_map}")
 
 # The assembly text must be identical too: byte-identical images are meaningless
 # if the text that produced them is not reproducible.
