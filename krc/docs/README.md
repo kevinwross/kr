@@ -10,7 +10,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 - [plan.md](../plan.md) — design contract: scope, targets, data models, architecture, gates, and the Appendix A decision log.
 - [implementation.md](../implementation.md) — live tracker: current milestone status, milestone evidence, gate records, and the running log.
-- [release-notes.md](release-notes.md) — what v1.0 contains, how to build it, and what it does not contain.
+- [release-notes.md](release-notes.md) — imported v1.0 release notes, updated for the merged tree (KR16 removed).
 - [tree.md](tree.md) — the host/target repository boundary and the build output contract.
 
 ## Guides
@@ -28,7 +28,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 - [toolchain-embedding.md](toolchain-embedding.md) — `krc::toolchain` and `krc::debug`: package, call sequence, ownership, errors, and listing.
 - [vm-cli.md](../../krcm/docs/vm-cli.md) — the `krvm surface 1` CLI contract: grammar, common core, the display presentation group, per-VM namespaced extensions, the 49-spelling map, strict numeric validation, exit codes, `--dump-schema` and migration phases. Its schema document is described by [vm-cli.schema.json](../../krcm/docs/vm-cli.schema.json).
 - [abi.md](abi.md) — C/C++ ABI, data models, calling conventions, mangling, EH and RTTI. The KR32 C ABI is frozen by [ADR 0001](decisions/0001-kr32-c-abi-freeze.md); the C++/EH sections are draft.
-- [abi-kr16.md](abi-kr16.md) — KR16 IP16 scalar ABI, frame layout, and link rules. Draft.
+- [abi-kr16.md](abi-kr16.md) — **historical** KR16 IP16 scalar ABI, removed by ADR 0076.
 - [abi-kr216.md](abi-kr216.md) — KR216 `Ip16Long32` ABI: registers, frames, aggregates, object rules. Accepted 2026-11-22; [ADR 0056](decisions/0056-kr216-64-bit-calling-convention.md) adds the 64-bit convention.
 - [abi-kr232.md](abi-kr232.md) — KR232 `Ilp32` without a 64-bit type, the R6 aggregate destination, frames, vtables, and `.kr232` image rules. Accepted with [ADR 0057](decisions/0057-kr232-target-profile.md).
 - [host-services.md](host-services.md) — host-service wrappers for KR32, KR216 and KR232, errno, flags, and the sandbox; [ADR 0081](decisions/0081-millisecond-sleep-host-service.md) records the SYS 64 millisecond sleep.
@@ -43,7 +43,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 - [targets/schema.md](targets/schema.md) — target descriptor schema v1, frozen by [ADR 0002](decisions/0002-target-descriptor-schema-freeze.md); v2 adds the `this_register` and `sret_register` fields ([ADR 0053](decisions/0053-kr216-target-profile.md)).
 - [targets/kr32.md](targets/kr32.md) — KR32 identity and data-model values, fixed by ADR 0001 and ADR 0002.
-- [targets/kr16.md](targets/kr16.md) — KR16 profile. Draft.
+- [targets/kr16.md](targets/kr16.md) — **historical** KR16 profile, removed by ADR 0076.
 - [targets/kr64.md](targets/kr64.md) — KR64 placeholder: no backend before the 64-bit VM and ISA are approved.
 
 ## Plans and reviews

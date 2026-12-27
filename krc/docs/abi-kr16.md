@@ -1,5 +1,9 @@
 # KR16 ABI (IP16 scalar subset)
 
+> **Historical record — target removed.** KR16 was removed from the merged tree
+> by [ADR 0076](decisions/0076-remove-kr16-target.md). This document is kept as
+> the pre-removal ABI record; the current targets are KR32, KR216 and KR232.
+
 **Status:** Draft. The scalar argument/return/frame rules are frozen by
 [ADR 0016](decisions/0016-kr16-scalar-abi.md), stack arguments by
 [ADR 0028](decisions/0028-kr16-stack-arguments.md), and variadic calls by

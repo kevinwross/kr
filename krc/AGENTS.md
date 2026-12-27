@@ -16,7 +16,7 @@
 > [`scripts/README.md`](../scripts/README.md) and
 > [`docs/README.md`](../docs/README.md); root documents and root `scripts/` win.
 
-KRCompiler is a retargetable C/C++ compiler for the KR-family virtual machines: a C11 and C++17 front end, typed-SSA IR, per-target backends (KR32 first, KR16 later), an object format, `krld` linker, runtime/libc, and a symbol/debug format — shipped as `krc`. Two different meanings of "target" live here and must not be confused: the **host** platforms that build and run the toolchain (Windows MSVC, Linux GCC/Clang) and the **VM targets** that compiled output runs on (KR32, KR16). `plan.md` is the design contract — §16's milestone gates, §4's data models, and the decision log in Appendix A are authoritative, and a decision changes only by an Appendix A entry plus an ADR for ABI/object/target/IR changes.
+KRCompiler is a retargetable C/C++ compiler for the KR-family virtual machines: a C11 and C++17 front end, typed-SSA IR, per-target backends for KR32, KR216 and KR232, an object format, `krld` linker, runtime/libc, and a symbol/debug format — shipped as `krc`. KR16 was removed from the merged tree by ADR 0076. Two different meanings of "target" live here and must not be confused: the **host** platforms that build and run the toolchain (Windows MSVC, Linux GCC/Clang) and the **VM targets** that compiled output runs on (KR32, KR216, KR232). `plan.md` is the design contract — §16's milestone gates, §4's data models, and the decision log in Appendix A are authoritative, and a decision changes only by an Appendix A entry plus an ADR for ABI/object/target/IR changes.
 
 `plan.md` is **approved** (2026-11-09); implementation proceeds under §18.2, and `src/` may be created starting M0. `implementation.md` is the live tracker.
 
@@ -43,8 +43,8 @@ cmake --preset linux-sanitize
 cmake --build --preset linux-sanitize
 ctest --preset linux-sanitize
 
-# The CLI determinism test is part of ctest. Full object double-build
-# comparison lands with M2/M3.
+# CLI, object, image, map and assembly determinism rows are part of ctest
+# (see tests/CMakeLists.txt and cmake/Check*Determinism.cmake).
 ```
 
 <!-- project:commands -->
