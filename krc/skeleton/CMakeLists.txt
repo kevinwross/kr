@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.28)
 project(krNN LANGUAGES CXX)
 
 # A VM tree that builds a machine, its guest runtime and its tests. Replace every

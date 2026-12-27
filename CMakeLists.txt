@@ -32,7 +32,10 @@ include(cmake/KrLayout.cmake)
 # krc_apply_sanitizers(), which is harmless.
 if(KRC_SANITIZE)
     if(MSVC)
-        message(FATAL_ERROR "KRC_SANITIZE is supported on GCC/Clang only")
+        message(FATAL_ERROR
+            "KRC_SANITIZE is supported on GCC/Clang only (use the Linux sanitize preset; "
+            "the Windows dev host has no x64 MSVC ASan runtime and MSVC has no UBSan; "
+            "see docs/sanitizer-platform-gap.md)")
     endif()
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=address,undefined)

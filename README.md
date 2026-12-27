@@ -17,6 +17,15 @@ from this tree. The compiler's kr16 target support is removed with it.
 
 ## Build
 
+The presets require **CMake 3.28 or newer** and use the `Visual Studio 18 2026`
+generator on Windows (or Ninja with GCC/Clang on Linux). Root and component
+`cmake_minimum_required` values match that floor.
+
+Sanitizer coverage is the Linux/Clang `linux-sanitize` preset (ASan + UBSan).
+`KRC_SANITIZE=ON` is refused under MSVC: the Windows dev host has no x64 MSVC
+ASan runtime installed, and MSVC has no UBSan; see
+[`docs/sanitizer-platform-gap.md`](docs/sanitizer-platform-gap.md).
+
 ```powershell
 cmake --preset windows-msvc-debug        # one configure for the whole tree
 cmake --build --preset windows-msvc-debug
