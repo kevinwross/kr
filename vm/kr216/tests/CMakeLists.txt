@@ -164,6 +164,30 @@ if(KR216_BUILD_GUEST_TESTS)
         "${PROJECT_SOURCE_DIR}/src216/hello.c" 0 "Hello, KR216!"
         "-DGC_SECTIONS=OFF" "-DEXPECT_SYMBOLS=function malloc")
 
+    # RT-02: 16-bit size_t container growth must not wrap and hang; the fixed
+    # headers abort (134) before an unrepresentable allocation.
+    add_guest_program_test(kr216_runtime_string_wrap
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_string_wrap.cpp" 134 ""
+        "-DMAX_INSTRUCTIONS=2000000")
+    add_guest_program_test(kr216_runtime_vector_wrap
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_vector_wrap.cpp" 134 ""
+        "-DMAX_INSTRUCTIONS=2000000")
+
+    # RT-02: the KR216 runtime API that <stdlib.h>/<stdio.h> declared but the
+    # library did not define: exit/abort/atexit/quick_exit, getline and the
+    # dialog stub.
+    add_guest_program_test(kr216_runtime_exit_atexit
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_exit_atexit.c" 7 "")
+    add_guest_program_test(kr216_runtime_main_atexit
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_main_atexit.c" 7 "")
+    add_guest_program_test(kr216_runtime_quick_exit
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_quick_exit.c" 7 "")
+    add_guest_program_test(kr216_runtime_getline
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_getline.c" 0 ""
+        "-DDISPLAY_INPUT=hello|" "-DMAX_INSTRUCTIONS=2000000")
+    add_guest_program_test(kr216_runtime_dialog_stub
+        "${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_dialog_stub.c" 0 "")
+
     # The hello image is the fixture for the command and display rows, so it runs
     # once and the later rows depend on it.
     set(hello_image "${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_hello/program.kr216")

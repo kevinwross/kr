@@ -2,6 +2,7 @@
 .text
 .global _start
 .extern main
+.extern __krc_run_atexit
 .extern __init_array_start
 .extern __init_array_end
 .extern __fini_array_start
@@ -31,6 +32,9 @@ fini_loop:
     call r7
     bra fini_loop
 fini_done:
+    ; A return from main is exit(status): run the atexit handlers while the
+    ; status is still on the stack, then exit with it.
+    call __krc_run_atexit
     pop r2
     ld r7, #0
     sys

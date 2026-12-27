@@ -177,12 +177,30 @@ public:
         if (wanted <= capacity_) {
             return;
         }
+        // Refuse a request whose element storage cannot be represented by
+        // size_t; otherwise sizeof(T) * next wraps and malloc sees a tiny
+        // request while the vector records a huge capacity.
+        if (wanted > static_cast<size_t>(-1) / sizeof(T)) {
+            abort();
+        }
         size_t next = capacity_ == 0 ? 4 : capacity_;
         while (next < wanted) {
+            // Avoid the 16-bit doubling wrap (32768 * 2 == 0) that made the
+            // growth loop spin forever.
+            if (next > static_cast<size_t>(-1) / 2) {
+                next = wanted;
+                break;
+            }
             next = next * 2;
+        }
+        if (next > static_cast<size_t>(-1) / sizeof(T)) {
+            abort();
         }
         const size_t count = size_;
         T* buffer = static_cast<T*>(malloc(sizeof(T) * next));
+        if (buffer == 0) {
+            abort();
+        }
         size_t index = 0;
         while (index < count) {
             new (buffer + index) T;
@@ -198,7 +216,7 @@ public:
 
     void push_back(T value) {
         if (size_ == capacity_) {
-            reserve(capacity_ == 0 ? 4 : capacity_ * 2);
+            reserve(size_ + 1);
         }
         new (data_ + size_) T;
         data_[size_] = value;
@@ -211,7 +229,7 @@ public:
     // template, which the front end does not have.
     T& emplace_back() {
         if (size_ == capacity_) {
-            reserve(capacity_ == 0 ? 4 : capacity_ * 2);
+            reserve(size_ + 1);
         }
         value_construct(data_ + size_);
         ++size_;

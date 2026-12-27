@@ -112,8 +112,21 @@ public:
         if (wanted <= capacity_) {
             return;
         }
+        // One byte is reserved for the terminator, so a request at size_t's
+        // maximum cannot be represented. Abort rather than perform the
+        // allocation or write through a null result.
+        if (wanted >= static_cast<size_t>(-1)) {
+            abort();
+        }
         size_t next = capacity_ == 0 ? 8 : capacity_;
         while (next < wanted) {
+            // A 16-bit size_t wraps when a power-of-two capacity doubles past
+            // 32768; that made the old loop spin forever. Jump to the requested
+            // capacity instead, then let malloc decide whether it fits.
+            if (next > static_cast<size_t>(-1) / 2) {
+                next = wanted;
+                break;
+            }
             next = next * 2;
         }
         char* buffer = alloc(next + 1);
@@ -219,7 +232,13 @@ public:
     int compare(const string& other) const { return strcmp(c_str(), other.c_str()); }
 
 private:
-    static char* alloc(size_t bytes) { return static_cast<char*>(malloc(bytes)); }
+    static char* alloc(size_t bytes) {
+        char* buffer = static_cast<char*>(malloc(bytes));
+        if (buffer == 0) {
+            abort();
+        }
+        return buffer;
+    }
 
 public:
 

@@ -30,6 +30,44 @@ struct krc_memory_block {
  * result R0/R2 = byte count or a negative status. */
 int __krc_memory_request(const struct krc_memory_block *block, unsigned int length);
 
+/* The host hypercall is an optimization, not the only implementation: a
+ * refused request (negative status) used to be discarded, leaving the caller
+ * with stale destination bytes -- calloc in particular relies on memset
+ * zeroing its block. Fall back to plain byte loops when the host refuses, so
+ * a valid guest range always has the C semantics; the status itself is still
+ * not visible through memcpy's return type. */
+static void krc_memory_fallback_copy(unsigned char *to,
+                                     const unsigned char *from,
+                                     unsigned int count) {
+    for (unsigned int index = 0; index < count; index++) {
+        to[index] = from[index];
+    }
+}
+
+static void krc_memory_fallback_move(unsigned char *to,
+                                     const unsigned char *from,
+                                     unsigned int count) {
+    if (to == from || count == 0) {
+        return;
+    }
+    if (to < from) {
+        for (unsigned int index = 0; index < count; index++) {
+            to[index] = from[index];
+        }
+    } else {
+        for (unsigned int index = count; index > 0; index--) {
+            to[index - 1] = from[index - 1];
+        }
+    }
+}
+
+static void krc_memory_fallback_fill(unsigned char *to, unsigned char value,
+                                     unsigned int count) {
+    for (unsigned int index = 0; index < count; index++) {
+        to[index] = value;
+    }
+}
+
 void *memcpy(void *destination, const void *source, unsigned int count) {
     struct krc_memory_block block;
     block.operation = KRC_MEMORY_COPY;
@@ -38,7 +76,10 @@ void *memcpy(void *destination, const void *source, unsigned int count) {
     block.count = count;
     block.value = 0;
     block.element_size = 1;
-    (void)__krc_memory_request(&block, (unsigned int)sizeof block);
+    if (__krc_memory_request(&block, (unsigned int)sizeof block) < 0) {
+        krc_memory_fallback_copy((unsigned char *)destination,
+                                 (const unsigned char *)source, count);
+    }
     return destination;
 }
 
@@ -50,7 +91,10 @@ void *memmove(void *destination, const void *source, unsigned int count) {
     block.count = count;
     block.value = 0;
     block.element_size = 1;
-    (void)__krc_memory_request(&block, (unsigned int)sizeof block);
+    if (__krc_memory_request(&block, (unsigned int)sizeof block) < 0) {
+        krc_memory_fallback_move((unsigned char *)destination,
+                                 (const unsigned char *)source, count);
+    }
     return destination;
 }
 
@@ -62,7 +106,10 @@ void *memset(void *destination, int value, unsigned int count) {
     block.count = count;
     block.value = (unsigned int)(unsigned char)value;
     block.element_size = 1;
-    (void)__krc_memory_request(&block, (unsigned int)sizeof block);
+    if (__krc_memory_request(&block, (unsigned int)sizeof block) < 0) {
+        krc_memory_fallback_fill((unsigned char *)destination,
+                                 (unsigned char)value, count);
+    }
     return destination;
 }
 

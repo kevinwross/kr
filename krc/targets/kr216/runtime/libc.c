@@ -1216,6 +1216,58 @@ char *fgets(char *buffer, int size, struct FILE *stream) {
     return buffer;
 }
 
+/* getline/getdelim: read a delimited line from a FILE stream into a growing
+ * buffer. kr216's size_t is 16 bits, so the capacity doubling refuses to wrap
+ * instead of hanging. */
+int getdelim(char **line, size_t *capacity, int delimiter,
+             struct FILE *stream) {
+    if (line == 0 || capacity == 0) {
+        return -1;
+    }
+    if (*line == 0 || *capacity == 0) {
+        *capacity = 128;
+        *line = (char *)malloc(*capacity);
+        if (*line == 0) {
+            return -1;
+        }
+    }
+    unsigned int length = 0;
+    for (;;) {
+        const int character = getc(stream);
+        if (character < 0) {
+            if (length == 0) {
+                return -1;
+            }
+            break;
+        }
+        if (length + 1 >= *capacity) {
+            if (*capacity > 32767) {
+                return -1;
+            }
+            const unsigned int grown = *capacity * 2;
+            if (grown <= *capacity) {
+                return -1;
+            }
+            char *larger = (char *)realloc(*line, grown);
+            if (larger == 0) {
+                return -1;
+            }
+            *line = larger;
+            *capacity = grown;
+        }
+        (*line)[length++] = (char)character;
+        if (character == delimiter) {
+            break;
+        }
+    }
+    (*line)[length] = 0;
+    return (int)length;
+}
+
+int getline(char **line, size_t *capacity, struct FILE *stream) {
+    return getdelim(line, capacity, '\n', stream);
+}
+
 int fputc(int character, struct FILE *stream) {
     if (stream == 0) {
         return putchar(character);
@@ -1302,4 +1354,68 @@ int sys_random(void) {
 
 int rand(void) {
     return sys_random();
+}
+
+/*
+ * Process termination and the atexit/quick_exit registries. kr216's crt0
+ * calls __krc_run_atexit on a return from main, and exit() does the same
+ * before invoking the exit syscall. _Exit and abort stop through __krc_exit
+ * directly, without running any handler.
+ */
+static void (*atexit_handlers[32])(void);
+static int atexit_handler_count;
+
+int atexit(void (*function)(void)) {
+    if (function == 0 || atexit_handler_count >= 32) {
+        return -1;
+    }
+    atexit_handlers[atexit_handler_count++] = function;
+    return 0;
+}
+
+void __krc_run_atexit(void) {
+    while (atexit_handler_count > 0) {
+        atexit_handler_count--;
+        atexit_handlers[atexit_handler_count]();
+    }
+}
+
+void _Exit(int status) {
+    __krc_exit(status);
+}
+
+void exit(int status) {
+    __krc_run_atexit();
+    __krc_exit(status);
+}
+
+void abort(void) {
+    __krc_exit(134);
+}
+
+static void (*quick_exit_handlers[16])(void);
+static int quick_exit_handler_count;
+
+int at_quick_exit(void (*function)(void)) {
+    if (function == 0 || quick_exit_handler_count >= 16) {
+        return -1;
+    }
+    quick_exit_handlers[quick_exit_handler_count++] = function;
+    return 0;
+}
+
+void quick_exit(int status) {
+    while (quick_exit_handler_count > 0) {
+        quick_exit_handler_count--;
+        quick_exit_handlers[quick_exit_handler_count]();
+    }
+    _Exit(status);
+}
+
+/* kr216 has no host file-dialog vector, so the declared service reports the
+ * family's "dialog backend unavailable" status rather than failing to link. */
+int sys_open_dialog(char *buffer, int size) {
+    (void)buffer;
+    (void)size;
+    return -2;
 }

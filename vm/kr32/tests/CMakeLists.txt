@@ -26,7 +26,8 @@ set(KR32_TEST_SOURCES
     unit/test_host_io.cpp
     unit/test_block_dma.cpp
     unit/test_syscall_dispatch.cpp
-    unit/test_fault_report.cpp)
+    unit/test_fault_report.cpp
+    unit/test_runtime_memory_list.cpp)
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})
 
@@ -113,6 +114,8 @@ kr32_add_test_image(runtime_quick_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runt
 kr32_add_test_image(runtime_underscore_exit ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_underscore_exit.c FALSE)
 kr32_add_test_image(runtime_abort ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_abort.c FALSE)
 kr32_add_test_image(runtime_printf ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_printf.c FALSE)
+kr32_add_test_image(runtime_string_oom ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_string_oom.cpp TRUE)
+kr32_add_test_image(runtime_vector_oom ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_vector_oom.cpp TRUE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -190,6 +193,23 @@ add_test(NAME kr32_runtime_printf
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_printf
             -DEXPECT_EXIT=0
             -DEXPECT_OUTPUT=printf ok
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+
+# RT-02: std::string/std::vector allocation failure stops instead of null-writes
+# or wrapped capacity arithmetic.
+add_test(NAME kr32_runtime_string_oom
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_string_oom.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_string_oom
+            -DEXPECT_EXIT=134
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
+add_test(NAME kr32_runtime_vector_oom
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            -DIMAGE=${KR32_TEST_IMAGE_DIR}/runtime_vector_oom.kr32
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_vector_oom
+            -DEXPECT_EXIT=134
             -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr32Runtime.cmake)
 
 

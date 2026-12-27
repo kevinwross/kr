@@ -1736,6 +1736,14 @@ int rand(void) {
     return sys_random();
 }
 
+/* kr232 has no host file-dialog vector; the declared service links and reports
+ * the family's "dialog backend unavailable" status. */
+int sys_open_dialog(char *buffer, int size) {
+    (void)buffer;
+    (void)size;
+    return -2;
+}
+
 char *strrchr(const char *text, int character) {
     char target = (char)character;
     const char *last = 0;
