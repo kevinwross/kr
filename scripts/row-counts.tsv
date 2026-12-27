@@ -17,7 +17,7 @@
 # printf-minimal row; integration re-counts with `ctest -N` before a gate.
 
 [default]
-krc_	1522
+krc_	1525
 krld_	2
 krcm_	11
 kr216_	96
@@ -25,48 +25,48 @@ kr232_	43
 kr32_	74
 krdbg_	46
 other	4
-total	1798
+total	1801
 
 [linux]
-krc_	1522
+krc_	1525
 krld_	2
 krcm_	11
 kr216_	96
 kr232_	43
 kr32_	74
 krdbg_	47
+other	4
+total	1802
+
+[sanitize]
+krc_	1525
+krld_	2
+krcm_	11
+kr216_	96
+kr232_	41
+kr32_	74
+krdbg_	47
+other	4
+total	1800
+
+[arm64]
+krc_	1525
+krld_	2
+krcm_	11
+kr216_	96
+kr232_	43
+kr32_	74
+krdbg_	44
 other	4
 total	1799
 
-[sanitize]
-krc_	1522
+[sanitize-arm64]
+krc_	1525
 krld_	2
 krcm_	11
 kr216_	96
 kr232_	41
 kr32_	74
-krdbg_	47
+krdbg_	44
 other	4
 total	1797
-
-[arm64]
-krc_	1522
-krld_	2
-krcm_	11
-kr216_	96
-kr232_	43
-kr32_	74
-krdbg_	44
-other	4
-total	1796
-
-[sanitize-arm64]
-krc_	1522
-krld_	2
-krcm_	11
-kr216_	96
-kr232_	41
-kr32_	74
-krdbg_	44
-other	4
-total	1794

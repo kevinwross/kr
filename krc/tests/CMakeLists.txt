@@ -13932,6 +13932,30 @@ endif()
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_image_layout_and_print_size_match_krld
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckImageLinkParity.cmake)
 
+    # LNK-01 regression rows (BUILD-INT, accepted LNK-01). The scripts live in
+    # krc/tests/cmake/ and need only krc and krld, not a VM executable, so these
+    # are unguarded rows and do not change the ExecutedRows count.
+    add_test(NAME krc_krld_sym_refusal_writes_nothing
+        COMMAND ${CMAKE_COMMAND}
+                -DKRLD=$<TARGET_FILE:krld>
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_krld_sym_refusal_writes_nothing
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSymRefusalOrder.cmake)
+
+    add_test(NAME krc_layout_below_base_is_refused
+        COMMAND ${CMAKE_COMMAND}
+                -DKRLD=$<TARGET_FILE:krld>
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_layout_below_base_is_refused
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckLayoutBelowBase.cmake)
+
+    add_test(NAME krc_default_link_base_is_0x200
+        COMMAND ${CMAKE_COMMAND}
+                -DKRLD=$<TARGET_FILE:krld>
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_default_link_base_is_0x200
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckDefaultLinkBase.cmake)
+
     # H5: one committed listing per target, rebuilt from that target's runtime
     # source and compared byte for byte. Editing the committed listing by hand
     # fails here, which is what makes it a description of the machine rather than
