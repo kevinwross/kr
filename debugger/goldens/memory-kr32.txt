@@ -1,5 +1,5 @@
 MEMORY
-code  2CC/2CC
+code  2D4/2D4
 data  2C/2C
 stack  10/8000000 peak ?
 framebuffer  ?/2000000

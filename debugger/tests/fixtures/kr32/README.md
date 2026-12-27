@@ -8,8 +8,13 @@ this tree. It carries a `.kdbg` section used by the krdbg KR32 adapter tests.
   linked.
 - Source path recorded in KDBG: `debugger/tests/fixtures/kr32/m3.c` (relative
   to the checkout root, the debugger's default source root)
-- SHA-256: `79C4615F546229008FFD05E5A7F464854E9717A890A4C6701A441A6172482BB3`
+- SHA-256: `C2271BCF8F31DA969C20CB19E92317977C9A54880C964DC219966BD747AADC6C`
 - Rebuild command: `debugger/tests/fixtures/kr32/regenerate.ps1`
+
+The fixture was regenerated on 2026-12-27 after RT-02 changed `crt0.s`
+(`__krc_exit_now` added; the `CALL __krc_run_atexit` encoding changed), which
+rebuilds the same source to the hash above and changes the `kr32-loaded` surface
+golden accordingly.
 
 The image is checked in. The script rebuilds it from the checkout root and
 names the source relative to that root, so the recorded path resolves from a
