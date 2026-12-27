@@ -8292,6 +8292,92 @@ TEST_CASE("KR32 does not fold an overflowing constant GEP index into a displacem
     CHECK(assembly->find("MOV R1, #1073741824") != std::string::npos);
 }
 
+TEST_CASE("KR32 reports an unsupported IR opcode instead of emitting HALT") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "choose", module.types().function_type(i32, {i32}),
+        krc::ir::Linkage::External);
+    auto* parameter = function->add_parameter(i32, "x");
+    auto* entry = function->add_block("entry");
+    auto* fallback = function->add_block("fallback");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.create_switch(parameter, fallback);
+    builder.set_insert_point(fallback);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    CHECK_FALSE(assembly.has_value());
+    CHECK(error.find("unsupported IR opcode 'switch'") != std::string::npos);
+}
+
+TEST_CASE("KR32 reports a phi on a critical edge instead of emitting HALT") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto i1 = module.types().int_type(1);
+    auto* function = module.add_function(
+        "choose", module.types().function_type(i32, {i1}),
+        krc::ir::Linkage::External);
+    auto* flag = function->add_parameter(i1, "flag");
+    auto* entry = function->add_block("entry");
+    auto* left = function->add_block("left");
+    auto* right = function->add_block("right");
+    auto* other = function->add_block("other");
+    auto* join = function->add_block("join");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.create_cond_br(flag, left, right);
+    builder.set_insert_point(left);
+    auto* left_value = module.constant_int(i32, 1);
+    builder.create_cond_br(flag, join, other);
+    builder.set_insert_point(right);
+    auto* right_value = module.constant_int(i32, 2);
+    builder.create_br(join);
+    builder.set_insert_point(other);
+    builder.create_ret(module.constant_int(i32, 0));
+    builder.set_insert_point(join);
+    auto* result = builder.create_phi(i32, "result");
+    result->incoming.push_back({left_value, left});
+    result->incoming.push_back({right_value, right});
+    builder.create_ret(result);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    CHECK_FALSE(assembly.has_value());
+    CHECK(error.find("phi on a critical edge") != std::string::npos);
+}
+
+TEST_CASE("KR32 reports an invalid aggregate member index instead of emitting HALT") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto record = module.types().struct_type("Pair", {i32, i32}, {"a", "b"});
+    const auto pointer = module.types().pointer_type(record);
+    auto* function = module.add_function(
+        "bad", module.types().function_type(pointer, {pointer}),
+        krc::ir::Linkage::External);
+    auto* parameter = function->add_parameter(pointer, "p");
+    auto* entry = function->add_block("entry");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* zero = module.constant_int(i32, 0);
+    auto* out_of_range = module.constant_int(i32, 9);
+    auto* gep = builder.create_gep(record, parameter, {zero, out_of_range}, false, "bad");
+    builder.create_ret(gep);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    CHECK_FALSE(assembly.has_value());
+    CHECK(error.find("invalid aggregate member index") != std::string::npos);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

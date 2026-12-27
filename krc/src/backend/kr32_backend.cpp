@@ -24,6 +24,19 @@ namespace krc::backend {
 
 namespace {
 
+const char* value_kind_text(ir::ValueKind kind) {
+    switch (kind) {
+    case ir::ValueKind::ConstantFloat:
+        return "floating-point";
+    case ir::ValueKind::ConstantDataArray:
+        return "data-array";
+    case ir::ValueKind::ConstantAddressArray:
+        return "address-array";
+    default:
+        return "unsupported";
+    }
+}
+
 // A register named the way the emitter names it, as a machine operand.
 machine::Operand register_from_name(std::string_view name) {
     if (name.size() > 1 && name.front() == 'R') {
@@ -1325,7 +1338,7 @@ void Kr32Backend::load_value(std::string& out, const ir::Function& function,
                              std::string_view reg) const {
     if (value && is_wide(value->type)) {
         if (reg != "R0") {
-            out += "        HALT ; 64-bit value required in the R0/R1 pair\n";
+            fail("KR32: a 64-bit value must be loaded into the R0/R1 pair");
             return;
         }
         load_wide(out, function, layout, value);
@@ -1352,11 +1365,8 @@ void Kr32Backend::load_value(std::string& out, const ir::Function& function,
     case ir::ValueKind::ConstantFloat:
     case ir::ValueKind::ConstantDataArray:
     case ir::ValueKind::ConstantAddressArray: {
-        machine::Instruction move;
-        move.opcode = machine::Opcode::Mov;
-        move.operands = {register_from_name(reg), machine::Operand::immediate(0)};
-        move.comment = "unsupported constant";
-        emit_machine(out, move);
+        fail("KR32: an unsupported " + std::string(value_kind_text(value->kind)) +
+             " constant cannot be loaded into integer register " + std::string(reg));
         return;
     }
     case ir::ValueKind::Parameter:
@@ -1392,8 +1402,7 @@ void Kr32Backend::load_value(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, value, error);
     if (!slot) {
-        out += "; " + error + "\n";
-        out += "        MOV " + std::string(reg) + ", #0\n";
+        fail("KR32: " + error);
         return;
     }
     // The slot read: the densest emit site in the backend, and the one allocation
@@ -1420,7 +1429,7 @@ void Kr32Backend::store_value(std::string& out, const ir::Function& function,
     }
     if (is_wide(instruction.type)) {
         if (reg != "R0") {
-            out += "        HALT ; 64-bit result required in the R0/R1 pair\n";
+            fail("KR32: a 64-bit result must be stored from the R0/R1 pair");
             return;
         }
         store_wide(out, function, layout, instruction);
@@ -1429,7 +1438,7 @@ void Kr32Backend::store_value(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, &instruction, error);
     if (!slot) {
-        out += "; " + error + "\n";
+        fail("KR32: " + error);
         return;
     }
     machine::Instruction store;
@@ -1457,11 +1466,16 @@ void Kr32Backend::load_wide(std::string& out, const ir::Function& function,
         return;
     }
     if (value->kind == ir::ValueKind::ConstantNull ||
-        value->kind == ir::ValueKind::ConstantUndef ||
-        value->kind == ir::ValueKind::ConstantFloat ||
-        value->kind == ir::ValueKind::ConstantDataArray) {
+        value->kind == ir::ValueKind::ConstantUndef) {
         out += "        MOV R0, #0\n";
         out += "        MOV R1, #0\n";
+        return;
+    }
+    if (value->kind == ir::ValueKind::ConstantFloat ||
+        value->kind == ir::ValueKind::ConstantDataArray ||
+        value->kind == ir::ValueKind::ConstantAddressArray) {
+        fail("KR32: an unsupported " + std::string(value_kind_text(value->kind)) +
+             " constant cannot be loaded as a 64-bit integer");
         return;
     }
     if (value->kind == ir::ValueKind::Function || value->kind == ir::ValueKind::Global) {
@@ -1472,9 +1486,7 @@ void Kr32Backend::load_wide(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, value, error);
     if (!slot) {
-        out += "; " + error + "\n";
-        out += "        MOV R0, #0\n";
-        out += "        MOV R1, #0\n";
+        fail("KR32: " + error);
         return;
     }
     out += "        LOAD R0, [R7 + " + std::to_string(*slot) + "]\n";
@@ -1502,17 +1514,21 @@ void Kr32Backend::load_low_word(std::string& out, const ir::Function& function,
         return;
     }
     if (value->kind == ir::ValueKind::ConstantNull ||
-        value->kind == ir::ValueKind::ConstantUndef ||
-        value->kind == ir::ValueKind::ConstantFloat ||
-        value->kind == ir::ValueKind::ConstantDataArray) {
+        value->kind == ir::ValueKind::ConstantUndef) {
         out += "        MOV " + std::string(reg) + ", #0\n";
+        return;
+    }
+    if (value->kind == ir::ValueKind::ConstantFloat ||
+        value->kind == ir::ValueKind::ConstantDataArray ||
+        value->kind == ir::ValueKind::ConstantAddressArray) {
+        fail("KR32: an unsupported " + std::string(value_kind_text(value->kind)) +
+             " constant cannot be loaded into integer register " + std::string(reg));
         return;
     }
     std::string error;
     const auto slot = value_slot(function, layout, value, error);
     if (!slot) {
-        out += "; " + error + "\n";
-        out += "        MOV " + std::string(reg) + ", #0\n";
+        fail("KR32: " + error);
         return;
     }
     out += "        LOAD " + std::string(reg) + ", [R7 + " + std::to_string(*slot) + "]\n";
@@ -1524,7 +1540,7 @@ void Kr32Backend::store_wide(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, &instruction, error);
     if (!slot) {
-        out += "; " + error + "\n";
+        fail("KR32: " + error);
         return;
     }
     out += "        STORE [R7 + " + std::to_string(*slot) + "], R0\n";
@@ -1632,7 +1648,8 @@ void Kr32Backend::emit_wide_binary(std::string& out, const ir::Function& functio
         out += "        CALL " + wide_helper_name(instruction.opcode) + "\n";
         break;
     default:
-        out += "        HALT ; unsupported 64-bit operation\n";
+        fail("KR32: unsupported 64-bit operation '" +
+             std::string(ir::opcode_name(instruction.opcode)) + "'");
         break;
     }
     store_wide(out, function, layout, instruction);
@@ -2173,7 +2190,7 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
     const auto store_result = [&](std::string_view tile, std::string_view opcode) {
         const auto slot = layout.slots.find(&instruction);
         if (slot == layout.slots.end()) {
-            out += "        HALT ; intrinsic result has no frame slot\n";
+            fail("KR32: intrinsic result has no frame slot");
             return;
         }
         out += "        LEA R1, [R7 + " + std::to_string(slot->second) + "]\n";
@@ -2268,7 +2285,7 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
         emit_syscall_intrinsic(out, function, layout, instruction);
         break;
     case ir::Intrinsic::None:
-        out += "        HALT ; unnamed intrinsic\n";
+        fail("KR32: unnamed intrinsic cannot be emitted");
         break;
     }
 }
@@ -4532,7 +4549,7 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
                     continue;
                 }
                 if (critical) {
-                    out += "        HALT ; phi on a critical edge: split the edge first\n";
+                    fail("KR32: phi on a critical edge; split the edge before emission");
                     continue;
                 }
                 const auto type = instruction->type;
@@ -4553,7 +4570,8 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
                     const auto destination =
                         value_slot(function, layout, &*instruction, error);
                     if (!error.empty() || !source || !destination) {
-                        out += "        HALT ; phi aggregate copy unavailable\n";
+                        fail("KR32: phi aggregate copy unavailable" +
+                             (error.empty() ? std::string() : ": " + error));
                         continue;
                     }
                     emit_aggregate_copy(
@@ -5709,7 +5727,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
     case ir::Opcode::Alloca: {
         const auto object = layout.alloca_offsets.find(&instruction);
         if (object == layout.alloca_offsets.end()) {
-            out += "        HALT ; missing alloca layout\n";
+            fail("KR32: alloca has no frame layout");
             return;
         }
         {
@@ -5775,7 +5793,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     base_instruction->opcode == ir::Opcode::Alloca) {
                     const auto object = layout.alloca_offsets.find(base_instruction);
                     if (object == layout.alloca_offsets.end()) {
-                        out += "        HALT ; folded address base has no frame slot\n";
+                        fail("KR32: folded address base has no frame slot");
                         break;
                     }
                     const auto combined = static_cast<std::int32_t>(
@@ -5835,7 +5853,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             const auto size = size_of(instruction.type, size_error);
             const auto slot = layout.slots.find(&instruction);
             if (!size_error.empty() || slot == layout.slots.end()) {
-                out += "        ; aggregate load unavailable\n";
+                fail("KR32: aggregate load unavailable");
                 break;
             }
             emit_move(out, machine::Operand::physical(1), machine::Operand::physical(0));
@@ -5873,7 +5891,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 base_instruction->opcode == ir::Opcode::Alloca) {
                 const auto object = layout.alloca_offsets.find(base_instruction);
                 if (object == layout.alloca_offsets.end()) {
-                    out += "        HALT ; folded address base has no frame slot\n";
+                    fail("KR32: folded address base has no frame slot");
                     break;
                 }
                 const auto combined = static_cast<std::int32_t>(
@@ -5916,7 +5934,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             std::string size_error;
             const auto size = size_of(source->type, size_error);
             if (!size_error.empty() || slot == layout.slots.end()) {
-                out += "        ; aggregate store unavailable\n";
+                fail("KR32: aggregate store unavailable");
                 break;
             }
             load_value(out, function, layout, instruction.operands[1], "R1");
@@ -6040,7 +6058,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
                 if (!constant || constant->value < 0 ||
                     static_cast<std::size_t>(constant->value) >= current->fields.size()) {
-                    out += "        HALT ; invalid aggregate member index\n";
+                    fail("KR32: invalid aggregate member index");
                     return;
                 }
                 std::uint64_t offset = 0;
@@ -6261,10 +6279,10 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 std::string size_error;
                 const auto size = size_of(value->type, size_error);
                 if (!size_error.empty() || slot == layout.slots.end()) {
-                    out += "        ; aggregate return unavailable\n";
+                    fail("KR32: aggregate return unavailable");
                 } else if (is_memory_class_return(value->type)) {
                     if (!layout.has_return_pointer) {
-                        out += "        HALT ; memory-class return has no destination\n";
+                        fail("KR32: memory-class return has no destination pointer");
                     } else {
                         out += "        LOAD R1, [R7 + " +
                                std::to_string(layout.return_pointer) + "]\n";
@@ -6275,7 +6293,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 } else {
                     const auto words = (size + 3) / 4;
                     if (words > 2) {
-                        out += "        ; aggregate return unavailable\n";
+                        fail("KR32: aggregate return unavailable");
                     } else {
                         emit_aggregate_register_load(out, slot->second, 0, size, 2);
                     }
@@ -6293,7 +6311,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             callee_type = callee_type->element;
         }
         if (!callee_type || callee_type->kind != ir::TypeKind::Function) {
-            out += "        HALT ; invalid call target\n";
+            fail("KR32: invalid call target");
             return;
         }
         const auto fixed = callee_type->parameters.size();
@@ -6407,7 +6425,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                             out += "        LOAD " + target + ", [R7 + " +
                                    std::to_string(slot->second + word * 4) + "]\n";
                         } else {
-                            out += "        HALT ; 64-bit argument has no frame slot\n";
+                            fail("KR32: 64-bit argument has no frame slot");
                         }
                     } else {
                         if (constant_argument) {
@@ -6416,7 +6434,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                             out += "        LOAD R4, [R7 + " +
                                    std::to_string(slot->second + word * 4) + "]\n";
                         } else {
-                            out += "        HALT ; 64-bit argument has no frame slot\n";
+                            fail("KR32: 64-bit argument has no frame slot");
                         }
                         out += "        STORE [R7 + " +
                                std::to_string((position - 4) * 4) + "], R4\n";
@@ -6486,7 +6504,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 const auto words = (size + 3) / 4;
                 if (!size_error.empty() || slot == layout.slots.end() ||
                     words > 2) {
-                    out += "        ; aggregate result unavailable\n";
+                    fail("KR32: aggregate call result unavailable");
                 } else {
                     emit_aggregate_register_store(out, slot->second, 0, size, 2);
                 }
@@ -6503,7 +6521,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
     }
     case ir::Opcode::LandingPad:
         if (!layout.has_eh_scratch) {
-            out += "        HALT ; landing pad has no frame scratch\n";
+            fail("KR32: landing pad has no frame scratch");
             break;
         }
         // The unwinder enters here with the exception object pointer in R0 and
@@ -6666,7 +6684,8 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         out += "        HALT\n";
         break;
     default:
-        out += "        HALT ; unsupported IR opcode in KR32 backend\n";
+        fail("KR32: unsupported IR opcode '" +
+             std::string(ir::opcode_name(instruction.opcode)) + "'");
         break;
     }
 }
