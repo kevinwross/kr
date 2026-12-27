@@ -74,12 +74,22 @@ void print_usage(std::ostream& out) {
         << "  kr232                  ILP32 without a 64-bit integer; C and C++\n"
         << "  kr64                   LP64 profile only; no code generation\n"
         << "\n"
+        << "Exit status: 0 success; 1 processing or I/O failure;\n"
+        << "             2 command-line usage error.\n"
+        << "\n"
         << "Run 'krc image --help' for the link options.\n";
 }
 
 int fail(std::string_view message) {
     std::cerr << "krc: error: " << message << '\n';
     return 2;
+}
+
+// The command line was valid, but processing the inputs or writing the output
+// failed. The Q5 convention separates these from usage errors (2).
+int fail_processing(std::string_view message) {
+    std::cerr << "krc: error: " << message << '\n';
+    return 1;
 }
 
 void add_include_directory(std::vector<std::string>& paths,
@@ -311,7 +321,9 @@ int run_image(int argc, char** argv) {
                          "  -o FILE            Output image\n"
                          "  --help, -h         Print this help\n"
                          "\n"
-                         "Inputs may be KRO objects, .s assembly, or ar archives.\n";
+                         "Inputs may be KRO objects, .s assembly, or ar archives.\n"
+                         "Exit status: 0 success; 1 processing or I/O failure;\n"
+                         "             2 command-line usage error.\n";
             return 0;
         }
         if (argument == "-l") {
@@ -333,7 +345,7 @@ int run_image(int argc, char** argv) {
         if (argument == "-o") {
             if (index + 1 >= argc) {
                 std::cerr << "krc image: -o requires a file\n";
-                return 1;
+                return 2;
             }
             output_path = argv[++index];
             continue;
@@ -365,7 +377,7 @@ int run_image(int argc, char** argv) {
             if (!add_root_map(argument.substr(std::string_view("--root-map=").size()),
                               root_maps, error)) {
                 std::cerr << "krc image: " << error << '\n';
-                return 1;
+                return 2;
             }
             continue;
         }
@@ -380,7 +392,7 @@ int run_image(int argc, char** argv) {
         if (argument == "--map") {
             if (index + 1 >= argc) {
                 std::cerr << "krc image: --map requires a file\n";
-                return 1;
+                return 2;
             }
             map_path = argv[++index];
             continue;
@@ -392,7 +404,7 @@ int run_image(int argc, char** argv) {
         if (argument == "--sym") {
             if (index + 1 >= argc) {
                 std::cerr << "krc image: --sym requires a file\n";
-                return 1;
+                return 2;
             }
             sym_path = argv[++index];
             continue;
@@ -409,26 +421,26 @@ int run_image(int argc, char** argv) {
             if (!toolcli::parse_address(
                     argument.substr(std::string_view("--base=").size()), base)) {
                 std::cerr << "krc image: invalid --base value\n";
-                return 1;
+                return 2;
             }
             base_set = true;
             continue;
         }
         if (argument.starts_with("--")) {
             std::cerr << "krc image: unknown option '" << argument << "'\n";
-            return 1;
+            return 2;
         }
         inputs.emplace_back(argument);
     }
 
     if (inputs.empty() || output_path.empty()) {
         std::cerr << "krc image: inputs and -o are required\n";
-        return 1;
+        return 2;
     }
     const auto parsed = krc::target::parse_target(target_name);
     if (!parsed) {
         std::cerr << "krc image: unknown target '" << target_name << "'\n";
-        return 1;
+        return 2;
     }
 
     // G4: the writer suggests the convention. A -o with no suffix gets the
@@ -449,7 +461,7 @@ int run_image(int argc, char** argv) {
             std::cerr << "krc image: '" << output_path << "' says "
                       << krc::target::get_target(*claimed).name << " but --target is "
                       << krc::target::get_target(*parsed).name << '\n';
-            return 1;
+            return 2;
         }
     }
     toolchain::Options options;
@@ -943,8 +955,10 @@ int main(int argc, char** argv) {
     // `krc --dump-symbols --json IMAGE` order works as well as `--dump-symbols
     // IMAGE --json`.
     if (inputs.empty() && !dump_symbols) {
-        print_usage(std::cout);
-        return 0;
+        // No operands is an incomplete invocation, not a successful no-op: the
+        // Q5 convention puts usage/required-argument errors on stderr with exit 2.
+        print_usage(std::cerr);
+        return 2;
     }
 
     for (const auto& input : inputs) {
@@ -964,7 +978,7 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t> bytes;
         std::string error;
         if (!read_binary_file(inputs.front(), bytes, error)) {
-            return fail(error);
+            return fail_processing(error);
         }
         krc::debug::KdbgImage image;
         // A `.kr232` container is not a KDBG image: its debug payload is the
@@ -974,13 +988,13 @@ int main(int argc, char** argv) {
         if (is_container) {
             std::span<const std::uint8_t> payload;
             if (!krc::image::read_k232_section(bytes, ".kdbg", payload, error)) {
-                return fail(error);
+                return fail_processing(error);
             }
             if (!krc::debug::decode_kdbg(payload, image, error)) {
-                return fail(error);
+                return fail_processing(error);
             }
         } else if (!krc::debug::decode_kdbg_image(bytes, image, error)) {
-            return fail(error);
+            return fail_processing(error);
         }
         // A known suffix that contradicts the payload is refused and both values
         // are named, because that is what catches a renamed or mixed-up image. An
@@ -990,11 +1004,11 @@ int main(int argc, char** argv) {
         if (const auto named = krc::target::target_for_extension(suffix)) {
             const auto expected = image_target_id(*named);
             if (image.target_id != expected) {
-                return fail(std::string("the file name says ") + suffix +
-                            " but the image carries target " +
-                            std::to_string(image.target_id) + ", so it is a " +
-                            std::string(krc::target::to_string(*named)) +
-                            " image only by name");
+                return fail_processing(std::string("the file name says ") + suffix +
+                                       " but the image carries target " +
+                                       std::to_string(image.target_id) + ", so it is a " +
+                                       std::string(krc::target::to_string(*named)) +
+                                       " image only by name");
             }
         }
         std::cout << (json_output ? krc::debug::dump_kdbg_json(image)

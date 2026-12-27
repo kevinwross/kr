@@ -51,7 +51,10 @@ void print_usage(std::ostream& out) {
         << "  --gc-sections          Drop unreachable sections (opt-in)\n"
         << "\n"
         << "Inputs are KRO objects, .s assembly, or archives. The objects determine\n"
-        << "the image target, so --target is needed only to assemble .s inputs.\n";
+        << "the image target, so --target is needed only to assemble .s inputs.\n"
+        << "\n"
+        << "Exit status: 0 success; 1 processing or I/O failure;\n"
+        << "             2 command-line usage error.\n";
 }
 
 bool read_binary_file(const std::string& path, std::vector<std::uint8_t>& bytes) {
@@ -104,7 +107,7 @@ int main(int argc, char** argv) {
         if (argument == "-o") {
             if (index + 1 >= argc) {
                 std::cerr << "krld: -o requires a file\n";
-                return 1;
+                return 2;
             }
             output = argv[++index];
             continue;
@@ -121,19 +124,19 @@ int main(int argc, char** argv) {
             if (separator == std::string_view::npos || separator == 0 ||
                 separator + 1 >= operand.size()) {
                 std::cerr << "krld: --root-map requires FROM=TO\n";
-                return 1;
+                return 2;
             }
             krc::frontend::RecordedPathMap map{std::string(operand.substr(0, separator)),
                                                std::string(operand.substr(separator + 1))};
             if (map.to.find('=') != std::string::npos) {
                 std::cerr << "krld: --root-map token '" << map.to
                           << "' must not contain '='\n";
-                return 1;
+                return 2;
             }
             std::string map_error;
             if (!krc::frontend::validate_recorded_path_map(map, map_error)) {
                 std::cerr << "krld: " << map_error << '\n';
-                return 1;
+                return 2;
             }
             root_maps.push_back(std::move(map));
             continue;
@@ -144,7 +147,7 @@ int main(int argc, char** argv) {
             const auto parsed = krc::target::parse_target(name);
             if (!parsed) {
                 std::cerr << "krld: unknown target '" << name << "'\n";
-                return 1;
+                return 2;
             }
             options_target = *parsed;
             continue;
@@ -164,7 +167,7 @@ int main(int argc, char** argv) {
         if (argument == "--map") {
             if (index + 1 >= argc) {
                 std::cerr << "krld: --map requires a file\n";
-                return 1;
+                return 2;
             }
             map_path = argv[++index];
             continue;
@@ -176,7 +179,7 @@ int main(int argc, char** argv) {
         if (argument == "--sym") {
             if (index + 1 >= argc) {
                 std::cerr << "krld: --sym requires a file\n";
-                return 1;
+                return 2;
             }
             sym_path = argv[++index];
             continue;
@@ -204,20 +207,20 @@ int main(int argc, char** argv) {
             if (!toolcli::parse_address(argument.substr(std::string_view("--base=").size()),
                                         base)) {
                 std::cerr << "krld: invalid --base value\n";
-                return 1;
+                return 2;
             }
             continue;
         }
         if (!argument.empty() && argument.front() == '-') {
             std::cerr << "krld: unknown option '" << argument << "'\n";
-            return 1;
+            return 2;
         }
         inputs.emplace_back(argument);
     }
 
     if (inputs.empty() || output.empty()) {
         print_usage(std::cerr);
-        return 1;
+        return 2;
     }
 
     toolchain::Options options;
