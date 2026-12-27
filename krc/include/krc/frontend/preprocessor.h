@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -35,6 +36,11 @@ public:
     [[nodiscard]] bool is_defined(std::string_view name) const;
 
 private:
+    // GCC and Clang default to 200 nested includes. The limit turns an
+    // unguarded include chain into a diagnostic instead of a host stack
+    // overflow.
+    static constexpr std::size_t kMaxIncludeDepth = 200;
+
     struct Macro {
         std::string name;
         bool function_like = false;
@@ -96,6 +102,10 @@ private:
     Options options_;
     std::unordered_map<std::string, Macro> macros_;
     std::unordered_set<std::string> once_files_;
+    // Normalized names of every file currently being preprocessed, outermost
+    // first. A file already on this stack is an include cycle; its depth is the
+    // active include nesting.
+    std::vector<std::string> active_files_;
     std::vector<Conditional> conditionals_;
     std::uint32_t counter_ = 0;
 };

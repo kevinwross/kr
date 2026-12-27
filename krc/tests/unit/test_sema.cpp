@@ -367,6 +367,22 @@ int use() {
               .had_errors);
 }
 
+TEST_CASE("Nested template-ids with fused '>>' bind and typecheck") {
+    // H-01/F3: once the parser splits the fused '>>', a nested template-id must
+    // reach Sema as one type argument rather than as trailing garbage tokens.
+    const auto result = analyze_cpp(R"SRC(
+template <typename T> struct Box { T value; };
+Box<Box<int>> nested;
+int use() {
+    nested.value.value = 7;
+    Box<Box<int>> other;
+    Box<Box<int>>* pointer = static_cast<Box<Box<int>>*>(&other);
+    return pointer->value.value;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
 TEST_CASE("Sema rejects malformed atomic and syscall builtins") {
     // The syscall vector must be a compile-time constant in range.
     CHECK(analyze("int f(int v) { return __builtin_kr32_syscall(v, 0, 0, 0); }\n").had_errors);

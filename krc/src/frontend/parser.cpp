@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -97,6 +98,39 @@ bool Parser::expect(std::string_view spelling, std::string_view context) {
     }
     error(peek(), "expected '" + std::string(spelling) + "' " + std::string(context));
     return false;
+}
+
+bool Parser::check_angle_close() const {
+    const auto& text = peek().text;
+    return text == ">" || text == ">>" || text == ">>>";
+}
+
+bool Parser::consume_angle_close(int& depth, std::string* spelling) {
+    if (depth <= 0 || !check_angle_close()) {
+        return depth <= 0;
+    }
+    const int closers = static_cast<int>(peek().text.size());
+    const int consumed = std::min(closers, depth);
+    const int internal = std::min(consumed, depth - 1);
+    if (spelling != nullptr) {
+        for (int index = 0; index < internal; ++index) {
+            if (!spelling->empty()) {
+                spelling->push_back(' ');
+            }
+            spelling->push_back('>');
+        }
+    }
+    const int leftover = closers - consumed;
+    depth -= consumed;
+    if (leftover == 0) {
+        ++position_;
+    } else {
+        Token& token = tokens_[position_];
+        token.text.assign(static_cast<std::size_t>(leftover), '>');
+        token.location.offset += static_cast<std::uint32_t>(consumed);
+        token.kind = TokenKind::Punctuator;
+    }
+    return depth == 0;
 }
 
 void Parser::error(const Token& token, std::string message) {
@@ -203,7 +237,38 @@ std::unique_ptr<AstNode> Parser::parse_external_declaration() {
         // instance's argument list rather than matching exactly one argument.
         std::vector<bool> parameter_is_pack;
         if (match("<")) {
-            while (!check(">") && !at_end()) {
+            int depth = 1;
+            bool in_default = false;
+            while (depth > 0 && !at_end()) {
+                if (check("<")) {
+                    ++depth;
+                    ++position_;
+                    continue;
+                }
+                if (check_angle_close()) {
+                    if (consume_angle_close(depth)) {
+                        break;
+                    }
+                    continue;
+                }
+                if (depth > 1 || in_default) {
+                    // Default template arguments are not modelled, but their
+                    // tokens (including nested template-ids whose '>>' closes
+                    // both the argument and the parameter list) must be skipped
+                    // so the parameter list ends at the right '>'.
+                    if (depth == 1 && check(",")) {
+                        in_default = false;
+                        ++position_;
+                    } else {
+                        ++position_;
+                    }
+                    continue;
+                }
+                if (check("=")) {
+                    in_default = true;
+                    ++position_;
+                    continue;
+                }
                 bool is_value = false;
                 bool is_pack = false;
                 while (peek().kind == TokenKind::Keyword &&
@@ -242,10 +307,12 @@ std::unique_ptr<AstNode> Parser::parse_external_declaration() {
                     continue;
                 }
                 if (!match(",")) {
-                    break;
+                    continue;
                 }
             }
-            expect(">", "after template parameter list");
+            if (depth > 0) {
+                error(peek(), "expected '>' after template parameter list");
+            }
         }
         auto block = make_ast(AstKind::TranslationUnit, location);
         for (const auto& parameter : parameters) {
@@ -642,12 +709,11 @@ std::vector<std::string> Parser::parse_template_argument_list() {
     while (!at_end() && depth > 0) {
         if (check("<")) {
             ++depth;
-        } else if (check(">")) {
-            --depth;
-            if (depth == 0) {
-                ++position_;
+        } else if (check_angle_close()) {
+            if (consume_angle_close(depth, &current)) {
                 break;
             }
+            continue;
         } else if (check(",") && depth == 1) {
             arguments.push_back(current);
             current.clear();
@@ -1140,6 +1206,8 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
                     --depth;
                 } else if (token.is(">>")) {
                     depth -= 2;
+                } else if (token.is(">>>")) {
+                    depth -= 3;
                 }
                 ++probe;
                 if (depth <= 0) {
@@ -1386,11 +1454,11 @@ std::unique_ptr<AstNode> Parser::parse_struct_specifier(bool is_union) {
             while (!at_end() && depth > 0) {
                 if (check("<")) {
                     ++depth;
-                } else if (check(">")) {
-                    --depth;
-                    if (depth == 0) {
+                } else if (check_angle_close()) {
+                    if (consume_angle_close(depth, &argument)) {
                         break;
                     }
+                    continue;
                 } else if (check(",") && depth == 1) {
                     if (!argument.empty()) {
                         node->labels.push_back("template-arg:" + argument);
@@ -1412,7 +1480,9 @@ std::unique_ptr<AstNode> Parser::parse_struct_specifier(bool is_union) {
             if (!argument.empty()) {
                 node->labels.push_back("template-arg:" + argument);
             }
-            expect(">", "after a specialization's argument list");
+            if (depth > 0) {
+                error(peek(), "expected '>' after a specialization's argument list");
+            }
             node->labels.push_back("specialization");
         }
     }
@@ -3005,15 +3075,25 @@ std::unique_ptr<AstNode> Parser::parse_postfix_tail(std::unique_ptr<AstNode> exp
             std::vector<std::string> explicit_arguments;
             std::string current;
             int depth = 1;
+            // Splitting a fused `>>` is destructive. Remember the original
+            // token so a scan that fails its lookahead can be undone exactly.
+            std::optional<Token> split_backup;
+            std::size_t split_position = 0;
+            const auto consume_closer = [&](int& scan_depth, std::string* spelling) {
+                if ((check(">>") || check(">>>")) && !split_backup) {
+                    split_backup = peek();
+                    split_position = position_;
+                }
+                return consume_angle_close(scan_depth, spelling);
+            };
             while (!at_end() && depth > 0) {
                 if (check("<")) {
                     ++depth;
-                } else if (check(">")) {
-                    --depth;
-                    if (depth == 0) {
-                        ++position_;
+                } else if (check_angle_close()) {
+                    if (consume_closer(depth, &current)) {
                         break;
                     }
+                    continue;
                 } else if (check(",") && depth == 1) {
                     explicit_arguments.push_back(current);
                     current.clear();
@@ -3041,6 +3121,9 @@ std::unique_ptr<AstNode> Parser::parse_postfix_tail(std::unique_ptr<AstNode> exp
                 continue;
             }
             position_ = saved;
+            if (split_backup) {
+                tokens_[split_position] = *split_backup;
+            }
         }
         if (match("[")) {
             auto index = parse_expression();
@@ -3279,6 +3362,21 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
                     break;
                 }
                 const auto saved = position_;
+                std::optional<Token> split_backup;
+                std::size_t split_position = 0;
+                const auto restore = [&]() {
+                    position_ = saved;
+                    if (split_backup) {
+                        tokens_[split_position] = *split_backup;
+                    }
+                };
+                const auto consume_closer = [&](int& scan_depth, std::string* spelling) {
+                    if ((check(">>") || check(">>>")) && !split_backup) {
+                        split_backup = peek();
+                        split_position = position_;
+                    }
+                    return consume_angle_close(scan_depth, spelling);
+                };
                 ++position_;
                 std::vector<std::string> arguments;
                 std::string current;
@@ -3292,13 +3390,12 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
                     }
                     if (check("<")) {
                         ++depth;
-                    } else if (check(">")) {
-                        --depth;
-                        if (depth == 0) {
-                            ++position_;
+                    } else if (check_angle_close()) {
+                        if (consume_closer(depth, &current)) {
                             closed = true;
                             break;
                         }
+                        continue;
                     } else if (check(",") && depth == 1) {
                         arguments.push_back(current);
                         current.clear();
@@ -3312,14 +3409,14 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
                     ++position_;
                 }
                 if (hopeless || !closed) {
-                    position_ = saved;
+                    restore();
                     break;
                 }
                 if (!current.empty()) {
                     arguments.push_back(current);
                 }
                 if (!(check("::") && peek(1).kind == TokenKind::Identifier)) {
-                    position_ = saved;
+                    restore();
                     break;
                 }
                 qualified += "<";

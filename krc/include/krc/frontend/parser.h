@@ -29,6 +29,17 @@ private:
     [[nodiscard]] bool check_keyword(std::string_view spelling) const;
     bool match(std::string_view spelling);
     bool expect(std::string_view spelling, std::string_view context);
+    // The lexer fuses adjacent '>' tokens into '>>' and '>>>'. Template
+    // scanners must treat those as closing several open template-argument
+    // lists, not as one opaque token.
+    [[nodiscard]] bool check_angle_close() const;
+    // Applies the current '>', '>>' or '>>>' to `depth` (the number of open
+    // template-argument lists including the one being scanned). Closers that
+    // end an inner list are appended to `spelling`, with the same separating
+    // space the scanners use between tokens. Excess closers remain in the token
+    // stream by splitting the token in place, so an enclosing scanner still
+    // sees them. Returns true once `depth` reaches zero.
+    bool consume_angle_close(int& depth, std::string* spelling = nullptr);
     void error(const Token& token, std::string message);
     void synchronize();
 

@@ -229,3 +229,55 @@ label:
     CHECK(label->children.front()->kind == AstKind::Declaration);
 }
 
+TEST_CASE("parser splits fused '>>' in template argument lists") {
+    // H-01/F3: the lexer emits '>>' and '>>>' as single punctuators. Every
+    // template scanner used to look only for a standalone '>', so a nested
+    // template-id ran past its closing brackets and consumed the rest of the
+    // declaration (or file).
+    const auto nested_declaration = parse_cpp(R"SRC(
+template <typename T> struct Box { T value; };
+Box<Box<int>> nested;
+Box<Box<Box<int>>> deep;
+int main() { return 0; }
+)SRC");
+    CHECK_FALSE(nested_declaration.had_errors);
+    REQUIRE(nested_declaration.root);
+    // The first template's parameter stub is emitted as a top-level declaration
+    // alongside the four source declarations below.
+    CHECK(nested_declaration.root->children.size() >= 4);
+
+    const auto cast = parse_cpp(R"SRC(
+template <typename T> struct Box { T value; };
+int main() {
+    Box<Box<int>>* pointer = static_cast<Box<Box<int>>*>(0);
+    return pointer != 0;
+}
+)SRC");
+    CHECK_FALSE(cast.had_errors);
+
+    const auto explicit_call = parse_cpp(R"SRC(
+template <typename T> int pick(T value) { return value; }
+int main() { return pick<Box<int>>(1); }
+)SRC");
+    CHECK_FALSE(explicit_call.had_errors);
+
+    const auto qualified = parse_cpp(R"SRC(
+template <typename T> struct Outer { static int pick(); };
+int main() { return Outer<Inner<int>>::pick(); }
+)SRC");
+    CHECK_FALSE(qualified.had_errors);
+
+    const auto specialization = parse_cpp(R"SRC(
+template <typename T> struct Box;
+template <typename T> struct Wrap;
+template <typename T> struct Box<Wrap<T>> { int value; };
+)SRC");
+    CHECK_FALSE(specialization.had_errors);
+
+    const auto template_parameter_default = parse_cpp(R"SRC(
+template <typename T> struct Box { T value; };
+template <typename T = Box<int>> struct Holder { T value; };
+Holder<int> holder;
+)SRC");
+    CHECK_FALSE(template_parameter_default.had_errors);
+}

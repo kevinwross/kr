@@ -464,6 +464,11 @@ std::vector<Token> Preprocessor::preprocess(std::uint32_t file_id) {
     if (once_files_.find(file_name) != once_files_.end()) {
         return {};
     }
+    active_files_.push_back(file_name);
+    struct ActiveFileScope {
+        std::vector<std::string>& active;
+        ~ActiveFileScope() { active.pop_back(); }
+    } active_file_scope{active_files_};
 
     Lexer lexer(sources_, diagnostics_, file_id);
     auto tokens = lexer.tokenize();
@@ -492,10 +497,42 @@ std::vector<Token> Preprocessor::preprocess(std::uint32_t file_id) {
             if (is_active()) {
                 flush_segment();
             }
+            // A directive ends at the first newline that is not spliced with a
+            // preceding backslash. The lexer records continuation tokens on the
+            // next physical line, so matching on line numbers would cut every
+            // multi-line macro or conditional at its first continuation.
+            // Fetch the text here rather than caching it across the loop: an
+            // include can grow the SourceManager's file table and invalidate
+            // references to earlier entries.
+            const auto& source_text = sources_.file(file_id).text();
+            const auto start_offset = tokens[index].location.valid()
+                                          ? static_cast<std::size_t>(tokens[index].location.offset)
+                                          : std::size_t{0};
+            std::size_t logical_end = source_text.size();
+            for (std::size_t position = start_offset; position < source_text.size(); ++position) {
+                const char c = source_text[position];
+                if (c == '\\') {
+                    if (position + 1 < source_text.size() && source_text[position + 1] == '\n') {
+                        ++position;
+                        continue;
+                    }
+                    if (position + 2 < source_text.size() && source_text[position + 1] == '\r' &&
+                        source_text[position + 2] == '\n') {
+                        position += 2;
+                        continue;
+                    }
+                    continue;
+                }
+                if (c == '\n' || c == '\r') {
+                    logical_end = position;
+                    break;
+                }
+            }
             std::vector<Token> directive;
             std::size_t next = index + 1;
             while (next < tokens.size() && !tokens[next].is_eof() &&
-                   line_of(tokens[next]) == line) {
+                   tokens[next].location.valid() &&
+                   static_cast<std::size_t>(tokens[next].location.offset) < logical_end) {
                 directive.push_back(tokens[next++]);
             }
             handle_directive(directive, file_id, output);
@@ -698,6 +735,26 @@ void Preprocessor::handle_include(const std::vector<Token>& directive,
     if (!included_file) {
         diagnostics_.report(Severity::Error, directive[0].location, std::move(error));
         return;
+    }
+
+    const auto included_name =
+        std::filesystem::path(sources_.file(*included_file).name()).lexically_normal().string();
+    // `#pragma once` is an explicit opt-out from re-entering a file; honor it
+    // before the cycle check so a self-including once header stays legal.
+    if (once_files_.find(included_name) == once_files_.end()) {
+        if (std::find(active_files_.begin(), active_files_.end(), included_name) !=
+            active_files_.end()) {
+            diagnostics_.report(Severity::Error, directive[0].location,
+                                "include cycle detected: '" + header + "'");
+            return;
+        }
+        if (active_files_.size() >= kMaxIncludeDepth) {
+            diagnostics_.report(
+                Severity::Error, directive[0].location,
+                "include nesting too deep (limit " + std::to_string(kMaxIncludeDepth) +
+                    "): '" + header + "'");
+            return;
+        }
     }
 
     sources_.push_include(*included_file);

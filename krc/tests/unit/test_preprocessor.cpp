@@ -21,6 +21,7 @@ namespace {
 struct Preprocessed {
     std::vector<Token> tokens;
     bool had_errors = false;
+    std::vector<std::string> messages;
 };
 
 Preprocessed preprocess(std::string source,
@@ -33,7 +34,12 @@ Preprocessed preprocess(std::string source,
     Preprocessor processor(sources, diagnostics, krc::target::get_target(krc::target::TargetId::Kr32),
                            std::move(options));
     auto tokens = processor.preprocess(file);
-    return Preprocessed{std::move(tokens), diagnostics.has_errors()};
+    std::vector<std::string> messages;
+    messages.reserve(diagnostics.diagnostics().size());
+    for (const auto& diagnostic : diagnostics.diagnostics()) {
+        messages.push_back(diagnostic.message);
+    }
+    return Preprocessed{std::move(tokens), diagnostics.has_errors(), std::move(messages)};
 }
 
 std::string text_of(const std::vector<Token>& tokens) {
@@ -47,6 +53,15 @@ std::string text_of(const std::vector<Token>& tokens) {
     return result;
 }
 
+bool mentions(const Preprocessed& result, std::string_view text) {
+    for (const auto& message : result.messages) {
+        if (message.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 TEST_CASE("preprocessor expands object and function macros") {
@@ -57,6 +72,25 @@ TEST_CASE("preprocessor expands object and function macros") {
     const auto function = preprocess("#define ADD(a, b) ((a) + (b))\nint x = ADD(1, 2);\n");
     CHECK_FALSE(function.had_errors);
     CHECK(text_of(function.tokens) == "int x = ( ( 1 ) + ( 2 ) ) ;");
+}
+
+TEST_CASE("preprocessor keeps continued directive lines together") {
+    // C-01/F2: the lexer splices backslash-newline but records the continuation
+    // tokens on the next physical line. Directive collection must follow the
+    // splice, not the recorded line number, or the replacement list is cut short
+    // and the body leaks out as ordinary source.
+    const auto macro = preprocess("#define ADD(a, b) \\\n"
+                                  "    ((a) + (b))\n"
+                                  "int x = ADD(1, 2);\n");
+    CHECK_FALSE(macro.had_errors);
+    CHECK(text_of(macro.tokens) == "int x = ( ( 1 ) + ( 2 ) ) ;");
+
+    const auto conditional = preprocess("#if 0 || \\\n"
+                                        "    1\n"
+                                        "int selected;\n"
+                                        "#endif\n");
+    CHECK_FALSE(conditional.had_errors);
+    CHECK(text_of(conditional.tokens) == "int selected ;");
 }
 
 TEST_CASE("preprocessor supports stringize and token pasting") {
@@ -187,4 +221,59 @@ TEST_CASE("preprocessor reports a missing header") {
 TEST_CASE("preprocessor reports #error") {
     const auto result = preprocess("#error deliberate failure\n");
     CHECK(result.had_errors);
+}
+
+TEST_CASE("preprocessor limits include nesting depth") {
+    // H-04/F5: recursion was bounded only by #pragma once, so a chain of headers
+    // without guards recursed without limit and eventually overflowed the host
+    // stack. A chain longer than the include depth limit must be diagnosed.
+    const auto root = std::filesystem::current_path() / "krc_preprocessor_depth_test";
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+    error.clear();
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+
+    constexpr int kChainLength = 220;
+    for (int index = 0; index < kChainLength; ++index) {
+        std::ofstream file(root / ("depth_" + std::to_string(index) + ".h"),
+                           std::ios::binary | std::ios::trunc);
+        REQUIRE(file);
+        if (index + 1 < kChainLength) {
+            file << "#include \"depth_" << (index + 1) << ".h\"\n";
+        } else {
+            file << "int deepest_value;\n";
+        }
+    }
+    const auto result = preprocess("#include <depth_0.h>\n", {root});
+    std::filesystem::remove_all(root, error);
+
+    CHECK(result.had_errors);
+    CHECK(mentions(result, "include"));
+    CHECK(text_of(result.tokens).find("deepest_value") == std::string::npos);
+}
+
+TEST_CASE("preprocessor reports include cycles") {
+    // Two unguarded headers that include each other used to recurse until the
+    // process ran out of stack. The active include stack now diagnoses the edge
+    // that would repeat a file already being preprocessed.
+    const auto root = std::filesystem::current_path() / "krc_preprocessor_cycle_test";
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+    error.clear();
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+    {
+        std::ofstream a(root / "cycle_a.h", std::ios::binary | std::ios::trunc);
+        REQUIRE(a);
+        a << "#include \"cycle_b.h\"\n";
+        std::ofstream b(root / "cycle_b.h", std::ios::binary | std::ios::trunc);
+        REQUIRE(b);
+        b << "#include \"cycle_a.h\"\n";
+    }
+    const auto result = preprocess("#include <cycle_a.h>\n", {root});
+    std::filesystem::remove_all(root, error);
+
+    CHECK(result.had_errors);
+    CHECK(mentions(result, "cycle"));
 }
