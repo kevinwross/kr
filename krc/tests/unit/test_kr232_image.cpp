@@ -432,3 +432,75 @@ TEST_CASE("a linked image maps KRO types to progbits/nobits and carries BSS exte
     // + the synthesized reset 4.
     CHECK(read32(bytes, 32) == 79);
 }
+
+TEST_CASE("kr232 writer refuses oversized sections, counts and 32-bit truncations") {
+    // M-32: the writer computed file offsets in u32 and cast the section count,
+    // entry, addresses, alignment and extents without checks.
+    Kr232Image many;
+    many.entry = 0x0200;
+    many.sections.reserve(65536);
+    for (std::size_t i = 0; i < 65536; ++i) {
+        many.sections.push_back(Kr232Section{".text", 1, 5, 0x0200, 4, {0x71}});
+    }
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_FALSE(write_kr232_image(many, bytes, error));
+    CHECK(error.find("too many sections") != std::string::npos);
+
+    const auto linked_image = []() {
+        krc::linker::LinkedImage linked;
+        linked.target_id = 5;
+        linked.base = 0;
+        linked.entry = 0x0200;
+        krc::linker::LinkedSection text;
+        text.name = ".text";
+        text.type = krc::linker::KroSectionType::Text;
+        text.flags = 5;
+        text.address = 0x0200;
+        text.alignment = 4;
+        text.data = {0x71};
+        text.size = 1;
+        linked.sections.push_back(text);
+        return linked;
+    };
+
+    auto entry_too_wide = linked_image();
+    entry_too_wide.entry = 0x1'0000'0000ull;
+    error.clear();
+    CHECK_FALSE(krc::linker::write_kr232_container(entry_too_wide, bytes, error));
+    CHECK(error.find("entry") != std::string::npos);
+
+    auto address_too_wide = linked_image();
+    krc::linker::LinkedSection data;
+    data.name = ".data";
+    data.type = krc::linker::KroSectionType::Data;
+    data.flags = 3;
+    data.address = 0x1'0000'0000ull;
+    data.alignment = 4;
+    data.data = {1};
+    data.size = 1;
+    address_too_wide.sections.push_back(data);
+    error.clear();
+    CHECK_FALSE(krc::linker::write_kr232_container(address_too_wide, bytes, error));
+    CHECK(error.find("address") != std::string::npos);
+    CHECK(error.find(".data") != std::string::npos);
+
+    auto alignment_too_wide = linked_image();
+    alignment_too_wide.sections[0].alignment = 0x10000;
+    error.clear();
+    CHECK_FALSE(krc::linker::write_kr232_container(alignment_too_wide, bytes, error));
+    CHECK(error.find("alignment") != std::string::npos);
+
+    auto bss_too_wide = linked_image();
+    krc::linker::LinkedSection bss;
+    bss.name = ".bss";
+    bss.type = krc::linker::KroSectionType::Bss;
+    bss.flags = 3;
+    bss.address = 0x0300;
+    bss.alignment = 4;
+    bss.size = 0x1'0000'0000ull;
+    bss_too_wide.sections.push_back(bss);
+    error.clear();
+    CHECK_FALSE(krc::linker::write_kr232_container(bss_too_wide, bytes, error));
+    CHECK(error.find("too large") != std::string::npos);
+}

@@ -71,6 +71,10 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
         error = "an image needs at least one section";
         return false;
     }
+    if (sections.size() > 0xFFFF) {
+        error = "kr232 image has too many sections for the 16-bit count";
+        return false;
+    }
     if (image.image_base != 0 && image.image_base != 0x08000000u) {
         error = "the image base is 0 for a kernel image or 0x08000000 for a user image";
         return false;
@@ -158,26 +162,48 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
     std::vector<std::uint8_t> strings;
     std::vector<std::uint32_t> name_offsets;
     for (const Kr232Section& section : sections) {
+        const std::uint64_t name_bytes =
+            static_cast<std::uint64_t>(section.name.size()) + 1;
+        if (static_cast<std::uint64_t>(strings.size()) + name_bytes > 0xFFFFFFFFu) {
+            error = "kr232 string table exceeds 32 bits";
+            return false;
+        }
         name_offsets.push_back(static_cast<std::uint32_t>(strings.size()));
         strings.insert(strings.end(), section.name.begin(), section.name.end());
         strings.push_back(0);
     }
 
     // Payloads follow the header; the table and string table follow the payloads.
+    // Compute the layout in 64 bits: adding lengths in a u32 wrapped the cursor and
+    // the file size, allocated a small buffer and then copied the full payloads
+    // past its end (M-32).
     std::vector<std::uint32_t> file_offsets;
-    std::uint32_t cursor = kHeaderSize;
+    std::uint64_t cursor = kHeaderSize;
     for (const Kr232Section& section : sections) {
         if (is_nobits(section)) {
             file_offsets.push_back(0);  // nobits has no payload to place
             continue;
         }
-        file_offsets.push_back(cursor);
-        cursor += static_cast<std::uint32_t>(section.data.size());
+        if (cursor > 0xFFFFFFFFu ||
+            section.data.size() > 0xFFFFFFFFu - cursor) {
+            error = "kr232 section payloads exceed 32-bit file offsets";
+            return false;
+        }
+        file_offsets.push_back(static_cast<std::uint32_t>(cursor));
+        cursor += section.data.size();
     }
-    const std::uint32_t table_offset = cursor;
-    const auto record_bytes = static_cast<std::uint32_t>(kSectionRecordSize * sections.size());
-    const std::uint32_t strings_offset = table_offset + record_bytes;
-    const std::uint32_t file_size = strings_offset + static_cast<std::uint32_t>(strings.size());
+    const std::uint64_t record_bytes =
+        static_cast<std::uint64_t>(kSectionRecordSize) * sections.size();
+    const std::uint64_t strings_offset64 = cursor + record_bytes;
+    const std::uint64_t file_size64 = strings_offset64 + strings.size();
+    if (cursor > 0xFFFFFFFFu || strings_offset64 > 0xFFFFFFFFu ||
+        file_size64 > 0xFFFFFFFFu) {
+        error = "kr232 image exceeds 32-bit file offsets or size";
+        return false;
+    }
+    const std::uint32_t table_offset = static_cast<std::uint32_t>(cursor);
+    const std::uint32_t strings_offset = static_cast<std::uint32_t>(strings_offset64);
+    const std::uint32_t file_size = static_cast<std::uint32_t>(file_size64);
 
     out.assign(file_size, 0);
     out[0] = 'K';
@@ -220,12 +246,28 @@ bool write_kr232_image(const Kr232Image& image, std::vector<std::uint8_t>& out,
 
 bool write_kr232_container(const LinkedImage& linked, std::vector<std::uint8_t>& out,
                            std::string& error) {
+    if (linked.entry > 0xFFFFFFFFu) {
+        error = "kr232 entry exceeds 32 bits";
+        return false;
+    }
     Kr232Image image;
     image.entry = static_cast<std::uint32_t>(linked.entry);
     // A kernel image is linked above the vector table but its container base is 0;
     // only a user image records 0x08000000.
     image.image_base = linked.base == 0x08000000u ? 0x08000000u : 0u;
     for (const LinkedSection& section : linked.sections) {
+        if (section.address > 0xFFFFFFFFu) {
+            error = "kr232 section '" + section.name + "' address exceeds 32 bits";
+            return false;
+        }
+        if (section.alignment > 0xFFFFu) {
+            error = "kr232 section '" + section.name + "' alignment exceeds 16 bits";
+            return false;
+        }
+        if (section.size > 0xFFFFFFFFu) {
+            error = "kr232 section '" + section.name + "' is too large for the container";
+            return false;
+        }
         Kr232Section out_section;
         out_section.name = section.name;
         out_section.address = static_cast<std::uint32_t>(section.address);
