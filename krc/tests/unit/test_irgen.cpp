@@ -8227,6 +8227,43 @@ double eight(double a, double b, double c, double d, double e, double f, double 
     CHECK(eight_error.empty());
 }
 
+TEST_CASE("KR32 diagnoses a register-class struct that straddles the argument registers") {
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    // Callee side: 3 int words leave one register for a two-word (6-byte) record.
+    // ADR 0014 leaves this unsupported and defers stack passing; the backend used
+    // to emit only a comment and let the prologue leave the parameter unset.
+    const auto definition = generate(R"SRC(
+struct Six { short a; short b; short c; };
+short f(int a, int b, int c, struct Six s) { return s.c; }
+)SRC");
+    REQUIRE(definition.module);
+    CHECK_FALSE(definition.had_errors);
+    krc::backend::Kr32Backend definition_backend(*definition.module, profile);
+    std::string definition_error;
+    const auto definition_assembly = definition_backend.emit(definition_error);
+    CHECK_FALSE(definition_assembly.has_value());
+    CHECK(definition_error.find("straddling") != std::string::npos);
+    CHECK(definition_error.find("s") != std::string::npos);
+    CHECK(definition_error.find("ADR 0014") != std::string::npos);
+
+    // Caller side: a declaration allows the call to be emitted without the
+    // callee prologue erroring first.
+    const auto call_site = generate(R"SRC(
+struct Six { short a; short b; short c; };
+short ext(int a, int b, int c, struct Six s);
+short call(int a, int b, int c, struct Six *ps) { return ext(a, b, c, *ps); }
+)SRC");
+    REQUIRE(call_site.module);
+    CHECK_FALSE(call_site.had_errors);
+    krc::backend::Kr32Backend call_backend(*call_site.module, profile);
+    std::string call_error;
+    const auto call_assembly = call_backend.emit(call_error);
+    CHECK_FALSE(call_assembly.has_value());
+    CHECK(call_error.find("straddling") != std::string::npos);
+    CHECK(call_error.find("ext") != std::string::npos);
+    CHECK(call_error.find("ADR 0014") != std::string::npos);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

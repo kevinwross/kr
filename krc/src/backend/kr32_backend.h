@@ -203,6 +203,10 @@ private:
                                        std::size_t first_register,
                                        std::uint64_t size,
                                        unsigned scratch_register) const;
+    // Records the first unrecoverable emission error. emit() returns nullopt
+    // with this message instead of leaving a runtime HALT or an unsupported
+    // constant silently lowered to zero (M-26).
+    void fail(std::string message) const;
     // `following_block` is the block the emitter prints next, which is the block
     // control falls into when a terminator does not branch. The order is
     // `plan_block_layout`'s; nothing is emitted between one block's last instruction
@@ -432,6 +436,7 @@ private:
     mutable std::unordered_map<std::string, std::uint32_t> debug_sources_;
     mutable std::unordered_set<std::string> debug_types_;
     mutable std::string debug_info_;
+    mutable std::string emit_error_;
 };
 
 }  // namespace krc::backend
