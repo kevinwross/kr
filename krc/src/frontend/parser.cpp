@@ -892,7 +892,7 @@ std::unique_ptr<AstNode> Parser::parse_decl_specifiers() {
             continue;
         }
         if (cxx_mode_ && token.kind == TokenKind::Identifier &&
-            (token.text == "mutable" || token.text == "explicit")) {
+            token.text == "mutable") {
             node->labels.push_back(token.text);
             ++position_;
             saw_specifier = true;
@@ -2038,8 +2038,13 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         } else if (match("default")) {
             member->labels.push_back("defaulted");
         } else {
-            static_cast<void>(parse_assignment_expression());
-            member->labels.push_back("pure");
+            auto pure_value = parse_assignment_expression();
+            if (pure_value && pure_value->kind == AstKind::IntegerLiteral &&
+                pure_value->text == "0") {
+                member->labels.push_back("pure");
+            } else {
+                error(peek(), "pure-specifier must be '= 0'");
+            }
         }
     }
     expect(";", "after member declaration");
@@ -2585,7 +2590,12 @@ std::unique_ptr<AstNode> Parser::parse_static_assert() {
     auto condition = parse_assignment_expression();
     std::unique_ptr<AstNode> message;
     if (match(",")) {
-        message = parse_primary_expression();
+        if (peek().kind == TokenKind::String) {
+            message = parse_primary_expression();
+        } else {
+            error(peek(), "_Static_assert message must be a string literal");
+            static_cast<void>(parse_assignment_expression());
+        }
     }
     expect(")", "after '_Static_assert'");
     expect(";", "after '_Static_assert'");
@@ -3134,6 +3144,9 @@ std::unique_ptr<AstNode> Parser::parse_lambda_expression() {
                 }
                 declarator->children.push_back(std::move(parameter));
                 if (match(",")) {
+                    if (check(")")) {
+                        break;
+                    }
                     continue;
                 }
                 break;

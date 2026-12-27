@@ -813,17 +813,29 @@ void Preprocessor::handle_include(const std::vector<Token>& directive,
 
     std::string header;
     bool quoted = false;
-    if (directive[1].kind == TokenKind::String) {
-        header = decode_string_literal(directive[1]);
+    // The tokens after `#include` are macro-expanded first; the result must be
+    // a string-literal or an angle-bracketed header name.
+    std::vector<Token> include_tokens(directive.begin() + 1, directive.end());
+    if (!include_tokens.empty() && include_tokens[0].kind != TokenKind::String &&
+        !include_tokens[0].is("<")) {
+        include_tokens = expand(include_tokens, {}, 0);
+    }
+    if (include_tokens.empty()) {
+        diagnostics_.report(Severity::Error, directive[0].location,
+                            "expected \"file\" or <file> after #include");
+        return;
+    }
+    if (include_tokens[0].kind == TokenKind::String) {
+        header = decode_string_literal(include_tokens[0]);
         quoted = true;
-    } else if (directive[1].is("<")) {
-        for (std::size_t index = 2; index < directive.size(); ++index) {
-            if (directive[index].is(">")) {
+    } else if (include_tokens[0].is("<")) {
+        for (std::size_t index = 1; index < include_tokens.size(); ++index) {
+            if (include_tokens[index].is(">")) {
                 break;
             }
-            header += directive[index].text;
+            header += include_tokens[index].text;
         }
-        if (header.empty() || directive.back().text != ">") {
+        if (header.empty() || include_tokens.back().text != ">") {
             diagnostics_.report(Severity::Error, directive[0].location,
                                 "malformed #include header name");
             return;

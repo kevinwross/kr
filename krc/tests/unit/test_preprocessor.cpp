@@ -246,6 +246,32 @@ TEST_CASE("preprocessor diagnoses overflow and out-of-range shifts") {
                     .had_errors);
 }
 
+TEST_CASE("preprocessor expands macros in include directives") {
+    // DGX Low: #include names were not macro-expanded.
+    const auto root = std::filesystem::current_path() / "krc_preprocessor_macro_include_test";
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+    error.clear();
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+    {
+        std::ofstream header(root / "krc_macro_include_header.h",
+                             std::ios::binary | std::ios::trunc);
+        REQUIRE(header);
+        header << "int macro_header;\n";
+    }
+    const auto result = preprocess(
+        "#define HDR <krc_macro_include_header.h>\n"
+        "#define STRF \"krc_macro_include_header.h\"\n"
+        "#include HDR\n"
+        "#include STRF\n",
+        {root});
+    std::filesystem::remove_all(root, error);
+
+    CHECK_FALSE(result.had_errors);
+    CHECK(text_of(result.tokens) == "int macro_header ; int macro_header ;");
+}
+
 TEST_CASE("preprocessor limits include nesting depth") {
     // H-04/F5: recursion was bounded only by #pragma once, so a chain of headers
     // without guards recursed without limit and eventually overflowed the host

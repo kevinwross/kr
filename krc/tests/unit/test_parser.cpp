@@ -343,3 +343,17 @@ TEST_CASE("adjacent string literals keep a wide prefix and reject mixed prefixes
     const auto mixed = parse_cpp("const char* s = L\"a\" u\"b\";\n");
     CHECK(mixed.had_errors);
 }
+
+TEST_CASE("static_assert message must be a string and pure specifiers must be zero") {
+    CHECK(parse("_Static_assert(1, 5);\n").had_errors);
+    CHECK_FALSE(parse("_Static_assert(1, \"ok\");\n").had_errors);
+    CHECK(parse_cpp("struct S { virtual void f() = 5; };\n").had_errors);
+    CHECK_FALSE(parse_cpp("struct S { virtual void f() = 0; };\n").had_errors);
+}
+
+TEST_CASE("lambda parameter lists accept a trailing comma") {
+    const auto result = parse_cpp("auto f = [](int value,) { return value; };\n");
+    CHECK_FALSE(result.had_errors);
+    REQUIRE(result.root);
+    CHECK_FALSE(result.root->children.empty());
+}

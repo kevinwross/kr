@@ -2762,3 +2762,35 @@ TEST_CASE("Sema rejects signed overflow and out-of-range shifts in constant expr
                             "int main() { return x == 2147483647 ? 0 : 1; }\n")
                     .had_errors);
 }
+
+TEST_CASE("_Generic result type follows the selected association") {
+    // DGX Low: the result type was always the first association's.
+    CHECK_FALSE(analyze(
+                    "_Static_assert(sizeof(_Generic(1.0, int: 1, double: 2.0)) == "
+                    "sizeof(double), \"double association\");\n"
+                    "_Static_assert(sizeof(_Generic(1.0, int: 1, default: 2.0)) == "
+                    "sizeof(double), \"default association\");\n")
+                    .had_errors);
+    CHECK_FALSE(analyze(
+                    "int main(void) { int *p = _Generic(1.0, int: (int*)0, "
+                    "double: (int*)0); return p != 0; }\n")
+                    .had_errors);
+}
+
+TEST_CASE("string literal array bounds count decoded escapes once") {
+    // DGX Low: string_literal_length counted escape spellings rather than bytes.
+    CHECK_FALSE(analyze("char a[] = \"\\x41\\101\";\n"
+                        "_Static_assert(sizeof(a) == 3, \"escape length\");\n")
+                    .had_errors);
+    CHECK_FALSE(analyze("char b[] = \"a\\n\";\n"
+                        "_Static_assert(sizeof(b) == 3, \"newline length\");\n")
+                    .had_errors);
+}
+
+TEST_CASE("huge template value arguments do not throw from std::stoll") {
+    // Basalt Low: unguarded std::stoll in template value deduction.
+    const auto result = analyze_cpp(
+        "template <int N> int value() { return N; }\n"
+        "int main() { return value<999999999999999999999999999>(); }\n");
+    CHECK(result.had_errors);
+}

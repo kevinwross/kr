@@ -2394,7 +2394,12 @@ std::vector<long long> decode_string_literal(std::string_view text) {
                 if (digit < 0) {
                     break;
                 }
-                value = value * 16 + digit;
+                // Hexadecimal escapes consume any number of digits; accumulate
+                // only the low 32 bits so a hostile literal cannot overflow the
+                // host accumulator.
+                if (digits < 8) {
+                    value = value * 16 + digit;
+                }
                 ++digits;
                 ++index;
             }
@@ -2425,24 +2430,8 @@ std::vector<long long> decode_string_literal(std::string_view text) {
 }
 
 std::uint64_t string_literal_length(std::string_view text) {
-    while (text.size() >= 2 && (text[0] == 'u' || text[0] == 'U' || text[0] == 'L')) {
-        text.remove_prefix(text[0] == 'u' && text.size() >= 3 && text[1] == '8' ? 2 : 1);
-    }
-    if (text.size() < 2 || text.front() != '"') {
-        return 0;
-    }
-    text.remove_prefix(1);
-    if (!text.empty() && text.back() == '"') {
-        text.remove_suffix(1);
-    }
-    std::uint64_t count = 0;
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        if (text[index] == '\\' && index + 1 < text.size()) {
-            ++index;
-        }
-        ++count;
-    }
-    return count;
+    // Count decoded bytes, not escape spellings: `"\x41\101"` is two bytes.
+    return static_cast<std::uint64_t>(decode_string_literal(text).size());
 }
 
 }  // namespace
@@ -5180,7 +5169,13 @@ std::string Sema::instantiate_template_call(
                 digits.find_first_not_of("0123456789") != std::string::npos) {
                 continue;
             }
-            value_bindings.emplace(name, std::stoll(digits));
+            try {
+                value_bindings.emplace(name, std::stoll(digits));
+            } catch (const std::exception&) {
+                error(callee.location,
+                      "value template parameter '" + name + "' is out of range");
+                return {};
+            }
             break;
         }
         if (value_bindings.count(name) == 0) {
@@ -5209,7 +5204,14 @@ std::string Sema::instantiate_template_call(
                 spelled.find_first_not_of("0123456789") != std::string::npos) {
                 return {};
             }
-            value_bindings.emplace(parameter_name, std::stoll(spelled));
+            try {
+                value_bindings.emplace(parameter_name, std::stoll(spelled));
+            } catch (const std::exception&) {
+                error(callee.location,
+                      "value template argument for '" + parameter_name +
+                          "' is out of range");
+                return {};
+            }
             continue;
         }
         const auto bound = template_argument_type(explicit_arguments[index]);
@@ -8893,9 +8895,6 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                       "' for operands of record type '" + record + "'");
             return int_type_;
         }
-        if (operation == ",") {
-            return right;
-        }
         // A bit-field operand contributes its width-promoted value type to
         // arithmetic, bitwise and shift typing, matching unary and argument
         // typing and the constant evaluator.
@@ -10260,21 +10259,45 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         return analyze_type_name(*expression.children.front());
     case AstKind::GenericSelection: {
+        if (expression.children.empty() || !expression.children.front()) {
+            return int_type_;
+        }
+        const auto control_type = analyze_expression(*expression.children.front());
         TypePtr result;
-        bool analyzed_control = false;
-        for (const auto& child : expression.children) {
-            if (!child || child->kind == AstKind::TypeName) {
+        TypePtr default_result;
+        bool has_default = false;
+        for (std::size_t index = 1; index < expression.children.size();) {
+            const AstNode* type_node = nullptr;
+            if (expression.children[index] &&
+                expression.children[index]->kind == AstKind::TypeName) {
+                type_node = expression.children[index].get();
+                ++index;
+            }
+            if (index >= expression.children.size()) {
+                break;
+            }
+            const auto* association = expression.children[index].get();
+            ++index;
+            const auto association_type =
+                association ? analyze_expression(*association) : nullptr;
+            if (type_node == nullptr) {
+                has_default = true;
+                default_result = association_type;
                 continue;
             }
-            if (!analyzed_control) {
-                static_cast<void>(analyze_expression(*child));
-                analyzed_control = true;
-                continue;
+            const auto wanted = analyze_type_name(*type_node);
+            if (control_type && wanted &&
+                same_declared_type(without_top_qualifiers(control_type),
+                                   without_top_qualifiers(wanted))) {
+                result = association_type;
             }
-            auto association = analyze_expression(*child);
-            if (!result) {
-                result = association;
-            }
+        }
+        if (!result) {
+            result = has_default ? default_result : nullptr;
+        }
+        if (!result && !has_default) {
+            error(expression.location,
+                  "no association in '_Generic' matches the controlling expression");
         }
         return result ? result : int_type_;
     }
