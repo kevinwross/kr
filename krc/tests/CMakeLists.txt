@@ -4014,7 +4014,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_puts
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=hello from puts"
-                    -DREJECT_MAP=rand
+                    -DREJECT_MAP=.text.rand
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
         add_test(NAME krc_run_kr216_nogc_puts
             COMMAND ${CMAKE_COMMAND}
