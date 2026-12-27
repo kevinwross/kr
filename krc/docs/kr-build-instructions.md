@@ -1,5 +1,15 @@
 # KR build instructions
 
+> **Imported pre-merge guide (T2/M-37).** This document describes the old
+> six-checkout family layout (`krcompiler`, `kr32`, `kr16`, `kr232`, `kr216`,
+> `krdbg`) and its family gate. It is kept as history. The merged tree builds
+> from the repository root with one preset set and the root `scripts/`; use the
+> root [`README.md`](../../README.md), [`AGENTS.md`](../../AGENTS.md) and
+> [`scripts/README.md`](../../scripts/README.md), and see
+> [`krc/scripts/README.md`](../scripts/README.md) for the audit of the imported
+> scripts. Where this guide and the root documents disagree, the root documents
+> win.
+
 How to build, test and install the KR family from a fresh session: the compiler
 (`krcompiler`), the four VM trees (`kr32`, `kr16`, `kr232`, `kr216`), and the
 debugger (`krdbg`), on Windows x64, Linux x64 under WSL, and Linux ARM64.

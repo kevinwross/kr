@@ -1,5 +1,16 @@
 # AGENTS.local.md
 
+> **Imported pre-merge record (T2/M-37).** This file was imported with the
+> compiler component from the pre-merge `krcompiler` repository. Its family
+> build guide (`docs/kr-build-instructions.md`), `scripts/gate-clean.ps1`,
+> `../kr232/scripts/check-family.ps1`, sibling-checkout mirror commands and
+> `implementation.md` instructions describe that layout, not the merged tree.
+> For the merged tree use the root [`AGENTS.md`](../AGENTS.md),
+> [`README.md`](../README.md), [`scripts/README.md`](../scripts/README.md) and
+> [`docs/README.md`](../docs/README.md). See
+> [`scripts/README.md`](scripts/README.md) for the audit of the imported gate
+> scripts.
+
 Loaded immediately after `AGENTS.md`, and never overwritten by `DevTemplate` sync. This file is the repository's own layer: everything that is true of *this* project and not of every project.
 
 Add entries here rather than editing the managed blocks in `AGENTS.md`; an edit inside a managed block is replaced on the next `--update` and will be lost.

@@ -8,6 +8,14 @@
 -->
 # AGENTS.md — KRCompiler
 
+> **Imported pre-merge record (T2/M-37).** This file and `AGENTS.local.md` were
+> imported with the compiler component from the pre-merge `krcompiler`
+> repository. They name that repository's presets, gate scripts, sibling
+> checkouts and tracker. For work in the merged tree, follow the root
+> [`AGENTS.md`](../AGENTS.md), [`README.md`](../README.md),
+> [`scripts/README.md`](../scripts/README.md) and
+> [`docs/README.md`](../docs/README.md); root documents and root `scripts/` win.
+
 KRCompiler is a retargetable C/C++ compiler for the KR-family virtual machines: a C11 and C++17 front end, typed-SSA IR, per-target backends (KR32 first, KR16 later), an object format, `krld` linker, runtime/libc, and a symbol/debug format — shipped as `krc`. Two different meanings of "target" live here and must not be confused: the **host** platforms that build and run the toolchain (Windows MSVC, Linux GCC/Clang) and the **VM targets** that compiled output runs on (KR32, KR16). `plan.md` is the design contract — §16's milestone gates, §4's data models, and the decision log in Appendix A are authoritative, and a decision changes only by an Appendix A entry plus an ADR for ABI/object/target/IR changes.
 
 `plan.md` is **approved** (2026-11-09); implementation proceeds under §18.2, and `src/` may be created starting M0. `implementation.md` is the live tracker.

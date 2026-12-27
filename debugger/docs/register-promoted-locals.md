@@ -657,15 +657,21 @@ fixed, and so the location consumer is proven without a producer.
 - Producer evidence (used in §6):
   `krc -S --target=kr232 -O1 file.c -o file.s`, then `krc -c` + `krld --entry=<fn>` +
   `krc --dump-symbols [--json] image.kr232`.
-- krcompiler gate: the repository gate in `krcompiler/docs/kr-build-instructions.md`
-  (its presets run the unit suite that holds `krc_debug_*`).
-- krdbg: `powershell -File scripts/build-debugger.ps1` then the `windows-msvc-kr232`
-  preset's CTest (`CMakePresets.json:35-49`, `:121-126`; tests registered at
-  `CMakeLists.txt:337-460`), including `krdbg_kr232_unit`,
-  `krdbg_kr232_variables_golden` and the fixture-drift test.
-- Add the new kr232 fixtures through `scripts/build-debugger.ps1`/`regenerate.ps1` and
-  the family gate (`../kr232/scripts/check-family.ps1 -Only krdbg`), not by a bare
-  `cmake` configure (`AGENTS.local.md`).
+- Compiler and family gate (merged tree): the root presets hold the unit suite that
+  carries `krc_debug_*`. Run `pwsh -File scripts/gate-windows.ps1` on Windows,
+  `bash scripts/gate-linux.sh` on Linux/WSL, or the x64 matrix
+  `pwsh -File scripts/gate-x64.ps1 -IncludeLinux` from the repository root; the gate
+  asserts the row counts in `scripts/row-counts.tsv` (see the root `README.md` and
+  `scripts/README.md`). The pre-merge `krcompiler` gate and
+  `../kr232/scripts/check-family.ps1` no longer exist in this layout; see
+  `krc/scripts/README.md`.
+- Debugger rows: `krdbg_kr232_unit`, `krdbg_kr232_variables_golden` and the
+  fixture-drift rows are registered by the root configure (for example
+  `ctest --preset windows-msvc-debug -R krdbg_kr232`); there is no separate
+  `scripts/build-debugger.ps1` in the merged tree.
+- Add or regenerate the new kr232 fixtures with the in-tree fixture tooling
+  (`debugger/tests/fixtures/kr232/regenerate.ps1`) and a normal root configure; do not
+  use the old `../kr232/scripts/check-family.ps1 -Only krdbg` family gate.
 
 ---
 

@@ -1,4 +1,6 @@
 <#
+# Imported pre-merge tooling (T2/M-37): maps tools onto the six sibling checkout
+# paths. Not the merged-tree entry point; see krc/scripts/README.md.
 .SYNOPSIS
     Copies the family's binaries into one directory, so they can sit on PATH.
 

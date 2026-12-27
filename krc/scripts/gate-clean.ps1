@@ -1,4 +1,7 @@
 <#
+# Imported pre-merge tooling (T2/M-37): hard-codes the six-checkout family layout
+# and /mnt/c/Users/*/repos/krcompiler. Superseded by the root
+# scripts/gate-x64.ps1; see krc/scripts/README.md.
 .SYNOPSIS
     One clean-snapshot gate: Windows and WSL Linux x64 from a committed tree, with
     the ARM64 BitWhiz step suspended by default and available with -IncludeArm64.

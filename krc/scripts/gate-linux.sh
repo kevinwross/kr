@@ -10,16 +10,23 @@
 # the first error, and the exit code says whether anything failed.
 #
 # Usage: scripts/gate-linux.sh [--preset <name>] [--skip-tests] [--sanitize]
+#                             [--in-place]
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 # J5: every gate asks the doctor first, so a missing tool fails before the first
-# compile with a sentence naming the tool and the repository.
-doctor_tool="${KRC_DOCTOR_TOOL:-$ROOT/../krcompiler/scripts/doctor.sh}"
+# compile with a sentence naming the tool and the repository. The doctor lives
+# beside this script in the same repository (the pre-merge sibling path
+# ../krcompiler/scripts/doctor.sh does not exist in the merged tree), and its
+# exit status is checked like gate-windows.ps1 does.
+doctor_tool="${KRC_DOCTOR_TOOL:-$ROOT/scripts/doctor.sh}"
 if [ -f "$doctor_tool" ]; then
-    sh "$doctor_tool" krcompiler
+    if ! sh "$doctor_tool" krcompiler; then
+        echo "gate-linux: doctor failed" >&2
+        exit 1
+    fi
 else
     echo "gate: no doctor at '$doctor_tool' (set KRC_DOCTOR_TOOL); continuing without one" >&2
 fi
@@ -79,6 +86,7 @@ while [ $# -gt 0 ]; do
         --preset) shift; PRESETS="${1:-}";;
         --skip-tests) SKIP_TESTS=1;;
         --sanitize) PRESETS="$PRESETS linux-sanitize";;
+        --in-place) ;;
         *) echo "unknown option: $1" >&2; exit 2;;
     esac
     shift

@@ -1,3 +1,6 @@
+# Imported pre-merge tooling (T2/M-37): this assumes the six-checkout family
+# layout and the old component presets. It is superseded by the root
+# scripts/gate-windows.ps1; see krc/scripts/README.md.
 # The krcompiler gate: every Windows configuration this host can reach.
 #
 # The repository's checks are presets, and AGENTS.local.md requires the matrix

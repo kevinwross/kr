@@ -47,10 +47,13 @@ form.
 
 ## Imported component documentation
 
-`krc/docs/` and `debugger/docs/` were imported with their components from the
-pre-merge repositories. Most of that material remains as reference and history:
-its paths, sibling checkouts and family-gate instructions describe the layout
-before the merge, not this tree. The current exceptions are
+`krc/docs/`, `krc/scripts/`, `krc/AGENTS.md`, `krc/AGENTS.local.md` and
+`debugger/docs/` were imported with their components from the pre-merge
+repositories. Most of that material remains as reference and history: its
+paths, sibling checkouts and family-gate instructions describe the layout
+before the merge, not this tree. The audit of the reviewed pre-merge gate
+scripts and the states of the files named by T2/M-37 is
+[`krc/scripts/README.md`](../krc/scripts/README.md). The current exceptions are
 `krc/docs/KrcKrldUserGuide.md`, `debugger/docs/KRDbgUserGuide.md`,
 `debugger/docs/dap.md` (the DAP endpoint) and the task owners those guides link
 (`projects.md`, `settings.md`, `toolchain.md`, `register-promoted-locals.md`).

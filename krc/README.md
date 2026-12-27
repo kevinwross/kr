@@ -54,9 +54,12 @@ cmake -S . -B build/linux-gcc-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DKRC_BUIL
 
 Other root presets: `windows-msvc-release`, `linux-gcc-release`, `linux-clang-debug`, and
 `linux-sanitize`. The Linux presets use Ninja and run inside WSL when the host is Windows.
-[docs/kr-build-instructions.md](docs/kr-build-instructions.md) is the family build and gate
-guide: presets, gate flags, install prefixes, the generated test images, and the clean-build
-procedure.
+The root [README.md](../README.md) and [scripts/README.md](../scripts/README.md) are the
+current build and gate guide. [docs/kr-build-instructions.md](docs/kr-build-instructions.md)
+is the imported pre-merge family guide, kept as history; [scripts/README.md](scripts/README.md)
+audits the imported pre-merge gate scripts. A standalone configure with tests on works, but
+registers no VM-backed executed rows and says so in a configure warning; use the merged root
+for those rows.
 
 ## Build outputs
 
@@ -100,7 +103,7 @@ krld path/to/file.kro ... -o path/to/image.kr32
 [docs/README.md](docs/README.md) is the index. Start with:
 
 - [docs/krc-user-manual.md](docs/krc-user-manual.md) — building and linking C and C++ programs.
-- [docs/kr-build-instructions.md](docs/kr-build-instructions.md) — configuring, building, and gating the family.
+- [docs/kr-build-instructions.md](docs/kr-build-instructions.md) — imported pre-merge family build/gate guide (historical; root docs are current).
 - [docs/tree.md](docs/tree.md) — the host/target boundary and the build output contract.
 - [docs/release-notes.md](docs/release-notes.md) — what v1.0 contains and what it does not.
 

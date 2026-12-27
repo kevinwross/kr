@@ -1,4 +1,7 @@
 <#
+# Imported pre-merge tooling (T2/M-37): its VM fallback looks in sibling kr32
+# build trees. Superseded by the root scripts/verify-release.ps1; see
+# krc/scripts/README.md.
 .SYNOPSIS
     Build, package, unpack and run a release, twice, and compare.
 
