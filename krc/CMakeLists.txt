@@ -95,22 +95,13 @@ if(KRC_BUILD_PATH_REMAP)
          "--root-map=${KRC_STAGE_SYSROOT}=${KRC_SYSROOT_TOKEN}")
 endif()
 
-# Executed tests need a KR32 VM. A copy kept in this tree is preferred over the
-# sibling checkout, because sibling agents rebuild and run their own binaries in
-# those directories, so a test that launches one there can be killed mid-run. The
-# copy lives in `vm/`, not under `build/`: `build/` is deleted for a clean gate and
-# the binaries are not reproducible from this tree, so a gate that removed them
-# would silently drop the executed tests while the suite stayed green. `build/vm/`
-# is read after `vm/` so a checkout that still keeps the copies there keeps
-# working. The lookup uses the host's executable suffix, so a Windows host picks up
-# `krc_kr32.exe` and a Linux host `krc_kr32`; both then run the executed tests
-# instead of leaving them unregistered. The sibling fallbacks are Windows builds
-# and are tried only there. An empty result still registers no run tests, which
-# keeps a host without a VM green.
 # The executed tests need a VM executable. In the merged tree the root sets
 # these to generator expressions for the in-tree targets; a standalone component
-# configure leaves them empty and registers no executed row. There is no
-# sibling-checkout fallback: the tree builds its own VMs.
+# configure leaves them empty and registers no VM-backed row. There is no
+# sibling-checkout fallback: the tree builds its own VMs. tests/CMakeLists.txt
+# with cmake/ExecutedRows.cmake counts every VM-guarded row, prints the
+# registered/skipped summary, and fails a merged-root or stale-path configure
+# that would silently shrink the suite (T3/M-38).
 set(KRC_KR32_VM "" CACHE FILEPATH "kr32 VM for the executed tests (set by the merged root)")
 set(KRC_KR216_VM "" CACHE FILEPATH "kr216 emulator for the executed tests (set by the merged root)")
 set(KRC_KR232_VM "" CACHE FILEPATH "kr232 emulator for the executed tests (set by the merged root)")
