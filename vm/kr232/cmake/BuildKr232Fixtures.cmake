@@ -172,3 +172,13 @@ compile("${OUT}/display_stdio.o" "${fixtures}/display-stdio.c" --far-calls)
 link("display-stdio.kr232" --entry=_start
      "${OUT}/display_stdio_crt0.o" "${OUT}/display_stdio.o"
      "${OUT}/display_stdio_libc.o" "${OUT}/display_stdio_fileio.o")
+
+# RT-02 runtime regression: 32-bit strtol/strtoul ERANGE and the sscanf
+# conversions (%i bases, 0x, widths, %o, %f, %[...]). Full runtime, far calls.
+compile("${OUT}/rt_convert_crt0.o" "${runtime}/crt0.s" --far-calls)
+compile("${OUT}/rt_convert_libc.o" "${runtime}/libc_full.c" --far-calls)
+compile("${OUT}/rt_convert_fileio.o" "${runtime}/fileio_full.s" --far-calls)
+compile("${OUT}/rt_convert.o" "${fixtures}/runtime-convert-scan.c" --far-calls)
+link("runtime-convert-scan.kr232" --entry=_start
+     "${OUT}/rt_convert_crt0.o" "${OUT}/rt_convert.o"
+     "${OUT}/rt_convert_libc.o" "${OUT}/rt_convert_fileio.o")

@@ -630,6 +630,13 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 --display-input Z --max-steps 2000000 --display null --dump display)
     set_tests_properties(kr232_vm_transcript PROPERTIES
         LABELS "unit" PASS_REGULAR_EXPRESSION "first=Z second=eof")
+    # RT-02: 32-bit strtol/strtoul ERANGE and the sscanf conversions. The
+    # fixture prints "convert scan ok" only when every case holds.
+    add_test(NAME kr232_runtime_convert_scan
+        COMMAND $<TARGET_FILE:kr232> vm ${KR232_FIXTURE_DIR}/runtime-convert-scan.kr232
+                --max-steps 4000000 --display null --dump display)
+    set_tests_properties(kr232_runtime_convert_scan PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "convert scan ok")
 
     # The presentation font scale (--display-font-scale): the standalone presenter
     # ships the krdbg DISPLAY default (130%), 100 is the native 8x16 cell, and a
@@ -752,6 +759,7 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-null.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-frameless.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-stdio.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-convert-scan.c"
             "${KR232_RUNTIME_DIR}/crt0_user.s"
             "${KR232_RUNTIME_DIR}/crt0.s"
             "${KR232_RUNTIME_DIR}/libc_full.c"

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <locale.h>
+#include <errno.h>
 #include <krc/display.h>
 
 /*
@@ -1272,75 +1273,57 @@ static int digit_value(char character) {
     return 99;
 }
 
-long strtol(const char *text, char **end, int base) {
+/*
+ * Parse an integer with strto*'s prefix rules into a 64-bit magnitude. The
+ * prefix is only consumed when a valid digit follows it, so "0x" alone reads
+ * as a zero digit and leaves the 'x' unconsumed. The caller applies the target
+ * width limit, sign, and ERANGE policy; `overflow` is set when the magnitude
+ * does not fit in 64 bits.
+ */
+static unsigned long long integer_parse(const char *text, char **end, int base,
+                                        int *negative, int *overflow,
+                                        int *invalid) {
     const char *cursor = text;
+    *negative = 0;
+    *overflow = 0;
+    *invalid = 0;
     while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' ||
-           *cursor == '\r') {
+           *cursor == '\r' || *cursor == '\v' || *cursor == '\f') {
         cursor++;
     }
-    int sign = 1;
     if (*cursor == '-') {
-        sign = -1;
+        *negative = 1;
         cursor++;
     } else if (*cursor == '+') {
         cursor++;
     }
-    if (base == 0) {
-        if (cursor[0] == '0' &&
-            (cursor[1] == 'x' || cursor[1] == 'X')) {
+    if (base == 0 || base == 16) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X') &&
+            digit_value(cursor[2]) < 16) {
             base = 16;
             cursor += 2;
-        } else if (cursor[0] == '0') {
-            base = 8;
-        } else {
-            base = 10;
+        } else if (base == 0) {
+            base = cursor[0] == '0' ? 8 : 10;
         }
-    } else if (base == 16 && cursor[0] == '0' &&
-               (cursor[1] == 'x' || cursor[1] == 'X')) {
-        cursor += 2;
     }
-    unsigned long value = 0;
+    if (base < 2 || base > 36) {
+        *invalid = 1;
+        if (end) {
+            *end = (char *)text;
+        }
+        return 0;
+    }
+    const unsigned long long maximum = 18446744073709551615ULL;
+    unsigned long long value = 0;
     int digits = 0;
     while (digit_value(*cursor) < base) {
-        value = value * (unsigned long)base +
-                (unsigned long)digit_value(*cursor);
-        cursor++;
-        digits++;
-    }
-    if (end) {
-        *end = (char *)(digits > 0 ? cursor : text);
-    }
-    return sign * (long)value;
-}
-
-unsigned long strtoul(const char *text, char **end, int base) {
-    const char *cursor = text;
-    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' ||
-           *cursor == '\r') {
-        cursor++;
-    }
-    if (*cursor == '+') {
-        cursor++;
-    }
-    if (base == 0) {
-        if (cursor[0] == '0' &&
-            (cursor[1] == 'x' || cursor[1] == 'X')) {
-            base = 16;
-            cursor += 2;
-        } else if (cursor[0] == '0') {
-            base = 8;
+        const unsigned int digit = (unsigned int)digit_value(*cursor);
+        if (value > (maximum - (unsigned long long)digit) /
+                        (unsigned long long)base) {
+            *overflow = 1;
         } else {
-            base = 10;
+            value = value * (unsigned long long)base + (unsigned long long)digit;
         }
-    } else if (base == 16 && cursor[0] == '0' &&
-               (cursor[1] == 'x' || cursor[1] == 'X')) {
-        cursor += 2;
-    }
-    unsigned long value = 0;
-    int digits = 0;
-    while (digit_value(*cursor) < base) {
-        value = value * (unsigned long)base +
-                (unsigned long)digit_value(*cursor);
         cursor++;
         digits++;
     }
@@ -1348,6 +1331,49 @@ unsigned long strtoul(const char *text, char **end, int base) {
         *end = (char *)(digits > 0 ? cursor : text);
     }
     return value;
+}
+
+long strtol(const char *text, char **end, int base) {
+    int negative = 0;
+    int overflow = 0;
+    int invalid = 0;
+    const unsigned long long value =
+        integer_parse(text, end, base, &negative, &overflow, &invalid);
+    if (invalid) {
+        errno = EINVAL;
+        return 0;
+    }
+    const unsigned long long limit =
+        negative ? 2147483648ULL : 2147483647ULL;
+    if (overflow || value > limit) {
+        errno = ERANGE;
+        return negative ? (-2147483647L - 1) : 2147483647L;
+    }
+    if (negative) {
+        if (value == 2147483648ULL) {
+            return -2147483647L - 1;
+        }
+        return -(long)value;
+    }
+    return (long)value;
+}
+
+unsigned long strtoul(const char *text, char **end, int base) {
+    int negative = 0;
+    int overflow = 0;
+    int invalid = 0;
+    const unsigned long long value =
+        integer_parse(text, end, base, &negative, &overflow, &invalid);
+    if (invalid) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (overflow || value > 4294967295ULL) {
+        errno = ERANGE;
+        return 4294967295UL;
+    }
+    const unsigned long result = (unsigned long)value;
+    return negative ? 0UL - result : result;
 }
 
 void srand(unsigned int seed) {
@@ -1994,41 +2020,75 @@ static void skip_space(const char **cursor) {
     }
 }
 
-static int scan_integer(const char **cursor, int base, long *value,
+/* Scan one integer conversion. `width` counts sign, prefix and digits, as the
+ * C field-width rule says. Base 0 detects 0x/0 prefixes and a leading zero;
+ * an explicit base 16 accepts 0x only when a hex digit follows it. */
+static int scan_integer(const char **cursor, int base, int width, long *value,
                         int *negative) {
     const char *text = *cursor;
     int sign = 1;
-    if (*text == '-') {
-        sign = -1;
-        text++;
-    } else if (*text == '+') {
-        text++;
+    int used = 0;
+    if (width == 0 || used < width) {
+        if (*text == '-') {
+            sign = -1;
+            text++;
+            used++;
+        } else if (*text == '+') {
+            text++;
+            used++;
+        }
+    }
+    if (base == 0 || base == 16) {
+        if ((width == 0 || used + 2 <= width) && text[0] == '0' &&
+            (text[1] == 'x' || text[1] == 'X') && digit_value(text[2]) < 16) {
+            base = 16;
+            text += 2;
+            used += 2;
+        } else if (base == 0) {
+            base = text[0] == '0' ? 8 : 10;
+        }
     }
     long result = 0;
     int digits = 0;
-    for (;;) {
-        const char character = *text;
-        int digit = -1;
-        if (character >= '0' && character <= '9') {
-            digit = character - '0';
-        } else if (character >= 'a' && character <= 'f') {
-            digit = character - 'a' + 10;
-        } else if (character >= 'A' && character <= 'F') {
-            digit = character - 'A' + 10;
-        }
+    while (width == 0 || used < width) {
+        const int digit = digit_value(*text);
         if (digit < 0 || digit >= base) {
             break;
         }
         result = result * base + digit;
-        digits++;
         text++;
+        used++;
+        digits++;
     }
     if (digits == 0) {
         return 0;
     }
     *cursor = text;
-    *value = result * sign;
+    *value = sign * result;
     *negative = sign < 0;
+    return 1;
+}
+
+static int scan_float(const char **cursor, int width, double *value) {
+    char buffer[512];
+    const char *text = *cursor;
+    int limit = width == 0 ? (int)sizeof(buffer) - 1 : width;
+    if (limit > (int)sizeof(buffer) - 1) {
+        limit = (int)sizeof(buffer) - 1;
+    }
+    int length = 0;
+    while (length < limit && text[length] != 0) {
+        buffer[length] = text[length];
+        length++;
+    }
+    buffer[length] = 0;
+    char *end = 0;
+    const double result = strtod(buffer, &end);
+    if (end == buffer) {
+        return 0;
+    }
+    *cursor = text + (end - buffer);
+    *value = result;
     return 1;
 }
 
@@ -2060,13 +2120,34 @@ static int scan_text(const char *input, const char *format,
         }
         int width = 0;
         while (*format >= '0' && *format <= '9') {
-            width = width * 10 + (*format - '0');
+            if (width < 1000000) {
+                width = width * 10 + (*format - '0');
+            }
             format++;
         }
-        int long_modifier = 0;
-        if (*format == 'l') {
-            long_modifier = 1;
+        int length = 0; /* 0 none, 1 h, 2 hh, 3 l, 4 ll, 5 z/j/t, 6 L */
+        if (*format == 'h') {
             format++;
+            if (*format == 'h') {
+                format++;
+                length = 2;
+            } else {
+                length = 1;
+            }
+        } else if (*format == 'l') {
+            format++;
+            if (*format == 'l') {
+                format++;
+                length = 4;
+            } else {
+                length = 3;
+            }
+        } else if (*format == 'z' || *format == 'j' || *format == 't') {
+            format++;
+            length = 5;
+        } else if (*format == 'L') {
+            format++;
+            length = 6;
         }
         const char conversion = *format;
         if (conversion == '%') {
@@ -2082,23 +2163,44 @@ static int scan_text(const char *input, const char *format,
         }
         format++;
         if (conversion == 'd' || conversion == 'i' || conversion == 'u' ||
-            conversion == 'x') {
+            conversion == 'x' || conversion == 'X' || conversion == 'o') {
             skip_space(&cursor);
-            const int base = conversion == 'x' ? 16
-                              : conversion == 'i' ? 10
+            const int base = conversion == 'x' || conversion == 'X' ? 16
+                              : conversion == 'o' ? 8
+                              : conversion == 'i' ? 0
                                                   : 10;
             long value = 0;
             int negative = 0;
-            if (!scan_integer(&cursor, base, &value, &negative)) {
+            if (!scan_integer(&cursor, base, width, &value, &negative)) {
                 break;
             }
             if (!suppress) {
-                if (long_modifier) {
+                if (length == 1) {
+                    *va_arg(arguments, short *) = (short)value;
+                } else if (length == 2) {
+                    *va_arg(arguments, signed char *) = (signed char)value;
+                } else if (length >= 3) {
                     *va_arg(arguments, long *) = value;
-                } else if (conversion == 'u' || conversion == 'x') {
+                } else if (conversion == 'u' || conversion == 'x' ||
+                           conversion == 'X' || conversion == 'o') {
                     *va_arg(arguments, unsigned int *) = (unsigned int)value;
                 } else {
                     *va_arg(arguments, int *) = (int)value;
+                }
+                assigned++;
+            }
+        } else if (conversion == 'f' || conversion == 'e' || conversion == 'g' ||
+                   conversion == 'E' || conversion == 'G') {
+            skip_space(&cursor);
+            double value = 0.0;
+            if (!scan_float(&cursor, width, &value)) {
+                break;
+            }
+            if (!suppress) {
+                if (length >= 3) {
+                    *va_arg(arguments, double *) = value;
+                } else {
+                    *va_arg(arguments, float *) = (float)value;
                 }
                 assigned++;
             }
@@ -2124,16 +2226,69 @@ static int scan_text(const char *input, const char *format,
         } else if (conversion == 'c') {
             const int count = width == 0 ? 1 : width;
             char *destination = suppress ? 0 : va_arg(arguments, char *);
-            for (int index = 0; index < count; index++) {
-                if (*cursor == 0) {
+            int copied = 0;
+            while (copied < count && cursor[copied] != 0) {
+                copied++;
+            }
+            if (copied < count) {
+                break;
+            }
+            if (destination) {
+                for (int index = 0; index < count; index++) {
+                    destination[index] = cursor[index];
+                }
+                assigned++;
+            }
+            cursor += count;
+        } else if (conversion == '[') {
+            unsigned char set[256];
+            for (int index = 0; index < 256; index++) {
+                set[index] = 0;
+            }
+            int negate = 0;
+            if (*format == '^') {
+                negate = 1;
+                format++;
+            }
+            int first = 1;
+            while (*format != 0 && (*format != ']' || first)) {
+                unsigned char low = (unsigned char)*format;
+                first = 0;
+                if (format[1] == '-' && format[2] != 0 && format[2] != ']') {
+                    unsigned char high = (unsigned char)format[2];
+                    if (high >= low) {
+                        for (int value = low; value <= high; value++) {
+                            set[value] = 1;
+                        }
+                    }
+                    format += 3;
+                } else {
+                    set[low] = 1;
+                    format++;
+                }
+            }
+            if (*format != ']') {
+                break;
+            }
+            format++;
+            char *destination = suppress ? 0 : va_arg(arguments, char *);
+            int copied = 0;
+            while (*cursor != 0 && (width == 0 || copied < width)) {
+                const int member = set[(unsigned char)*cursor] != 0;
+                if ((negate && member) || (!negate && !member)) {
                     break;
                 }
                 if (destination) {
-                    destination[index] = *cursor;
+                    destination[copied] = *cursor;
                 }
+                copied++;
                 cursor++;
             }
+            if (copied == 0) {
+                break;
+            }
             if (destination) {
+                destination[copied] = 0;
                 assigned++;
             }
         } else {
@@ -2202,15 +2357,50 @@ long labs(long value) {
 }
 
 long long atoll(const char *text) {
-    return (long long)atol(text);
+    return strtoll(text, 0, 10);
 }
 
 long long strtoll(const char *text, char **end, int base) {
-    return (long long)strtol(text, end, base);
+    int negative = 0;
+    int overflow = 0;
+    int invalid = 0;
+    const unsigned long long value =
+        integer_parse(text, end, base, &negative, &overflow, &invalid);
+    if (invalid) {
+        errno = EINVAL;
+        return 0;
+    }
+    const unsigned long long limit =
+        negative ? 9223372036854775808ULL : 9223372036854775807ULL;
+    if (overflow || value > limit) {
+        errno = ERANGE;
+        return negative ? (-9223372036854775807LL - 1)
+                        : 9223372036854775807LL;
+    }
+    if (negative) {
+        if (value == 9223372036854775808ULL) {
+            return -9223372036854775807LL - 1;
+        }
+        return -(long long)value;
+    }
+    return (long long)value;
 }
 
 unsigned long long strtoull(const char *text, char **end, int base) {
-    return (unsigned long long)strtoul(text, end, base);
+    int negative = 0;
+    int overflow = 0;
+    int invalid = 0;
+    const unsigned long long value =
+        integer_parse(text, end, base, &negative, &overflow, &invalid);
+    if (invalid) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (overflow) {
+        errno = ERANGE;
+        return 18446744073709551615ULL;
+    }
+    return negative ? 0ULL - value : value;
 }
 
 void _Exit(int status) {

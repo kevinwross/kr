@@ -107,6 +107,7 @@ kr32_add_test_image(display_debug_errors ${PROJECT_SOURCE_DIR}/tests/fixtures/di
 kr32_add_test_image(display_debug_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_debug_input.c FALSE)
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
 kr32_add_test_image(exit_code_300 ${PROJECT_SOURCE_DIR}/tests/fixtures/exit_code_300.c FALSE)
+kr32_add_test_image(runtime_convert_scan ${PROJECT_SOURCE_DIR}/tests/fixtures/runtime_convert_scan.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
@@ -131,6 +132,15 @@ add_test(NAME kr32_run_c_hello
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --display null)
 set_tests_properties(kr32_run_c_hello PROPERTIES
     PASS_REGULAR_EXPRESSION "Hello, KR32!")
+
+# RT-02: 64-bit atoll/strtoll/strtoull, ERANGE on strtol/strtoul, and the
+# sscanf %i/%x/width/%o/%f/%[...] conversions. The fixture returns a failure code
+# and prints "convert scan ok" only when every case holds.
+add_test(NAME kr32_runtime_convert_scan
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/runtime_convert_scan.kr32
+            --display null --max-steps 20000000 --dump display)
+set_tests_properties(kr32_runtime_convert_scan PROPERTIES
+    PASS_REGULAR_EXPRESSION "convert scan ok")
 
 
 # The presentation font scale (--display-font-scale): the standalone presenter
