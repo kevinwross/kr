@@ -2681,3 +2681,84 @@ TEST_CASE("Sema accepts new expressions of class template instances") {
                             "int main() { return make() != 0; }\n")
                     .had_errors);
 }
+
+TEST_CASE("declarator pointer qualifiers and trailing return types are preserved") {
+    // M-05: `int * const p` lost its const and `auto f() -> T` discarded T.
+    CHECK(analyze_cpp("int main() { int x = 0; int * const p = &x; p = 0; return 0; }\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { int x = 0; int * const p = &x; *p = 1; return *p; }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { int x = 0; int * volatile p = &x; p = 0; return 0; }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("auto f() -> double { return 1.5; }\n"
+                            "int main() { double d = f(); return d > 0 ? 0 : 1; }\n")
+                    .had_errors);
+    // The trailing type is the function's return type, not a discarded token:
+    // returning an integer from an int* function must be diagnosed.
+    CHECK(analyze_cpp("auto f() -> int* { return 1; }\n"
+                      "int main() { return 0; }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema supports unary left and binary fold expressions") {
+    // M-06: only unary right folds were recognized; `(... + pack)` and
+    // `(init + ... + pack)` misparsed into errors.
+    const auto valid = R"SRC(
+template <typename... Ts>
+int left_sum(Ts... values) { return (... + values); }
+template <typename... Ts>
+int binary_sum(Ts... values) { return (0 + ... + values); }
+template <typename... Ts>
+int binary_right_sum(Ts... values) { return (values + ... + 0); }
+int use() {
+    return left_sum(1, 2, 3) + binary_sum(1, 2, 3) +
+           binary_right_sum(1, 2, 3);
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(valid).had_errors);
+}
+
+TEST_CASE("Sema diagnoses non-void functions that fall off the end") {
+    // F4 residual: a non-void C++ function whose body can flow off the end is
+    // ill-formed. Conservative: switches/loops/try stay accepted rather than
+    // risking a false positive, and main keeps its implicit return 0.
+    CHECK(analyze_cpp("int f(int c) { if (c) return 1; }\n").had_errors);
+    CHECK(analyze_cpp("int f() { int x = 0; x++; }\n").had_errors);
+    CHECK_FALSE(analyze_cpp("int f(int c) { if (c) return 1; else return 2; }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("int f() { switch (1) { default: return 1; } }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { }\n").had_errors);
+    CHECK_FALSE(analyze_cpp("void f() { }\n").had_errors);
+    // C permits falling off a non-void function; keep accepting it there.
+    CHECK_FALSE(analyze("int f(void) { }\n").had_errors);
+}
+
+TEST_CASE("Sema types no-return lambdas void and honors lambda trailing returns") {
+    // M-07 / DGX Medium: lambdas with no return were typed int, and a trailing
+    // return type on a lambda was not parsed or applied.
+    CHECK_FALSE(analyze_cpp("int main() { auto f = []() { }; f(); return 0; }\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { auto f = []() -> double { return 1.5; }; "
+                            "double d = f(); return d > 0 ? 0 : 1; }\n")
+                    .had_errors);
+    CHECK(analyze_cpp("int main() { auto f = []() -> int* { return 1; }; return 0; }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema rejects signed overflow and out-of-range shifts in constant expressions") {
+    // M-14 / DGX Low: signed overflow folded silently and host UB was reachable
+    // from constant expressions.
+    CHECK(analyze_cpp("constexpr int x = 2147483647 + 1; int main() { return x; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr long long x = 9223372036854775807LL + 1;\n"
+                      "int main() { return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int x = 1 << 40; int main() { return x; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int x = 2147483647 * 2; int main() { return x; }\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("constexpr int x = 2147483646 + 1;\n"
+                            "int main() { return x == 2147483647 ? 0 : 1; }\n")
+                    .had_errors);
+}

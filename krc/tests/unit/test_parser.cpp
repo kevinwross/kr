@@ -329,3 +329,17 @@ TEST_CASE("parser recovery does not consume the token after a terminator") {
     }
     CHECK(found_good);
 }
+
+TEST_CASE("adjacent string literals keep a wide prefix and reject mixed prefixes") {
+    // DGX Medium: mixed-prefix concatenation dropped the wide prefix when the
+    // ordinary literal came first.
+    const auto result = parse_cpp("const char* s = \"a\" L\"b\";\n");
+    CHECK_FALSE(result.had_errors);
+    REQUIRE(result.root);
+    std::ostringstream out;
+    krc::frontend::dump_ast(*result.root, out);
+    CHECK(out.str().find("StringLiteral 'L\"ab\"'") != std::string::npos);
+
+    const auto mixed = parse_cpp("const char* s = L\"a\" u\"b\";\n");
+    CHECK(mixed.had_errors);
+}

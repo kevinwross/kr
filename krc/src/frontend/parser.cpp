@@ -1151,23 +1151,27 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
     }
     NestingGuard declarator_guard{declarator_depth_};
     int pointer_count = 0;
-    // One entry per `*`, in source order. Only `_Atomic` is recorded: it names
-    // the pointer object itself (`int * _Atomic p`), so dropping it made the
-    // qualifier vanish before Sema could see it.
-    std::vector<bool> pointer_atomic;
+    // One entry per `*`, in source order: the qualifiers after `*` name the
+    // pointer object itself (`int * const p`, `int * _Atomic p`), so they must
+    // travel to Sema rather than being discarded.
+    std::vector<std::vector<std::string>> pointer_labels;
     bool is_reference = false;
     bool is_rvalue_reference = false;
     while (match("*")) {
         ++pointer_count;
-        bool atomic_pointer = false;
+        std::vector<std::string> labels;
         while (check("const") || check("volatile") || check("restrict") || check("_Atomic") ||
                check("__restrict")) {
             if (check("_Atomic")) {
-                atomic_pointer = true;
+                labels.emplace_back("_Atomic");
+            } else if (check("const")) {
+                labels.emplace_back("const");
+            } else if (check("volatile")) {
+                labels.emplace_back("volatile");
             }
             ++position_;
         }
-        pointer_atomic.push_back(atomic_pointer);
+        pointer_labels.push_back(std::move(labels));
     }
     if (match("&")) {
         is_reference = true;
@@ -1402,7 +1406,11 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
                 function->labels.emplace_back("prototype");
             }
             if (cxx_mode_ && match("->")) {
-                static_cast<void>(parse_type_name());
+                auto trailing = parse_type_name();
+                if (trailing) {
+                    function->labels.emplace_back("trailing-return");
+                    function->children.push_back(std::move(trailing));
+                }
             }
             direct = std::move(function);
             continue;
@@ -1452,8 +1460,10 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
     }
     for (int index = pointer_count - 1; index >= 0; --index) {
         auto pointer = make_ast(AstKind::PointerDeclarator, direct->location);
-        if (pointer_atomic[static_cast<std::size_t>(index)]) {
-            pointer->labels.emplace_back("_Atomic");
+        if (static_cast<std::size_t>(index) < pointer_labels.size()) {
+            for (const auto& label : pointer_labels[static_cast<std::size_t>(index)]) {
+                pointer->labels.push_back(label);
+            }
         }
         pointer->children.push_back(std::move(direct));
         direct = std::move(pointer);
@@ -2707,7 +2717,19 @@ std::unique_ptr<AstNode> Parser::parse_binary_expression(int minimum_precedence)
         if (cxx_mode_ && check("...")) {
             ++position_;
             auto node = make_ast(AstKind::FoldExpression, location, operation);
-            node->children.push_back(std::move(left));
+            if (check(operation)) {
+                // Binary fold: `(init op ... op pack)` or `(pack op ... op init)`.
+                ++position_;
+                auto right = parse_binary_expression(operation_precedence + 1);
+                node->labels.push_back("binary-fold");
+                node->children.push_back(std::move(left));
+                if (right) {
+                    node->children.push_back(std::move(right));
+                }
+            } else {
+                // Unary right fold: `(pack op ...)`.
+                node->children.push_back(std::move(left));
+            }
             return node;
         }
         auto right = parse_binary_expression(operation_precedence + 1);
@@ -3122,6 +3144,13 @@ std::unique_ptr<AstNode> Parser::parse_lambda_expression() {
     if (check("mutable")) {
         ++position_;
     }
+    if (cxx_mode_ && match("->")) {
+        auto trailing = parse_type_name();
+        if (trailing) {
+            declarator->labels.push_back("trailing-return");
+            declarator->children.push_back(std::move(trailing));
+        }
+    }
     node->children.push_back(std::move(declarator));
     node->children.push_back(parse_function_body(*node->children.back()));
     for (auto& capture : init_captures) {
@@ -3375,10 +3404,33 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
         while (peek().kind == TokenKind::String) {
             const auto raw = peek().text;
             const auto quote = raw.find('"');
+            const auto token_prefix =
+                quote == std::string::npos ? std::string{} : raw.substr(0, quote);
             if (quote != std::string::npos) {
                 if (first) {
-                    prefix = raw.substr(0, quote);
+                    prefix = token_prefix;
                     first = false;
+                } else if (cxx_mode_) {
+                    const auto base_prefix = [](const std::string& spelling) {
+                        if (spelling == "u8") {
+                            return std::string("u8");
+                        }
+                        if (spelling == "u" || spelling == "U" ||
+                            spelling == "L") {
+                            return spelling;
+                        }
+                        return std::string{};
+                    };
+                    const auto current_base = base_prefix(prefix);
+                    const auto token_base = base_prefix(token_prefix);
+                    if (current_base.empty()) {
+                        // An ordinary literal beside a prefixed one takes the
+                        // prefix: "a" L"b" is wide, not narrow.
+                        prefix = token_prefix;
+                    } else if (!token_base.empty() &&
+                               current_base != token_base) {
+                        error(peek(), "incompatible string literal prefixes");
+                    }
                 }
                 auto body = raw.substr(quote + 1);
                 if (!body.empty() && body.back() == '"') {
@@ -3527,6 +3579,29 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
     }
 
     if (match("(")) {
+        if (cxx_mode_ && check("...")) {
+            // Unary left fold: `(... op pack)`.
+            const auto fold_location = peek().location;
+            ++position_;
+            if (peek().kind == TokenKind::Punctuator && precedence(peek().text) > 0) {
+                const auto operation = peek().text;
+                ++position_;
+                auto operand = parse_unary_expression();
+                expect(")", "after unary left fold expression");
+                auto node = make_ast(AstKind::FoldExpression, fold_location, operation);
+                node->labels.push_back("left-fold");
+                if (operand) {
+                    node->children.push_back(std::move(operand));
+                }
+                return node;
+            }
+            error(peek(), "expected operator after '...' in fold expression");
+            while (!check(")") && !at_end()) {
+                ++position_;
+            }
+            expect(")", "after fold expression");
+            return make_ast(AstKind::IntegerLiteral, fold_location, "0");
+        }
         auto expression = parse_expression();
         expect(")", "after parenthesized expression");
         return expression;

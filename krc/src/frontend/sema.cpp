@@ -39,6 +39,45 @@ double round_to_float_width(double value, std::uint32_t bits) {
     return value;
 }
 
+long long signed_min_value(unsigned bits) {
+    return bits >= 64 ? std::numeric_limits<long long>::min()
+                      : -(1LL << (bits - 1));
+}
+
+long long signed_max_value(unsigned bits) {
+    return bits >= 64 ? std::numeric_limits<long long>::max()
+                      : (1LL << (bits - 1)) - 1;
+}
+
+// Signed arithmetic in the constant evaluator runs in the unsigned domain so
+// host signed overflow is never exercised; the caller decides whether the
+// mathematical result fits the expression's target type.
+bool checked_signed_add(long long left, long long right, long long& result) {
+    const auto bits = static_cast<unsigned long long>(left) +
+                      static_cast<unsigned long long>(right);
+    result = static_cast<long long>(bits);
+    return !(((left >= 0) == (right >= 0)) && ((result >= 0) != (left >= 0)));
+}
+
+bool checked_signed_sub(long long left, long long right, long long& result) {
+    const auto bits = static_cast<unsigned long long>(left) -
+                      static_cast<unsigned long long>(right);
+    result = static_cast<long long>(bits);
+    return !(((left >= 0) != (right >= 0)) && ((result >= 0) != (left >= 0)));
+}
+
+bool checked_signed_mul(long long left, long long right, long long& result) {
+    const long long minimum = std::numeric_limits<long long>::min();
+    if ((left == -1 && right == minimum) ||
+        (right == -1 && left == minimum)) {
+        return false;
+    }
+    result = static_cast<long long>(
+        static_cast<unsigned long long>(left) *
+        static_cast<unsigned long long>(right));
+    return left == 0 || right == 0 || result / left == right;
+}
+
 bool is_declarator_kind(AstKind kind) {
     return kind == AstKind::Declarator || kind == AstKind::PointerDeclarator ||
            kind == AstKind::ReferenceDeclarator ||
@@ -210,6 +249,79 @@ struct DepthGuard {
     explicit DepthGuard(int& value) : depth(value) { ++depth; }
     ~DepthGuard() { --depth; }
 };
+
+enum class StatementFlow {
+    FallsThrough,
+    Returns,
+    Unknown,
+};
+
+// A deliberately conservative end-of-body reachability check for C++. Only
+// shapes whose flow is unambiguous are classified; switches, loops and
+// try/catch stay Unknown so a valid function is never rejected. `if constexpr`
+// also stays Unknown (the selected branch is not known here).
+StatementFlow statement_flow(const AstNode& statement) {
+    switch (statement.kind) {
+    case AstKind::ReturnStatement:
+    case AstKind::ThrowStatement:
+        return StatementFlow::Returns;
+    case AstKind::CompoundStatement: {
+        for (auto child = statement.children.rbegin();
+             child != statement.children.rend(); ++child) {
+            if (*child) {
+                return statement_flow(**child);
+            }
+        }
+        return StatementFlow::FallsThrough;
+    }
+    case AstKind::LabelStatement:
+        if (!statement.children.empty() && statement.children.front()) {
+            return statement_flow(*statement.children.front());
+        }
+        return StatementFlow::FallsThrough;
+    case AstKind::IfStatement: {
+        if (std::find(statement.labels.begin(), statement.labels.end(),
+                      "constexpr") != statement.labels.end()) {
+            return StatementFlow::Unknown;
+        }
+        if (statement.children.size() < 3 || !statement.children[2]) {
+            return StatementFlow::FallsThrough;
+        }
+        const auto when_true =
+            statement.children[1] ? statement_flow(*statement.children[1])
+                                  : StatementFlow::FallsThrough;
+        const auto when_false = statement_flow(*statement.children[2]);
+        if (when_true == StatementFlow::Returns &&
+            when_false == StatementFlow::Returns) {
+            return StatementFlow::Returns;
+        }
+        if (when_true == StatementFlow::Unknown ||
+            when_false == StatementFlow::Unknown) {
+            return StatementFlow::Unknown;
+        }
+        return StatementFlow::FallsThrough;
+    }
+    case AstKind::ExpressionStatement:
+        if (!statement.children.empty() && statement.children.front() &&
+            statement.children.front()->kind == AstKind::CallExpression &&
+            !statement.children.front()->children.empty() &&
+            statement.children.front()->children.front() &&
+            statement.children.front()->children.front()->text ==
+                "__builtin_unreachable") {
+            return StatementFlow::Returns;
+        }
+        return StatementFlow::FallsThrough;
+    case AstKind::Declaration:
+    case AstKind::DeclarationStatement:
+    case AstKind::NullStatement:
+    case AstKind::StaticAssertDeclaration:
+    case AstKind::CaseStatement:
+    case AstKind::DefaultStatement:
+        return StatementFlow::FallsThrough;
+    default:
+        return StatementFlow::Unknown;
+    }
+}
 
 }  // namespace
 
@@ -2013,6 +2125,16 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
                     type = qualify(std::move(type), false, false, true);
                 }
             }
+            const bool pointer_const =
+                std::find(node.labels.begin(), node.labels.end(), "const") !=
+                node.labels.end();
+            const bool pointer_volatile =
+                std::find(node.labels.begin(), node.labels.end(), "volatile") !=
+                node.labels.end();
+            if (pointer_const || pointer_volatile) {
+                type = qualify(std::move(type), pointer_const, pointer_volatile,
+                               false);
+            }
             break;
         }
         case AstKind::ReferenceDeclarator: {
@@ -2045,6 +2167,18 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
             break;
         }
         case AstKind::FunctionDeclarator: {
+            if (std::find(node.labels.begin(), node.labels.end(),
+                          "trailing-return") != node.labels.end()) {
+                for (std::size_t index = 1; index < node.children.size(); ++index) {
+                    const auto* child = node.children[index].get();
+                    if (child && child->kind == AstKind::TypeName) {
+                        if (auto trailing = analyze_type_name(*child)) {
+                            type = std::move(trailing);
+                        }
+                        break;
+                    }
+                }
+            }
             std::vector<TypePtr> parameters;
             bool variadic = false;
             bool has_prototype = false;
@@ -4869,40 +5003,81 @@ void fold_over_pack(AstNode& node, const std::string& name, std::size_t arity,
             index == 0 ? name : name + std::to_string(index);
         return identifier;
     };
-    if (arity == 0) {
-        node.kind = AstKind::IntegerLiteral;
-        node.text = "0";
-        node.children.clear();
-        return;
+    const auto has_label = [&](std::string_view label) {
+        return std::find(node.labels.begin(), node.labels.end(), label) !=
+               node.labels.end();
+    };
+    const bool binary = has_label("binary-fold");
+    const bool left_unary = has_label("left-fold");
+    const bool pack_on_right =
+        binary && node.children.size() > 1 && node.children[1] &&
+        node.children[1]->text == name;
+    const bool pack_on_left =
+        binary && !node.children.empty() && node.children[0] &&
+        node.children[0]->text == name;
+    std::unique_ptr<AstNode> init;
+    if (pack_on_right) {
+        init = std::move(node.children[0]);
+    } else if (pack_on_left) {
+        init = std::move(node.children[1]);
     }
-    if (arity == 1) {
-        node.kind = AstKind::Identifier;
-        node.text = name;
-        node.children.clear();
-        return;
-    }
-    auto left = std::make_unique<AstNode>();
-    left->kind = AstKind::BinaryExpression;
-    left->location = node.location;
-    left->text = operation;
-    left->children.push_back(element(0));
-    left->children.push_back(element(1));
-    for (std::size_t index = 2; index < arity; ++index) {
+    const auto combine = [&](std::unique_ptr<AstNode> left,
+                             std::unique_ptr<AstNode> right) {
         auto combined = std::make_unique<AstNode>();
         combined->kind = AstKind::BinaryExpression;
         combined->location = node.location;
         combined->text = operation;
         combined->children.push_back(std::move(left));
-        combined->children.push_back(element(index));
-        left = std::move(combined);
+        combined->children.push_back(std::move(right));
+        return combined;
+    };
+    const auto identity = [&]() {
+        auto value = std::make_unique<AstNode>();
+        value->kind = AstKind::IntegerLiteral;
+        value->location = node.location;
+        value->text =
+            operation == "*" || operation == "&&" || operation == "&" ? "1" : "0";
+        return value;
+    };
+    std::unique_ptr<AstNode> result;
+    if (binary) {
+        // Binary left fold `(init op ... op pack)` is left-associative;
+        // binary right fold `(pack op ... op init)` is right-associative.
+        result = std::move(init);
+        if (pack_on_right) {
+            for (std::size_t index = 0; index < arity; ++index) {
+                result = combine(std::move(result), element(index));
+            }
+        } else if (pack_on_left) {
+            for (std::size_t index = arity; index-- > 0;) {
+                result = combine(element(index), std::move(result));
+            }
+        }
+    } else if (left_unary) {
+        if (arity == 0) {
+            result = identity();
+        } else {
+            result = element(0);
+            for (std::size_t index = 1; index < arity; ++index) {
+                result = combine(std::move(result), element(index));
+            }
+        }
+    } else {
+        // Unary right fold `(pack op ...)` is right-associative.
+        if (arity == 0) {
+            result = identity();
+        } else {
+            result = element(arity - 1);
+            for (std::size_t index = arity - 1; index-- > 0;) {
+                result = combine(element(index), std::move(result));
+            }
+        }
     }
-    auto first = std::move(left->children[0]);
-    auto second = std::move(left->children[1]);
-    node.children.clear();
-    node.kind = AstKind::BinaryExpression;
-    node.text = operation;
-    node.children.push_back(std::move(first));
-    node.children.push_back(std::move(second));
+    node.labels.clear();
+    node.kind = result->kind;
+    node.text = result->text;
+    node.location = result->location;
+    node.children = std::move(result->children);
 }
 
 }  // namespace
@@ -5364,11 +5539,22 @@ std::string Sema::instantiate_template_call(
             const auto rewrite = [](AstNode& node, const std::string& name,
                                     std::size_t arity,
                                     const auto& self) -> void {
-                if (node.kind == AstKind::FoldExpression &&
-                    !node.children.empty() && node.children.front() &&
-                    node.children.front()->text == name) {
-                    fold_over_pack(node, name, arity, node.text);
-                    return;
+                if (node.kind == AstKind::FoldExpression && !node.children.empty()) {
+                    const bool binary =
+                        std::find(node.labels.begin(), node.labels.end(),
+                                  "binary-fold") != node.labels.end();
+                    const bool pack_on_right =
+                        binary && node.children.size() > 1 && node.children[1] &&
+                        node.children[1]->text == name;
+                    const bool pack_on_left =
+                        binary && node.children[0] && node.children[0]->text == name;
+                    const bool unary_pack =
+                        !binary && node.children[0] &&
+                        node.children[0]->text == name;
+                    if (pack_on_right || pack_on_left || unary_pack) {
+                        fold_over_pack(node, name, arity, node.text);
+                        return;
+                    }
                 }
                 // `f(pack...)` forwards the pack as that many arguments. The
                 // signature expansion named the parameters `name`, `name1`, ...,
@@ -5597,6 +5783,11 @@ void Sema::analyze_declaration(const AstNode& declaration) {
                 (type && (type->kind == TypeKind::Record ||
                           type->kind == TypeKind::Array))) {
                 evaluated = evaluate_initializer_value(type, init_value, constant);
+            }
+            if (!evaluated && kind == SymbolKind::Variable) {
+                error(declarator->location,
+                      "constexpr variable '" + name +
+                          "' must be initialized by a constant expression");
             }
             if (evaluated && (!type || convert_constant_value(constant, type))) {
                 if (constant.is_array) {
@@ -5948,7 +6139,8 @@ void Sema::analyze_function_definition(const AstNode& definition) {
     const bool saved_auto_return = auto_return_active_;
     auto_return_active_ =
         std::find(specifiers->labels.begin(), specifiers->labels.end(), "auto") !=
-        specifiers->labels.end();
+            specifiers->labels.end() &&
+        !declarator_has_label(*declarator, "trailing-return");
     auto_return_type_ = nullptr;
     // A template pattern whose body depends on a value parameter cannot be
     // analysed: std::array<T, N> is not a record until N is bound, so the
@@ -6022,7 +6214,8 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
     if (definition.children.size() > 0 && definition.children[0]) {
         const auto& labels = definition.children[0]->labels;
         auto_return =
-            std::find(labels.begin(), labels.end(), "auto") != labels.end();
+            std::find(labels.begin(), labels.end(), "auto") != labels.end() &&
+            !declarator_has_label(*declarator, "trailing-return");
         if (!declared_function_type) {
             bool is_typedef = false;
             bool is_extern = false;
@@ -6086,6 +6279,38 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
     }
     if (definition.children.size() > 2 && definition.children[2]) {
         analyze_compound(*definition.children[2]);
+    }
+    if (cxx_mode_ && !auto_return && !in_template_context() &&
+        current_return_type_ && current_return_type_->kind != TypeKind::Void &&
+        definition.children.size() > 2 && definition.children[2] &&
+        definition.children[2]->kind == AstKind::CompoundStatement) {
+        const auto separator = current_function_name_.rfind("::");
+        const auto bare_name =
+            separator == std::string::npos
+                ? current_function_name_
+                : current_function_name_.substr(separator + 2);
+        const auto scope =
+            separator == std::string::npos
+                ? std::string{}
+                : current_function_name_.substr(0, separator);
+        const auto inner_separator = scope.rfind("::");
+        const auto class_name =
+            inner_separator == std::string::npos
+                ? scope
+                : scope.substr(inner_separator + 2);
+        // Constructors and destructors are typed through the same declarator
+        // path but never return a value; only ordinary value-returning
+        // functions (and conversion operators) fall under this check.
+        const bool constructor_or_destructor =
+            !class_name.empty() &&
+            (bare_name == class_name || bare_name == "~" + class_name);
+        if (bare_name != "main" && !constructor_or_destructor &&
+            statement_flow(*definition.children[2]) ==
+                StatementFlow::FallsThrough) {
+            error(definition.location,
+                  "non-void function '" + current_function_name_ +
+                      "' may fall off the end without returning a value");
+        }
     }
     pop_scope();
     finish_goto_diagnostics();
@@ -8219,6 +8444,17 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             return pointer_to(function_of(int_type_, {}, false, true));
         }
         const auto& declarator = *expression.children.front();
+        TypePtr explicit_return;
+        if (std::find(declarator.labels.begin(), declarator.labels.end(),
+                      "trailing-return") != declarator.labels.end()) {
+            for (std::size_t index = 1; index < declarator.children.size(); ++index) {
+                const auto* child = declarator.children[index].get();
+                if (child && child->kind == AstKind::TypeName) {
+                    explicit_return = analyze_type_name(*child);
+                    break;
+                }
+            }
+        }
         std::vector<TypePtr> parameters;
         for (std::size_t index = 1; index < declarator.children.size(); ++index) {
             const auto* parameter = declarator.children[index].get();
@@ -8228,7 +8464,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         const auto lambda_type = function_of(int_type_, parameters, false, true);
         const bool saved_auto_return = auto_return_active_;
-        auto_return_active_ = true;
+        auto_return_active_ = explicit_return == nullptr;
         auto_return_type_ = nullptr;
         push_scope();
         std::size_t parameter_index = 0;
@@ -8263,7 +8499,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         auto saved_labels = std::move(function_labels_);
         auto saved_gotos = std::move(function_gotos_);
         const auto saved_return_type = current_return_type_;
-        current_return_type_ = nullptr;
+        current_return_type_ = explicit_return;
         function_labels_.clear();
         function_gotos_.clear();
         if (expression.children.size() > 1 && expression.children[1]) {
@@ -8275,8 +8511,13 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         current_return_type_ = saved_return_type;
         pop_scope();
         TypePtr return_type = int_type_;
-        if (auto_return_type_) {
+        if (explicit_return) {
+            return_type = explicit_return;
+        } else if (auto_return_type_) {
             return_type = auto_return_type_;
+        } else if (auto_return_active_) {
+            // A lambda with no return statement returns void, not int.
+            return_type = void_type_;
         }
         auto_return_active_ = saved_auto_return;
         auto_return_type_ = nullptr;
@@ -11372,12 +11613,21 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
                         result_bits &= (1ull << bits) - 1;
                     }
                     result = static_cast<long long>(result_bits);
-                } else if (operation == "+") {
-                    result = left_value + right_value;
-                } else if (operation == "-") {
-                    result = left_value - right_value;
                 } else {
-                    result = left_value * right_value;
+                    long long checked = 0;
+                    const bool fits =
+                        operation == "+"
+                            ? checked_signed_add(left_value, right_value, checked)
+                            : operation == "-"
+                                  ? checked_signed_sub(left_value, right_value,
+                                                       checked)
+                                  : checked_signed_mul(left_value, right_value,
+                                                       checked);
+                    if (!fits || checked < signed_min_value(bits) ||
+                        checked > signed_max_value(bits)) {
+                        return false;
+                    }
+                    result = checked;
                 }
                 value = ConstantValue{};
                 value.integer_type = common;
@@ -11386,18 +11636,34 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             }
             value = ConstantValue{};
             value.integer_type = int_type_;
+            const auto bits =
+                static_cast<unsigned>(integer_bits_of(*int_type_));
+            long long computed = 0;
             if (operation == "+") {
-                value.integer = left.integer + right.integer;
-            } else if (operation == "-") {
-                value.integer = left.integer - right.integer;
-            } else if (operation == "*") {
-                value.integer = left.integer * right.integer;
-            } else {
-                if (right.integer == 0) {
+                if (!checked_signed_add(left.integer, right.integer, computed)) {
                     return false;
                 }
-                value.integer = left.integer / right.integer;
+            } else if (operation == "-") {
+                if (!checked_signed_sub(left.integer, right.integer, computed)) {
+                    return false;
+                }
+            } else if (operation == "*") {
+                if (!checked_signed_mul(left.integer, right.integer, computed)) {
+                    return false;
+                }
+            } else {
+                if (right.integer == 0 ||
+                    (left.integer == std::numeric_limits<long long>::min() &&
+                     right.integer == -1)) {
+                    return false;
+                }
+                computed = left.integer / right.integer;
             }
+            if (computed < signed_min_value(bits) ||
+                computed > signed_max_value(bits)) {
+                return false;
+            }
+            value.integer = normalize_integer_value(computed, *int_type_);
             return true;
         }
         if (operation == "==" || operation == "!=" || operation == "<" ||
@@ -11620,8 +11886,22 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             }
             value.integer = left.integer % right.integer;
         } else if (operation == "<<") {
-            value.integer = left.integer << right.integer;
+            const auto bits =
+                static_cast<unsigned>(integer_bits_of(*int_type_));
+            if (right.integer < 0 ||
+                static_cast<unsigned long long>(right.integer) >= bits) {
+                return false;
+            }
+            value.integer = static_cast<long long>(
+                static_cast<unsigned long long>(left.integer)
+                << static_cast<unsigned>(right.integer));
         } else if (operation == ">>") {
+            const auto bits =
+                static_cast<unsigned>(integer_bits_of(*int_type_));
+            if (right.integer < 0 ||
+                static_cast<unsigned long long>(right.integer) >= bits) {
+                return false;
+            }
             value.integer = left.integer >> right.integer;
         } else if (operation == "&") {
             value.integer = left.integer & right.integer;
