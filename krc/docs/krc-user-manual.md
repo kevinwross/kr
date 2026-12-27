@@ -375,8 +375,10 @@ Useful link options:
 & $krld ... -o hello.kr32 --gc-sections
 ```
 
-`--sym` writes a sidecar for KR32 only; another target reports
-`krld: --sym is defined for kr32 images; this target wrote none`.
+`--sym` writes a sidecar for KR32 only. On any other target — declared with `--target` or inferred
+from the input objects — both `krld` and `krc image` refuse the request before creating the image
+or sidecar, report `--sym is defined for kr32 images; this target wrote none`, and exit non-zero,
+leaving no output on disk.
 
 Each function is emitted in its own `.text.<symbol>` section. `--gc-sections`
 therefore drops an unreachable function inside a translation unit and prunes its

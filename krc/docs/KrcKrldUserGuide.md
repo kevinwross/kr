@@ -159,10 +159,11 @@ physical paths.
 (selecting `.s` assembly, the appended extension and the `-o` suffix check) and supports `-l`;
 `krld` infers the target from objects, needs `--target` only for `.s`, writes `-o` exactly and has
 no listing. Traps: `krc image` with kr216 objects and no `--target=kr216` names the output `.kr32`
-(the content is still K216); and `--sym` is defined for KR32 — `krc image --sym` on another target
-writes the image, prints `--sym is defined for kr32 images; this target wrote none`, and exits 1,
-while `krld --sym` on a non-KR32 link still writes a KR32-format sidecar and exits 0. Do not rely
-on `--sym` outside KR32.
+(the content is still K216); and `--sym` is a KR32-only sidecar. On any non-KR32 link — with or
+without `--target`, for a declared target or one inferred from the input objects — both `krld` and
+`krc image` refuse `--sym` before creating the image or the sidecar: they report
+`--sym is defined for kr32 images; this target wrote none` and exit non-zero, leaving no output on
+disk. Do not rely on `--sym` outside KR32.
 
 **KR32.** With `$lib = $sysroot\kr32\lib`:
 
