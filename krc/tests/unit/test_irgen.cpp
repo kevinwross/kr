@@ -8180,6 +8180,53 @@ int mixed(const char *fmt, double value, long count, char tag, float f, ...) {
     CHECK(count_of("MOV R2, FP\n    ADD R2, #8\n") == 0u);
 }
 
+TEST_CASE("KR32 rejects more than eight fixed floating-point arguments") {
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+
+    // A definition with a ninth fixed FP parameter has nowhere in the ABI to
+    // receive it: the caller would load F8 and the prologue stores only F0-F7.
+    const auto definition = generate(R"SRC(
+double nine(double a, double b, double c, double d, double e, double f, double g, double h, double i) { return i; }
+)SRC");
+    REQUIRE(definition.module);
+    CHECK_FALSE(definition.had_errors);
+    krc::backend::Kr32Backend definition_backend(*definition.module, profile);
+    std::string definition_error;
+    const auto definition_assembly = definition_backend.emit(definition_error);
+    CHECK_FALSE(definition_assembly.has_value());
+    CHECK(definition_error.find("floating-point") != std::string::npos);
+    CHECK(definition_error.find("eight") != std::string::npos);
+
+    // A call to a declaration with nine fixed FP parameters is the caller half
+    // of the same contract: it must be diagnosed before any instruction is
+    // emitted that would write a callee-saved F8-F15.
+    const auto call_site = generate(R"SRC(
+double nine(double, double, double, double, double, double, double, double, double);
+double caller(void) { return nine(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0); }
+)SRC");
+    REQUIRE(call_site.module);
+    CHECK_FALSE(call_site.had_errors);
+    krc::backend::Kr32Backend call_backend(*call_site.module, profile);
+    std::string call_error;
+    const auto call_assembly = call_backend.emit(call_error);
+    CHECK_FALSE(call_assembly.has_value());
+    CHECK(call_error.find("floating-point") != std::string::npos);
+    CHECK(call_error.find("eight") != std::string::npos);
+    CHECK(call_error.find("call") != std::string::npos);
+
+    // Exactly eight fixed FP parameters still use F0-F7 and emit normally.
+    const auto eight = generate(R"SRC(
+double eight(double a, double b, double c, double d, double e, double f, double g, double h) { return h; }
+)SRC");
+    REQUIRE(eight.module);
+    CHECK_FALSE(eight.had_errors);
+    krc::backend::Kr32Backend eight_backend(*eight.module, profile);
+    std::string eight_error;
+    const auto eight_assembly = eight_backend.emit(eight_error);
+    REQUIRE_MESSAGE(eight_assembly, eight_error);
+    CHECK(eight_error.empty());
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

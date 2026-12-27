@@ -2257,6 +2257,68 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
     wide_label_counter_ = 0;
     atomic_label_counter_ = 0;
 
+    // KR32 has eight floating-point argument registers, F0-F7. A ninth fixed FP
+    // parameter would be loaded into callee-saved F8 (and the prologue would
+    // ignore it), so reject the definition and every call site before emitting
+    // anything: a diagnostic is better than a silent miscompile and clobber.
+    const auto fixed_fp_parameters = [](ir::TypePtr type) -> std::size_t {
+        if (!type || type->kind != ir::TypeKind::Function) {
+            return 0;
+        }
+        std::size_t count = 0;
+        for (const auto& parameter : type->parameters) {
+            if (parameter && ir::is_float(parameter)) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    for (const auto& function : module_.functions()) {
+        if (!function || function->declaration) {
+            continue;
+        }
+        const auto parameters = fixed_fp_parameters(function->type);
+        if (parameters > 8) {
+            error = "function '" + function->name + "' has " +
+                    std::to_string(parameters) +
+                    " fixed floating-point parameters; KR32 passes at most eight in F0-F7";
+            return std::nullopt;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != ir::Opcode::Call &&
+                     instruction->opcode != ir::Opcode::Invoke) ||
+                    instruction->operands.empty()) {
+                    continue;
+                }
+                const auto* callee = instruction->operands[0];
+                if (!callee || !callee->type) {
+                    continue;
+                }
+                ir::TypePtr callee_type = callee->type;
+                if (callee_type->kind == ir::TypeKind::Pointer) {
+                    callee_type = callee_type->element;
+                }
+                const auto arguments = fixed_fp_parameters(callee_type);
+                if (arguments <= 8) {
+                    continue;
+                }
+                error = callee->kind == ir::ValueKind::Function
+                            ? "call to '" + callee->name + "' passes " +
+                                  std::to_string(arguments) +
+                                  " fixed floating-point arguments; KR32 passes at most eight in F0-F7"
+                            : "indirect call passes " +
+                                  std::to_string(arguments) +
+                                  " fixed floating-point arguments; KR32 passes at most eight in F0-F7";
+                return std::nullopt;
+            }
+        }
+    }
+
     for (const auto& helper : wide_division_helpers()) {
         out += "        .extern " + helper + "\n";
     }
