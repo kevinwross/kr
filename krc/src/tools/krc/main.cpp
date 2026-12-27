@@ -387,6 +387,10 @@ int run_image(int argc, char** argv) {
         }
         if (argument.starts_with("--entry=")) {
             entry = std::string(argument.substr(std::string_view("--entry=").size()));
+            if (entry.empty()) {
+                std::cerr << "krc image: --entry requires a name (omit it for _start)\n";
+                return 2;
+            }
             continue;
         }
         if (argument == "--map") {
@@ -421,6 +425,11 @@ int run_image(int argc, char** argv) {
             if (!toolcli::parse_address(
                     argument.substr(std::string_view("--base=").size()), base)) {
                 std::cerr << "krc image: invalid --base value\n";
+                return 2;
+            }
+            if (base == 0) {
+                std::cerr << "krc image: --base 0 is not supported; omit --base for "
+                             "the target default\n";
                 return 2;
             }
             base_set = true;
@@ -602,16 +611,14 @@ int run_image(int argc, char** argv) {
     return 0;
 }
 
-// The sysroot the compiler uses when no --sysroot is given. The build tree has a
-// staged sysroot at the configure-recorded path; an installed release carries it
-// beside the executable, so fall back to the archive's layout there. This keeps
-// the archive relocatable without baking the build directory into the behaviour.
+// The sysroot the compiler uses when no --sysroot is given. Prefer the layout
+// beside the executable (an installed release carries its sysroot there) and
+// fall back to the build tree's staged path only when no installed one exists;
+// checking the baked path first made an installed release use a stale build
+// tree whenever the build directory was still present.
 std::string default_sysroot(std::string_view argv0) {
     std::error_code error;
     const std::filesystem::path compiled(KRC_SYSROOT_DIR);
-    if (std::filesystem::exists(compiled / "include", error)) {
-        return compiled.string();
-    }
     const std::filesystem::path executable = std::filesystem::absolute(argv0, error);
     if (!error) {
         const std::filesystem::path directory = executable.parent_path();
@@ -966,6 +973,10 @@ int main(int argc, char** argv) {
         if (extension == ".cpp" || extension == ".cc" || extension == ".cxx") {
             cxx_mode = true;
         }
+    }
+
+    if (json_output && !dump_symbols) {
+        return fail("--json is only valid with --dump-symbols");
     }
 
     if (dump_symbols) {

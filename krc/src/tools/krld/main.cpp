@@ -154,6 +154,10 @@ int main(int argc, char** argv) {
         }
         if (argument.starts_with("--entry=")) {
             entry = std::string(argument.substr(std::string_view("--entry=").size()));
+            if (entry.empty()) {
+                std::cerr << "krld: --entry requires a name (omit it for _start)\n";
+                return 2;
+            }
             continue;
         }
         if (argument.starts_with("--map=")) {
@@ -203,12 +207,17 @@ int main(int argc, char** argv) {
             continue;
         }
         if (argument.starts_with("--base=")) {
-            base_set = true;
             if (!toolcli::parse_address(argument.substr(std::string_view("--base=").size()),
                                         base)) {
                 std::cerr << "krld: invalid --base value\n";
                 return 2;
             }
+            if (base == 0) {
+                std::cerr << "krld: --base 0 is not supported; omit --base for "
+                             "the target default\n";
+                return 2;
+            }
+            base_set = true;
             continue;
         }
         if (!argument.empty() && argument.front() == '-') {
