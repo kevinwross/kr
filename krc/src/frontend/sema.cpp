@@ -6671,8 +6671,8 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter,
             if (cxx_mode_ && from_element->kind == TypeKind::Record &&
                 to_element->kind == TypeKind::Record && from_element->record &&
                 to_element->record &&
-                !(to_element->is_const && !from_element->is_const) &&
-                !(to_element->is_volatile && !from_element->is_volatile)) {
+                !(from_element->is_const && !to_element->is_const) &&
+                !(from_element->is_volatile && !to_element->is_volatile)) {
                 for (const auto* level = from_element->record.get(); level != nullptr;
                      level = level->base && level->base->record
                                  ? level->base->record.get()
@@ -6687,8 +6687,8 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter,
                 from_element->kind != TypeKind::Function &&
                 to_element->kind != TypeKind::Function) {
                 // Qualifiers may be added to the pointee but not removed.
-                if ((to_element->is_const && !from_element->is_const) ||
-                    (to_element->is_volatile && !from_element->is_volatile)) {
+                if ((from_element->is_const && !to_element->is_const) ||
+                    (from_element->is_volatile && !to_element->is_volatile)) {
                     return std::nullopt;
                 }
                 // C allows an implicit void* -> T* conversion; C++ requires a
@@ -8958,10 +8958,25 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         // Code generation needs the operator's own type: the branches may be
         // names it cannot infer, and re-analysis is impossible once the
         // function's scopes are gone.
-        auto conditional_type = (when_true && when_false && is_arithmetic(*when_true) &&
-                                 is_arithmetic(*when_false))
-                                    ? usual_arithmetic(when_true, when_false)
-                                    : (when_true ? when_true : when_false);
+        TypePtr conditional_type;
+        if (when_true && when_false) {
+            if (is_arithmetic(*when_true) && is_arithmetic(*when_false)) {
+                conditional_type = usual_arithmetic(when_true, when_false);
+            } else if (when_true->kind == TypeKind::Pointer ||
+                       when_true->kind == TypeKind::Array) {
+                // A pointer branch with a null-pointer-constant (or another
+                // pointer) branch has the pointer type; `cond ? 0 : ptr` must
+                // not be typed as int.
+                conditional_type = when_true;
+            } else if (when_false->kind == TypeKind::Pointer ||
+                       when_false->kind == TypeKind::Array) {
+                conditional_type = when_false;
+            } else {
+                conditional_type = when_true;
+            }
+        } else {
+            conditional_type = when_true ? when_true : when_false;
+        }
         expression_types_[&expression] = conditional_type;
         return conditional_type;
     }

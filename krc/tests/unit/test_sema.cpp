@@ -2479,6 +2479,8 @@ TEST_CASE("Sema rejects incompatible ordinary call arguments") {
     CHECK_FALSE(analyze("void take(int*); int main(void) { take(0); return 0; }\n").had_errors);
     CHECK_FALSE(analyze("void take(double); int main(void) { take(1); return 0; }\n").had_errors);
     CHECK_FALSE(analyze("void take(const char*); int main(void) { take(\"ok\"); return 0; }\n").had_errors);
+    CHECK_FALSE(analyze("void take(const void*); int main(void) { char buffer[4]; take(buffer); return 0; }\n")
+                    .had_errors);
 
     CHECK(analyze_cpp("void take(int); int main() { void (*fn)(int) = take; fn(\"text\"); return 0; }\n")
               .had_errors);
@@ -2514,6 +2516,10 @@ TEST_CASE("Sema checks pointer conversions") {
     CHECK(analyze_cpp("int main() { void* raw = (void*)0; int* p = raw; return p != 0; }\n").had_errors);
     CHECK_FALSE(analyze("int main(void) { void* raw = (void*)0; int* p = raw; return p != 0; }\n")
                     .had_errors);
+    // A conditional with one pointer branch and a null-pointer-constant branch
+    // is a pointer, not an integer.
+    CHECK_FALSE(analyze("char* f(int c, char* p) { char* q = c ? 0 : p; return q; }\n").had_errors);
+    CHECK_FALSE(analyze_cpp("char* f(int c, char* p) { char* q = c ? p : 0; return q; }\n").had_errors);
 }
 
 TEST_CASE("Sema rejects unrelated record conversions") {
