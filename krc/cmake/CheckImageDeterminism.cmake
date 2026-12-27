@@ -22,6 +22,18 @@ if(DEFINED KRC_ARGS AND NOT KRC_ARGS STREQUAL "")
 endif()
 file(MAKE_DIRECTORY "${WORK}")
 
+# KR216's crt0 calls __krc_run_atexit after a return from main. This row links
+# only crt0 and the program (there is no libc object here), so provide the
+# minimal no-op definition the runtime would supply; KR32's crt0 already has a
+# weak __krc_run_atexit default. Keeping the stub tiny keeps the determinism
+# image about crt0 + program rather than the whole runtime.
+set(atexit_stub "")
+if(KRC_TARGET STREQUAL "kr216")
+    set(atexit_stub "${WORK}/atexit_stub.s")
+    file(WRITE "${atexit_stub}"
+        ".text\n.global __krc_run_atexit\n__krc_run_atexit:\n    ret\n")
+endif()
+
 foreach(round 1 2)
     execute_process(
         COMMAND "${KRC}" -c "--target=${KRC_TARGET}" ${extra_args}
@@ -43,10 +55,20 @@ foreach(round 1 2)
             message(FATAL_ERROR "assembling crt0 failed on round ${round}: ${output}${error}")
         endif()
         set(runtime_input "${WORK}/det_crt0_${round}.o")
+        if(NOT atexit_stub STREQUAL "")
+            execute_process(
+                COMMAND "${KRC}" -c "--target=${KRC_TARGET}" "${atexit_stub}"
+                        -o "${WORK}/det_atexit_${round}.o"
+                RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+            if(NOT result EQUAL 0)
+                message(FATAL_ERROR "assembling atexit stub failed on round ${round}: ${output}${error}")
+            endif()
+            list(APPEND runtime_input "${WORK}/det_atexit_${round}.o")
+        endif()
     endif()
     execute_process(
         COMMAND "${KRLD}" --entry=_start "--map=${WORK}/det_${round}.map"
-                "${runtime_input}" "${WORK}/det_program_${round}.o"
+                ${runtime_input} "${WORK}/det_program_${round}.o"
                 -o "${WORK}/det_${round}.${KRC_TARGET}"
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
     if(NOT result EQUAL 0)
