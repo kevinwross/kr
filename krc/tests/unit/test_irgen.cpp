@@ -8497,6 +8497,39 @@ int icall(Fn f) { return f(1, 2, 3, 4, 5, 6); }
     CHECK(text.find("  call r7\n  add r15, #8\n") != std::string::npos);
 }
 
+TEST_CASE("KR32 backend emits one definition when weak functions share a name") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto type = module.types().function_type(i32, {});
+    const auto add_weak = [&](const char* name, int value) {
+        auto* function = module.add_function(name, type, krc::ir::Linkage::Weak);
+        auto* entry = function->add_block("entry");
+        krc::ir::IRBuilder builder(module.types());
+        builder.set_insert_point(entry);
+        builder.create_ret(module.constant_int(i32, value));
+        return function;
+    };
+    add_weak("dup", 1);
+    add_weak("dup", 2);  // the first definition is the one the KRO symbol table used
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile,
+                                      krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const auto text = *assembly;
+    const auto first = text.find("dup:");
+    REQUIRE(first != std::string::npos);
+    CHECK(text.find("dup:", first + 4) == std::string::npos);
+    CHECK(text.find("MOV R0, #1") != std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    CHECK_MESSAGE(krc::asmkr32::assemble(text, assembled, assemble_error),
+                  assemble_error);
+}
+
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {
     const auto generated = generate_cxx(R"SRC(
 struct Item {

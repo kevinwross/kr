@@ -2477,8 +2477,22 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
     // can drop a function inside the translation unit. The assembly starts in
     // `.data` (or the base `.text` when there are no globals); `emit_function`
     // selects its section before its first label.
+    //
+    // The front end can leave several definitions under one name in a module
+    // (repeated weak template instantiations such as std::atomic's helpers and
+    // kr32::thread::yield). Emitting all of them produced duplicate labels and
+    // duplicate `.text.<function>` bodies, which the M-28 duplicate check
+    // correctly rejects. Before that check the KRO symbol table took the first
+    // definition's offset, so every call resolved to the first body; emitting
+    // only the first definition keeps exactly that behaviour and makes the
+    // emitted labels unambiguous. (The duplicate definitions are a front-end
+    // issue: a name should identify one function.)
+    std::unordered_set<std::string> emitted_definitions;
     for (const auto& function : module_.functions()) {
         if (function->declaration) {
+            continue;
+        }
+        if (!emitted_definitions.insert(function->name).second) {
             continue;
         }
         // The allocation comes first: a value that lives in a register needs no
