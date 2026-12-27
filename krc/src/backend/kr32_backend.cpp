@@ -1775,7 +1775,7 @@ void Kr32Backend::load_fp(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, value, error);
     if (!slot) {
-        out += "; " + error + "\n";
+        fail("KR32: " + error);
         return;
     }
     const auto width = value->type && value->type->bits == 32 ? "FLOAD.W" : "FLOAD.D";
@@ -1866,7 +1866,7 @@ void Kr32Backend::store_fp(std::string& out, const ir::Function& function,
     std::string error;
     const auto slot = value_slot(function, layout, &instruction, error);
     if (!slot) {
-        out += "; " + error + "\n";
+        fail("KR32: " + error);
         return;
     }
     const auto width = instruction.type && instruction.type->bits == 32 ? "FSTORE.W" : "FSTORE.D";
