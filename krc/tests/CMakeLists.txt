@@ -1,5 +1,8 @@
 if(NOT KRC_BUILD_TARGET_RUNTIME)
-    message(FATAL_ERROR "KRC_BUILD_TESTS requires KRC_BUILD_TARGET_RUNTIME")
+    message(FATAL_ERROR
+        "KRC_BUILD_TESTS=ON requires KRC_BUILD_TARGET_RUNTIME=ON: the test rows "
+        "run the staged per-target runtime and sysroot. Re-run with "
+        "-DKRC_BUILD_TARGET_RUNTIME=ON (the default), or set -DKRC_BUILD_TESTS=OFF.")
 endif()
 
 # Executed-row accounting (T3/M-38): every VM guard below is wrapped so a
@@ -128,11 +131,15 @@ add_test(NAME krc_tree_boundary
 if(TARGET krc)
     add_test(NAME krc_version COMMAND $<TARGET_FILE:krc> --version)
     set_tests_properties(krc_version PROPERTIES PASS_REGULAR_EXPRESSION
-    "krc 0\\.2\\.0\nbuild (Debug|Release|RelWithDebInfo|MinSizeRel|unspecified|multi-config [^,]*), revision ")
+    "krc 0\\.2\\.0\nbuild (Debug|Release|RelWithDebInfo|MinSizeRel|unspecified|multi-config [^,]*), revision ([0-9a-f]+|unknown), [A-Za-z]")
 
 
-    add_test(NAME krc_list_targets COMMAND $<TARGET_FILE:krc> --list-targets)
-    set_tests_properties(krc_list_targets PROPERTIES PASS_REGULAR_EXPRESSION "kr32")
+    # Assert the whole profile table (and the absence of removed kr16), not only
+    # that "kr32" appears somewhere in the output.
+    add_test(NAME krc_list_targets
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckListTargets.cmake)
 
     add_test(NAME krc_unknown_target COMMAND $<TARGET_FILE:krc> --target=unknown)
     set_tests_properties(krc_unknown_target PROPERTIES WILL_FAIL TRUE)

@@ -43,6 +43,12 @@ For compiler-only work, configure this directory standalone (the same project, w
 cmake -S . -B build/windows-msvc-debug -G "Visual Studio 18 2026" -A x64 -DKRC_BUILD_TESTS=ON
 ```
 
+`KRC_BUILD_TESTS=ON` (default) requires `KRC_BUILD_TARGET_RUNTIME=ON` (default): the
+test rows compile and run the staged per-target runtime and sysroot, so turning the
+runtime off also requires `-DKRC_BUILD_TESTS=OFF`. A hermetic build can pin the
+revision stamped into `krc --version` with `-DKRC_BUILD_REVISION=<rev>`; otherwise the
+configure runs `git rev-parse --short HEAD` and reports `unknown` without git.
+
 ### Linux (WSL, GCC)
 
 Run the root presets in WSL from the tree (or its ext4 mirror). For compiler-only work

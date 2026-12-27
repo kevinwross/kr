@@ -5,12 +5,18 @@ project(KRCompiler VERSION 0.2.0 LANGUAGES CXX)
 # Build provenance for krc --version: an image can say which compiler built it
 # only if the compiler can say what it is. The revision is optional -- a source
 # tree without git still builds, and says "unknown" rather than guessing.
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    OUTPUT_VARIABLE KRC_BUILD_REVISION
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
+# A hermetic build can pin it with -DKRC_BUILD_REVISION=<rev> and never invoke
+# git; an empty value asks for git rev-parse --short HEAD at configure time.
+set(KRC_BUILD_REVISION "" CACHE STRING
+    "Revision reported by krc --version (default: git rev-parse --short HEAD, or unknown)")
+if(KRC_BUILD_REVISION STREQUAL "")
+    execute_process(
+        COMMAND git rev-parse --short HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE KRC_BUILD_REVISION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
 if(NOT KRC_BUILD_REVISION)
     set(KRC_BUILD_REVISION "unknown")
 endif()
@@ -68,9 +74,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompilerWarnings.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Sanitizers.cmake)
 include(cmake/Determinism.cmake)
 
-option(KRC_BUILD_TESTS "Build the KRCompiler test suite" ON)
+option(KRC_BUILD_TESTS "Build the KRCompiler test suite (requires KRC_BUILD_TARGET_RUNTIME=ON)" ON)
 option(KRC_BUILD_TOOLS "Build krc, krld, and the fixture extractor" ON)
-option(KRC_BUILD_TARGET_RUNTIME "Build target runtime objects with krc" ON)
+option(KRC_BUILD_TARGET_RUNTIME
+       "Build target runtime objects with krc (required by KRC_BUILD_TESTS=ON)" ON)
 
 # The cross-host build gate (ADR 0020). A build that names its sources by
 # absolute path records that path in every staged runtime object and in every
@@ -238,6 +245,9 @@ if(KRC_BUILD_TOOLS)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr232/include"
                 "${KRC_STAGE_SYSROOT}/kr232/include"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr216/include"
+                "${KRC_STAGE_SYSROOT}/kr216/include"
         # Per-target option catalogs + catalog-relative assets. The debugger and
         # project builder find them at <sysroot>/../targets/<id>/catalog.json.
         COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -297,6 +307,7 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated"
         add_custom_target(krc_target_runtime_kr32 ALL
             COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME}"
             COMMAND $<TARGET_FILE:krc> --target=kr32 -c ${KRC_BUILD_PATH_REMAP_ARGS}
+                    "--sysroot=${KRC_STAGE_SYSROOT}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/libc.c"
                     -o "${KRC_STAGE_RUNTIME}/libkrcrt.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
@@ -316,6 +327,7 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated"
             # display_call.s is the SYS 60 trampoline a link assembles, so a
             # guest program links display_* the same way it links the runtime.
             COMMAND $<TARGET_FILE:krc> --target=kr32 -c ${KRC_BUILD_PATH_REMAP_ARGS}
+                    "--sysroot=${KRC_STAGE_SYSROOT}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/display.c"
                     -o "${KRC_STAGE_RUNTIME}/display.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
@@ -485,6 +497,15 @@ if(KRC_BUILD_TOOLS)
     # as CMake targets.
     install(TARGETS krc krld
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    # install(DIRECTORY) cannot declare a dependency on a build target. The
+    # generated install target builds ALL first (which includes the ALL target
+    # krc_stage_sysroot), so a normal `cmake --build --target install` has the
+    # tree populated; a bare `cmake --install` on an unbuilt tree gets this
+    # actionable error instead of silently installing an empty sysroot.
+    install(CODE "
+        if(NOT EXISTS \"${KRC_STAGE_SYSROOT}/include\")
+            message(FATAL_ERROR \"krc: the staged sysroot ${KRC_STAGE_SYSROOT} is missing. Build krc_stage_sysroot (an ALL target) first, e.g. cmake --build --preset <preset> or cmake --build <dir> --target install.\")
+        endif()")
     install(DIRECTORY "${KRC_STAGE_SYSROOT}/"
         DESTINATION "${KRC_INSTALL_SYSROOT_REL}")
     # Per-target option catalogs and the assets they name (runtime packages,
