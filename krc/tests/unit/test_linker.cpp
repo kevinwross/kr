@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -1162,4 +1163,51 @@ TEST_CASE("a section placed below the image base is refused at layout time") {
     error.clear();
     CHECK_FALSE(link_objects(wrapped, wrap_options, wrap_image, error));
     CHECK(error.find("wraps") != std::string::npos);
+}
+
+TEST_CASE("a relocation offset outside its source section is refused") {
+    using namespace krc::linker;
+    // M-31: two objects each contribute eight bytes of .text. The first object's
+    // relocation at offset 8 (width 4) lies past its own contribution; the older
+    // check only compared against the merged 16-byte section, so it patched the
+    // second object's bytes instead.
+    std::vector<std::uint8_t> first_text(8, 0xAA);
+    std::vector<std::uint8_t> second_text(8, 0xBB);
+    std::vector<KroObject> objects{
+        make_text_object(std::move(first_text),
+                         {make_symbol("_start", KroSymbolBinding::Global, 0, 0)},
+                         {make_relocation(KroRelocationType::Abs32, 4, 8, 0, 0)}),
+        make_text_object(std::move(second_text),
+                         {make_symbol("other", KroSymbolBinding::Global, 0, 0)})};
+    LinkOptions options;
+    options.base = 0x10000;
+    LinkedImage image;
+    std::string error;
+    CHECK_FALSE(link_objects(objects, options, image, error));
+    CHECK(error.find("outside source section") != std::string::npos);
+    CHECK(error.find(".text") != std::string::npos);
+
+    // A wrapping offset must be refused before it reaches `offsets + offset` and
+    // write_value's own merged-section check.
+    std::vector<std::uint8_t> wrap_text(8, 0xCC);
+    std::vector<KroObject> wrapping{make_text_object(
+        std::move(wrap_text), {make_symbol("_start", KroSymbolBinding::Global, 0, 0)},
+        {make_relocation(KroRelocationType::Abs32, 4,
+                         std::numeric_limits<std::uint64_t>::max() - 1, 0, 0)})};
+    LinkedImage wrap_image;
+    error.clear();
+    CHECK_FALSE(link_objects(wrapping, options, wrap_image, error));
+    CHECK(error.find("outside source section") != std::string::npos);
+
+    // A relocation ending exactly at the source section's end remains valid.
+    std::vector<std::uint8_t> edge_text(8, 0);
+    std::vector<KroObject> edge{make_text_object(
+        std::move(edge_text), {make_symbol("_start", KroSymbolBinding::Global, 0, 0)},
+        {make_relocation(KroRelocationType::Abs32, 4, 4, 0, 0)})};
+    LinkedImage edge_image;
+    error.clear();
+    REQUIRE_MESSAGE(link_objects(edge, options, edge_image, error), error);
+    const auto* text = find_linked_section(edge_image, ".text");
+    REQUIRE(text != nullptr);
+    CHECK(read_little_endian(text->data, 4, 4) == 0x10000u);
 }

@@ -1350,6 +1350,22 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
             }
             const auto output_section = source_section[object_index][relocation.section];
             auto& section = image.sections[output_section];
+            const auto& relocation_source = object.sections[relocation.section];
+            if (relocation_source.type == KroSectionType::Bss) {
+                error = "relocation cannot target bss";
+                return false;
+            }
+            // Bound the patch against the *source* section, not only the merged
+            // output section: an offset past this object's contribution used to
+            // patch the next object's bytes, and a wrapping offset defeated the
+            // merged-section size check (M-31).
+            if (relocation.offset > relocation_source.size ||
+                relocation.width > relocation_source.size - relocation.offset) {
+                error = "relocation at offset " + std::to_string(relocation.offset) +
+                        " width " + std::to_string(relocation.width) +
+                        " is outside source section '" + relocation_source.name + "'";
+                return false;
+            }
             const auto offset = static_cast<std::size_t>(
                 offsets[object_index][relocation.section] + relocation.offset);
             // A relocation type fixes its width. Rejecting a mismatch here keeps a
@@ -1385,10 +1401,6 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
                 relocation.type == KroRelocationType::PcRel16 ||
                 relocation.type == KroRelocationType::PcRel8) {
                 value -= section.address + offset;
-            }
-            if (section.type == KroSectionType::Bss) {
-                error = "relocation cannot target bss";
-                return false;
             }
             const bool pc_relative = relocation.type == KroRelocationType::PcRel32 ||
                                      relocation.type == KroRelocationType::PcRel64 ||
