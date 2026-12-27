@@ -1286,7 +1286,7 @@ kernel, not a full OS. Its entry:
 3. Handles `SYSCALL` numbers `0` exit, `1` write, `2` read, `6` memory,
    `16`–`26` graphics/input/blitter, `35`–`39` and `52`–`57` file calls, and
    `64` sleep. `write` and `read` validate the user pointer and length against the
-   kernel's range bound (`0x08000000`–`0xFC000000`; see §10.9) before touching
+   kernel's user range (`0x08000000`–`0x10000000`, exclusive; see §10.9) before touching
    memory, copy through the terminal page and the host display input, and answer
    `-1` on a bad argument. `exit` issues `SYS 0` with the user status.
    The file and sleep calls are forwarded unchanged with `SYS`.
@@ -2267,8 +2267,8 @@ through `gfx_user.c`. `gfx_draw_text` reaches `DRAW_TEXT`, which always answers
 `STATUS.ERROR` (bit 0) and draws nothing; use the terminal for text.
 `gfx_copy_rect`, `gfx_draw_line`, `gfx_draw_text` and `gfx_upload` return the
 device's `STATUS` word. The user `gfx_upload` passes a guest pointer; the
-kernel's command-block check is only the lower bound, and the device validates
-the whole source rectangle before reading it.
+kernel validates the whole command block before reading its fields, and the
+device validates the whole source rectangle before reading it.
 The four-argument `gfx_copy_rect` wrapper uses aperture byte offset 0 as its
 source; SYSCALL 18 accepts the full `{source offset, x, y, w, h}` block.
 
@@ -2308,20 +2308,23 @@ in `R2`–`R5`, result in `R2`; the kernel answers `-1` for a refused argument a
 | 35–39, 52–57 | file calls | as `SYS` | as `SYS` |
 | 64 | `sleep` | milliseconds | `0` |
 
-The kernel's range bound is `0x08000000`–`0xFC000000` (the `user_high` word in
-`kernel.s`), not the true user-RAM top `0x10000000`; a pointer into the unbacked
-gap above user RAM passes the check and then fails when touched (an address error
-for a kernel-mode read, or a refused host/device range). Keep user pointers
-inside `0x08000000`–`0x0FFFFFFF`.
+The kernel's user range is `0x08000000`–`0x10000000` (exclusive): `user_high` in
+`kernel.s` is `0x10000000`, one past ADR 0083's last user byte `0x0FFFFFFF`.
+A pointer into the unbacked gap above user RAM, a block that starts above
+`user_high`, or a block whose end passes it (including a 32-bit wrap) is refused
+with `-1` before any access.
+The Q3 review decision (2026-12-27) set `user_high` to `0x10000000`, matching
+ADR 0083's user-RAM top; the aperture/device map and ADR are unchanged. The old
+`0xFC000000` bound and the lower-bound-only command-block checks are gone.
 `write` and `read` validate the whole data range (including a wrapping sum)
 before touching it; `memory` validates the block and both ranges;
 `blit_copy`/`blit_fill` validate both ranges before programming the blitter and
 return the blitter's `STATUS` (`DONE` or `ERROR`); `gfx_*` return the graphics
 `STATUS`. The command-block calls (`copy_rect`, `draw_line`, `draw_text`,
-`upload`, `fb_info`) check only that the block pointer is at or above
-`0x08000000` before reading its fields; they do not check the block's upper bound
-or copy it to kernel memory. A refused data range is an error return; a bad
-command-block pointer can still read outside user RAM in this kernel. A
+`upload`, `fb_info`) validate their whole 20/24/12-byte block through
+`user_range_valid` before reading or writing any field, so a block below
+`user_low`, above `user_high`, straddling the upper bound or wrapping is refused
+with `-1` and never reaches the device. A
 `SYSCALL` number the kernel does not handle returns `-2` and resumes the caller.
 The kernel uses `R8`–`R10` and relies on the user stubs to save them; see
 `syscall.s`/`syscall6.s`.
@@ -3555,14 +3558,14 @@ ISA's deferred list is §16 of [kr232-isa.md](../kr232-isa.md), and the ABI's is
 - **The blitter's range test is not a backing test.** A descriptor that names
   the unbacked gap passes the range check and then sets `ERROR`, possibly after
   moving bytes. Validate ranges against RAM/aperture for an atomic command.
-- **The sample kernel's command-block validation is partial, and its range bound
-  is wider than user RAM.** `write`, `read`, `memory` and `blit_*` validate their
-  whole data ranges against `0x08000000`–`0xFC000000` (not the true user-RAM top
-  `0x10000000`), so a pointer into the unbacked gap passes the check and fails
-  later rather than at validation; `copy`/`line`/`text`/`upload`/`fb_info` check
-  only that the block pointer is at or above `0x08000000` before reading fields
-  from it. A kernel that must be robust against hostile user pointers needs the
-  true upper bound, wrap checks and a block copy.
+- **The sample kernel's command-block validation is complete, and its range bound
+  is the true user-RAM top.** `write`, `read`, `memory` and `blit_*` validate
+  their whole data ranges against `0x08000000`–`0x10000000` (exclusive; ADR 0083's
+  last user byte is `0x0FFFFFFF`); `copy`/`line`/`text`/`upload`/`fb_info`
+  validate the whole 20/24/12-byte command block through `user_range_valid`
+  before reading or writing fields. Lower-bound, upper-bound and wrap checks are
+  all applied. The blitter's own range test is still not a backing test (previous
+  bullet): callers that must be atomic validate the range before programming it.
 - **The package headers are narrower than the planning sketch.** The staged
   `<kr232/cons.h>`, `gfx.h`, `fb.h` and `input.h` are the shipped API (§10.8);
   `kr232-devices.md` §11's larger `gfx_surface`/`gfx_text`/`input_poll` sketch is
@@ -3844,11 +3847,10 @@ reserved cases set.
   pixel loops; user `gfx_fill_rect` is one host command. `gfx_present` and
   `fb_flip` flip only.
 - The sample kernel's `write`/`read` validate the whole data range against
-  `0x08000000`–`0xFC000000` (wider than user RAM; §10.9), so a gap pointer passes
-  the check and fails later; its
-  `copy`/`line`/`text`/`upload`/`fb_info` command-block checks are only the
-  lower bound `0x08000000`, and it does not copy the block to kernel memory.
-  `SYS 5` is not forwarded by the sample kernel; user mode uses the package
+  `0x08000000`–`0x10000000` (exclusive; the true user-RAM top, §10.9), including
+  wrapping sums; its `copy`/`line`/`text`/`upload`/`fb_info` command-block calls
+  validate the whole 20/24/12-byte block through `user_range_valid` before
+  reading or writing any field. `SYS 5` is not forwarded by the sample kernel; user mode uses the package
   `SYSCALL` numbers. `SYS 6` validates its 24-byte block, operation, fill unit
   and ranges in the host before moving anything.
 - `--fs-root` defaults to `.`, and the host creates the directory if needed;
