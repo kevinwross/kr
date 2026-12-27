@@ -200,9 +200,11 @@ for vm in kr32 kr216 kr232; do
 done
 
 guest="$work/hello.c"
-printf 'int main(void) {\n    return 42;\n}\n' > "$guest"
+# The guest includes a sysroot header so --sysroot is exercised, not just
+# accepted; the packaged tree cannot fall back to the build-time sysroot path.
+printf '#include <stdint.h>\nint main(void) {\n    uint32_t answer = 42;\n    return (int)answer;\n}\n' > "$guest"
 object="$work/hello.kro"
-"$bin/krc" -c --target kr32 "$guest" -o "$object"
+"$bin/krc" --sysroot "$sysroot" -c --target kr32 "$guest" -o "$object"
 # kr32's -c does not take assembly input; `krc image` assembles sources directly.
 # libkrcrt.kro's getchar reads the DISPLAY line editor, so display.kro and its
 # trampoline travel with it, exactly as the README recipe and LinkRuntime link them.

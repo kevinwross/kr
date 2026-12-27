@@ -62,13 +62,27 @@ mirror="$mirror_root/$repo"
 lock="$mirror_root/$repo.lock"
 mkdir -p "$mirror_root"
 
-exec 9>"$lock"
+# Open for append: a second process waiting for the lock must not truncate the
+# pid the holder published. The holder truncates once, after taking the lock.
+exec 9>>"$lock"
 if ! flock -w "$wait_s" 9; then
-    holder=$(cat "$lock" 2>/dev/null || true)
+    # The holder publishes its pid immediately after acquiring the lock; allow a
+    # short window for that write instead of reporting an empty holder.
+    holder=""
+    tries=0
+    while [ -z "$holder" ] && [ "$tries" -lt 20 ]; do
+        holder=$(tail -n 1 "$lock" 2>/dev/null || true)
+        [ -n "$holder" ] && break
+        sleep 0.1
+        tries=$((tries + 1))
+    done
     echo "kr-mirror: '$mirror' is being refreshed by another process (pid ${holder:-unknown}); pass --wait SECONDS to queue instead of failing" >&2
     exit 1
 fi
-echo "$$" > "$lock"
+cleanup_lock() { : > "$lock" 2>/dev/null || true; }
+trap cleanup_lock EXIT HUP INT TERM
+: > "$lock"
+printf '%s\n' "$$" >&9
 
 # build/ is excluded at every depth: the root build directory and the components'
 # own standalone build directories are host output, not inputs. .git is excluded

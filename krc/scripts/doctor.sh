@@ -12,10 +12,17 @@ set -u
 repo="${1:-unknown}"
 shift 2>/dev/null || true
 extra=""
-for argument in "$@"; do
-    case "$argument" in
-        --need=*|--need) if [ "$argument" = "--need" ]; then shift; extra="${1:-}"; else extra="${argument#--need=}"; fi ;;
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --need=*)
+            extra="${extra:+$extra,}${1#--need=}"
+            ;;
+        --need)
+            shift
+            extra="${extra:+$extra,}${1:-}"
+            ;;
     esac
+    shift
 done
 
 # The tools every repository's gate needs, and what each is for.

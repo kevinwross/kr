@@ -181,10 +181,15 @@ foreach ($vm in @('kr32', 'kr216', 'kr232')) {
 }
 
 # Compile and link a guest from the packaged tools and run it on the packaged VM.
+# The guest includes a sysroot header so the --sysroot path is exercised, not
+# just accepted: the build tree is removed before this point, so a missing or
+# wrong packaged sysroot cannot fall back to the build-time path.
 $guest = Join-Path $work 'hello.c'
 @'
+#include <stdint.h>
 int main(void) {
-    return 42;
+    uint32_t answer = 42;
+    return (int)answer;
 }
 '@ | Set-Content -LiteralPath $guest -NoNewline
 $object = Join-Path $work 'hello.kro'
