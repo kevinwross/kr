@@ -3237,3 +3237,107 @@ TEST_CASE("kr216 copies an odd explicit-layout aggregate return tail byte-exactl
     // The old word tail wrote 2 bytes at offset 2.
     CHECK(assembly.find("    ST [R7+2], R6\n") == std::string::npos);
 }
+
+TEST_CASE("kr216 guards far FP argument and frame-slot loads against the disp7 range") {
+    // A wide fixed parameter list puts the incoming stack arguments past FP+127,
+    // and enough parameters push an aggregate value's frame slot past SP+127.
+    // Direct `[FP+N]` / `[SP+N]` text would then be rejected by the assembler.
+    {
+        Module module(krc::target::TargetId::Kr216);
+        const auto word = module.types().int_type(16);
+        std::vector<TypePtr> types(70, word);
+        auto* function = module.add_function(
+            "many", module.types().function_type(word, types), Linkage::External);
+        for (std::size_t index = 0; index < types.size(); ++index) {
+            function->add_parameter(word, "p" + std::to_string(index));
+        }
+        auto* entry = function->add_block("entry");
+        IRBuilder builder(module.types());
+        builder.set_insert_point(entry);
+        builder.create_ret(module.constant_int(word, 0));
+
+        const auto assembly = emit_assembly(module);
+        INFO(assembly);
+        CHECK(assembly.find("    LD R7, #") != std::string::npos);
+        CHECK(assembly.find("    ADD R7, FP\n") != std::string::npos);
+        krc::asmkr216::AssembledProgram program;
+        std::string error;
+        CHECK_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+    }
+    {
+        Module module(krc::target::TargetId::Kr216);
+        const auto i32 = module.types().int_type(32);
+        const auto record = module.types().struct_type(
+            "Ten", {module.types().int_type(16), module.types().int_type(16),
+                    module.types().int_type(16), module.types().int_type(16),
+                    module.types().int_type(16)},
+            {"a", "b", "c", "d", "e"});
+        const auto pointer = module.types().pointer_type(record);
+        std::vector<TypePtr> parameters(40, i32);
+        parameters.push_back(pointer);
+        auto* function = module.add_function(
+            "far_return", module.types().function_type(record, parameters),
+            Linkage::External);
+        for (std::size_t index = 0; index < parameters.size(); ++index) {
+            function->add_parameter(parameters[index],
+                                    index + 1 == parameters.size() ? "p"
+                                                                   : "x" + std::to_string(index));
+        }
+        auto* entry = function->add_block("entry");
+        IRBuilder builder(module.types());
+        builder.set_insert_point(entry);
+        auto* value = builder.create_load(record, function->parameters.back().get(),
+                                          false, 0, "value");
+        builder.create_ret(value);
+
+        const auto assembly = emit_assembly(module);
+        INFO(assembly);
+        // The aggregate load result sits past SP+127; Ret's source reads must
+        // address it through R6 itself without clobbering the R7 destination.
+        CHECK(assembly.find("    LD R6, #") != std::string::npos);
+        CHECK(assembly.find("    ADD R6, SP\n") != std::string::npos);
+        krc::asmkr216::AssembledProgram program;
+        std::string error;
+        CHECK_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+    }
+    {
+        Module module(krc::target::TargetId::Kr216);
+        const auto i32 = module.types().int_type(32);
+        const auto record = module.types().struct_type(
+            "Ten", {module.types().int_type(16), module.types().int_type(16),
+                    module.types().int_type(16), module.types().int_type(16),
+                    module.types().int_type(16)},
+            {"a", "b", "c", "d", "e"});
+        const auto pointer = module.types().pointer_type(record);
+        std::vector<TypePtr> parameters(40, i32);
+        parameters.push_back(pointer);
+        parameters.push_back(pointer);
+        auto* function = module.add_function(
+            "far_store", module.types().function_type(module.types().void_type(),
+                                                      parameters),
+            Linkage::External);
+        for (std::size_t index = 0; index < parameters.size(); ++index) {
+            function->add_parameter(
+                parameters[index],
+                index + 2 >= parameters.size()
+                    ? (index + 2 == parameters.size() ? "src" : "dst")
+                    : "x" + std::to_string(index));
+        }
+        auto* entry = function->add_block("entry");
+        IRBuilder builder(module.types());
+        builder.set_insert_point(entry);
+        auto* value = builder.create_load(
+            record, function->parameters[function->parameters.size() - 2].get(), false,
+            0, "value");
+        builder.create_store(value, function->parameters.back().get());
+        builder.create_ret();
+
+        const auto assembly = emit_assembly(module);
+        INFO(assembly);
+        CHECK(assembly.find("    LD R6, #") != std::string::npos);
+        CHECK(assembly.find("    ADD R6, SP\n") != std::string::npos);
+        krc::asmkr216::AssembledProgram program;
+        std::string error;
+        CHECK_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+    }
+}

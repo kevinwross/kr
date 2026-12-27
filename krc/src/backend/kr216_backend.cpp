@@ -1412,6 +1412,46 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             out += "    STB [" + scratch + "], " + std::string(reg) + "\n";
         }
     };
+    // Frame loads allow a far slot: the address is built in the destination
+    // register itself, so neither an argument register nor the return
+    // destination in R7 is clobbered by an address scratch (DGX Low: big-frame
+    // direct [SP+N] emissions used to reach the assembler out of range).
+    const auto frame_load = [&](std::uint32_t offset, std::string_view reg) {
+        if (offset <= 127) {
+            out += "    LD " + std::string(reg) + ", [SP+" +
+                   std::to_string(offset) + "]\n";
+        } else {
+            out += "    LD " + std::string(reg) + ", #" + std::to_string(offset) +
+                   "\n";
+            out += "    ADD " + std::string(reg) + ", SP\n";
+            out += "    LD " + std::string(reg) + ", [" + std::string(reg) + "]\n";
+        }
+    };
+    const auto frame_load_byte = [&](std::uint32_t offset, std::string_view reg) {
+        if (offset <= 127) {
+            out += "    LDBU " + std::string(reg) + ", [SP+" +
+                   std::to_string(offset) + "]\n";
+        } else {
+            out += "    LD " + std::string(reg) + ", #" + std::to_string(offset) +
+                   "\n";
+            out += "    ADD " + std::string(reg) + ", SP\n";
+            out += "    LDBU " + std::string(reg) + ", [" + std::string(reg) +
+                   "]\n";
+        }
+    };
+    // FP-relative incoming stack arguments have the same far-offset guard: a
+    // large fixed argument list can put argument 5 past the 7-bit displacement.
+    const auto load_from_fp = [&](std::uint32_t offset, std::string_view reg) {
+        if (offset <= 127) {
+            out += "    LD " + std::string(reg) + ", [FP+" +
+                   std::to_string(offset) + "]\n";
+        } else {
+            out += "    LD " + std::string(reg) + ", #" + std::to_string(offset) +
+                   "\n";
+            out += "    ADD " + std::string(reg) + ", FP\n";
+            out += "    LD " + std::string(reg) + ", [" + std::string(reg) + "]\n";
+        }
+    };
     const auto load_address = [&](const ir::Value* value, std::string_view reg,
                                   std::uint32_t adjust = 0) {
         const auto offset = slot(value) + adjust;
@@ -1744,7 +1784,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     }
     out += "    ENTER #" + std::to_string(layout.frame_size) + ", #0\n";
     if (layout.has_return_pointer) {
-        out += "    ST [SP+" + std::to_string(layout.return_pointer) + "], R6\n";
+        frame_store(layout.return_pointer, "R6");
     }
 
     std::vector<const ir::Value*> parameter_values;
@@ -1775,7 +1815,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         }
         if (argument.on_stack) {
             const auto base = 4u + 2u * argument.first_stack_word;
-            out += "    LD R7, [FP+" + std::to_string(base) + "]\n";
+            load_from_fp(base, "R7");
             if (argument.aggregate) {
                 const auto copy_size = type_size(argument.value->type);
                 copy_from_pointer(
@@ -1784,7 +1824,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         has_explicit_record_layout(argument.value->type));
             } else {
                 for (std::uint32_t word = 0; word < argument.words; ++word) {
-                    out += "    LD R7, [FP+" + std::to_string(base + 2 * word) + "]\n";
+                    load_from_fp(base + 2 * word, "R7");
                     frame_store(destination + 2 * word, "R7");
                 }
             }
@@ -2103,13 +2143,12 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     for (std::uint32_t offset = 0;
                          byte_exact_tail ? offset + 2 <= size : offset < size;
                          offset += kSlotSize) {
-                        out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
+                        frame_load(source + offset, "R6");
                         out += "    ST " + r3_address(offset) + ", R6\n";
                     }
                     if (byte_exact_tail) {
                         const auto tail = size - 1;
-                        out += "    LD R6, [SP+" +
-                               std::to_string(source + tail) + "]\n";
+                        frame_load(source + tail, "R6");
                         out += "    STB " + r3_address(tail) + ", R6\n";
                     }
                     break;
@@ -3281,18 +3320,17 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         const bool byte_exact_tail =
                             (size % kSlotSize != 0) &&
                             has_explicit_record_layout(value->type);
-                        out += "    LD R7, [SP+" + std::to_string(layout.return_pointer) + "]\n";
+                        frame_load(layout.return_pointer, "R7");
                         for (std::uint32_t offset = 0;
                              byte_exact_tail ? offset + kSlotSize <= size
                                              : offset < size;
                              offset += kSlotSize) {
-                            out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
+                            frame_load(source + offset, "R6");
                             out += "    ST [R7+" + std::to_string(offset) + "], R6\n";
                         }
                         if (byte_exact_tail) {
                             const auto tail = size - 1;
-                            out += "    LDBU R6, [SP+" +
-                                   std::to_string(source + tail) + "]\n";
+                            frame_load_byte(source + tail, "R6");
                             out += "    STB [R7+" + std::to_string(tail) +
                                    "], R6\n";
                         }
