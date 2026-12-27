@@ -14,6 +14,10 @@ The merged tree's authoritative documents live at the repository root:
 | [docs/project-workflow-implementation.md](project-workflow-implementation.md) | approved implementation contract for the recents-first home, single-target catalog-driven projects, PROJECT/return navigation, kr232 kernel pair and Build-card memory map ([mockups](mockups/project-workflow/README.md)) |
 | [docs/project-multi-target-v3.md](project-multi-target-v3.md) | version-3 multi-target `.krproj` schema, profile resolution/validation API, discovery/coexistence and the pending host/builder/UI wiring (ADR 0086) |
 | [docs/code-size.md](code-size.md) | the checked code-size measurement: audit source set, metrics and baseline |
+| [docs/q4-family-gate-decision-brief.md](q4-family-gate-decision-brief.md) | Q4 decision record: local gates are the documented procedure; no remote CI |
+| [docs/q8-tests-registry-spike.md](q8-tests-registry-spike.md) | Q8 spike on the compiler test registry: measurements, options, defer recommendation |
+| [docs/implementation-tracker-split-proposal.md](implementation-tracker-split-proposal.md) | proposal (lead-owned) to split historical gate evidence out of `krc/implementation.md` |
+| [docs/sanitizer-platform-gap.md](sanitizer-platform-gap.md) | MSVC/Linux sanitizer platform gap: evidence, disposition and closure options |
 | [p0-checklist.md](../p0-checklist.md) | P0's execution checklist |
 | [p0/](../p0/) | P0 working papers, including the frozen parity corpus |
 | [scripts/](../scripts/) | the gate entry points (`gate-x64.ps1` for the Windows Debug/Release gate by default, with `-IncludeLinux` for the full six-row x64 matrix; `gate-x64.sh`, `gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, the code-size measurement, and the release/verify scripts |

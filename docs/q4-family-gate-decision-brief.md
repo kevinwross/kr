@@ -2,7 +2,10 @@
 
 **Date:** 2026-12-27
 **Owner:** `build-review-impl` (BUILD-01, task-248)
-**Status:** brief for the lead's Q4 decision; no CI or scheduled job was created
+**Status:** decided — the lead accepted **Option A** on 2026-12-27: local gates
+are the documented procedure; no remote CI or scheduled job is created; no
+`check-family.ps1` claim is kept. The options below are retained as the record
+of the decision. No CI or scheduled job was created.
 
 ## Question
 
