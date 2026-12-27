@@ -24,9 +24,17 @@ std::string trim(std::string_view text) {
 }
 
 bool parse_size(std::string_view text, std::uint64_t& value) {
-    text = field(text, 0, text.size());
-    while (!text.empty() && text.back() == ' ') {
+    while (!text.empty() &&
+           (text.back() == ' ' || text.back() == '\n' || text.back() == '\r' ||
+            text.back() == '\t')) {
         text.remove_suffix(1);
+    }
+    // ar fields are blank-padded; GNU ar left-justifies its numbers, but other
+    // writers (and some GNU variants) right-justify them. Leading blanks used to
+    // fail from_chars -- including on the `//` long-name table header, which
+    // rejected the whole archive at the size-field parse (DGX Low).
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
     }
     if (text.empty()) {
         return false;
@@ -37,37 +45,55 @@ bool parse_size(std::string_view text, std::uint64_t& value) {
     return result.ec == std::errc{} && result.ptr == end;
 }
 
-std::string member_name(std::string_view raw, std::string_view long_names,
-                        std::span<const std::uint8_t> data) {
+bool member_name(std::string_view raw, std::string_view long_names,
+                 std::span<const std::uint8_t> data, std::string& name,
+                 std::string& error) {
+    name.clear();
     if (raw.starts_with("#1/")) {
         std::uint64_t length = 0;
-        if (parse_size(raw.substr(3), length) && length <= data.size()) {
-            return std::string(reinterpret_cast<const char*>(data.data()),
-                               static_cast<std::size_t>(length));
+        if (!parse_size(raw.substr(3), length) || length > data.size()) {
+            error = "archive member has an invalid extended name length";
+            return false;
         }
-        return {};
+        name.assign(reinterpret_cast<const char*>(data.data()),
+                    static_cast<std::size_t>(length));
+        return true;
     }
     if (raw.starts_with("/") && raw.size() > 1 && raw[1] >= '0' && raw[1] <= '9') {
         std::uint64_t offset = 0;
         if (!parse_size(raw.substr(1), offset) || offset >= long_names.size()) {
-            return {};
+            error = "archive member long-name reference '" + std::string(raw) +
+                    "' is outside the string table";
+            return false;
         }
         std::size_t end = static_cast<std::size_t>(offset);
         while (end < long_names.size() && long_names[end] != '\n') {
             ++end;
         }
-        auto name = std::string(long_names.substr(static_cast<std::size_t>(offset),
-                                                  end - static_cast<std::size_t>(offset)));
+        name = std::string(long_names.substr(static_cast<std::size_t>(offset),
+                                             end - static_cast<std::size_t>(offset)));
+        while (!name.empty() && name.back() == '\r') {
+            name.pop_back();
+        }
         if (!name.empty() && name.back() == '/') {
             name.pop_back();
         }
-        return name;
+        if (name.empty()) {
+            error = "archive member long-name reference '" + std::string(raw) +
+                    "' names an empty entry";
+            return false;
+        }
+        return true;
     }
-    auto name = trim(raw);
+    name = trim(raw);
     if (!name.empty() && name.back() == '/') {
         name.pop_back();
     }
-    return name;
+    if (name.empty()) {
+        error = "archive member has an empty name";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -114,22 +140,25 @@ bool read_archive(std::span<const std::uint8_t> bytes, std::vector<ArchiveMember
             ++position;
         }
         const auto raw_name = field(header, 0, 16);
-        if (raw_name.starts_with("//")) {
+        const std::string trimmed_raw = trim(raw_name);
+        if (trimmed_raw == "//") {
             long_names = std::string_view(reinterpret_cast<const char*>(data.data()),
                                           data.size());
             continue;
         }
-        if (raw_name.starts_with("/ ") || trim(raw_name) == "/") {
+        // The SVR4 symbol table is `/`; GNU's 64-bit variant is `/SYM64/`. Neither
+        // is an object member.
+        if (trimmed_raw == "/" || trimmed_raw == "/SYM64/") {
             continue;
         }
-        const auto name = member_name(raw_name, long_names, data);
-        if (name.empty()) {
-            continue;
+        std::string name;
+        if (!member_name(trimmed_raw, long_names, data, name, error)) {
+            return false;
         }
         std::size_t name_length = 0;
-        if (raw_name.starts_with("#1/")) {
+        if (trimmed_raw.starts_with("#1/")) {
             std::uint64_t length = 0;
-            if (parse_size(raw_name.substr(3), length) && length <= data.size()) {
+            if (parse_size(trimmed_raw.substr(3), length) && length <= data.size()) {
                 name_length = static_cast<std::size_t>(length);
             }
         }
