@@ -1048,12 +1048,17 @@ bool find_kdbg_section(std::span<const std::uint8_t> image, KdbgSection& section
         table_offset = read_u32(image, 28);
         string_offset = read_u32(image, 36);
         if (section_count > 0) {
-            const auto first = table_offset;
-            if (first + kSectionEntrySize > image.size()) {
+            // `table_offset` is a u32 from the image: adding the entry size in
+            // u32 wrapped near 2^32 and passed, after which the image_base read
+            // went out of bounds. Bound the start and the remaining extent
+            // separately, as the KR32/KR216 path below does.
+            if (table_offset > image.size() ||
+                kSectionEntrySize > image.size() - table_offset) {
                 error = "KR16 section table is out of bounds";
                 return false;
             }
-            section.image_base = read_u16(image, first + 8);
+            section.image_base =
+                read_u16(image, static_cast<std::size_t>(table_offset) + 8);
         }
     } else {
         section.container = "k216";

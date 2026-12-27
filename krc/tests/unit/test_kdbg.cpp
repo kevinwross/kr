@@ -173,3 +173,24 @@ TEST_CASE("A KR32 image carries .kdbg with the base it was built for") {
     CHECK_FALSE(krc::debug::decode_kdbg_image(mismatched, rejected, error));
     CHECK(error.find("does not match") != std::string::npos);
 }
+
+TEST_CASE("a KR16 container whose section-table offset wraps is refused") {
+    // DGX/Basalt Low: the kex path added kSectionEntrySize to a u32 table
+    // offset, so 0xFFFFFFF0 + 32 wrapped to 0x10 and passed the bounds check,
+    // after which the image_base read indexed past the buffer.
+    std::vector<std::uint8_t> image(64, 0);
+    image[0] = 'K';
+    image[1] = 'R';
+    image[2] = '1';
+    image[3] = '6';
+    image[20] = 1;  // section count
+    const std::uint32_t table = 0xFFFFFFF0u;
+    for (unsigned index = 0; index < 4; ++index) {
+        image[28 + index] = static_cast<std::uint8_t>((table >> (8 * index)) & 0xFF);
+        image[36 + index] = 0;  // string offset
+    }
+    krc::debug::KdbgSection section;
+    std::string error;
+    CHECK_FALSE(krc::debug::find_kdbg_section(image, section, error));
+    CHECK(error.find("out of bounds") != std::string::npos);
+}
