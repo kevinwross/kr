@@ -322,13 +322,18 @@ review M-36), not the VM surface's 0/124/125/126 policy:
 |---|---|
 | success, and `--help`/`--version` where the surface accepts them | 0 |
 | processing, I/O, link or malformed-input failure (missing source/image, compile or link error, bad layout, failed `--dump-symbols`) | 1 |
-| command-line usage error: unknown option/target, missing operand or option value, conflicting flags (`-S -c`, one `-o` with multiple `-c`/`-S` inputs), invalid option value, target/suffix contradiction, `no output requested`, bare `krc`/`krld` | 2 |
+| command-line usage error: unknown option/target, missing operand or option value, conflicting flags (`-S -c`, one `-o` with multiple `-c`/`-S` inputs), invalid option value, target/suffix contradiction, `--base=0`, empty `--entry=`, `--json` without `--dump-symbols`, `no output requested`, bare `krc`/`krld` | 2 |
 
 `krc` and `krld` accept `--help` and `--version` (exit 0). `krc image` accepts `--help` (exit 0)
 and has no `--version` option: `krc image --version` is an unknown option (usage error, 2). Bare
 `krc` and `krld` print usage on stderr and exit 2. Usage errors print usage/diagnostics on stderr;
 the toolchain's own output goes to stdout. The toolchain's `--version` text and built-in help
 (`krc --help`, `krc image --help`, `krld --help`) state the same convention.
+
+Three option combinations are explicit usage errors rather than silent fallbacks: an explicit
+`--base=0` (omit `--base` for the target default), an empty `--entry=` (omit it for `_start`),
+and `krc --json` without `--dump-symbols`. They exit 2 and leave no output; `--base=0` and empty
+`--entry=` apply to both `krld` and `krc image`.
 
 ---
 

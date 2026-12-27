@@ -56,13 +56,15 @@ source copies. See *Prebuilt objects* in §6 and the trial `runtime/README.md` f
 These are freestanding target libraries, not a host libc.
 
 No sysroot environment variable: pass `--sysroot DIR`/`--sysroot=DIR`; `krc` searches
-`<sysroot>/include` then `<sysroot>/<target>/include` after any `-I`. An installed prefix (and the
-proposed release root) finds `share/krc/sysroot` beside `bin/`; the repository's Release collection
-at `bin/` does **not** look in `bin/share/krc/sysroot` automatically (the fallback is
-`<prefix>/share/krc/sysroot` for an installed prefix, and a configure-recorded build stage can
-mask the gap on a development machine), so pass `--sysroot=bin/share/krc/sysroot`. The debugger's
-`--load` passes the collection's sysroot itself. On Linux the VMs need `libSDL2-2.0.so.0`;
-`krc`/`krld` do not.
+`<sysroot>/include` then `<sysroot>/<target>/include` after any `-I`. Without `--sysroot`, `krc`
+prefers a sysroot beside the executable: `<exe-dir>/../share/krc/sysroot`, then
+`<exe-dir>/../sysroot`, then `<exe-dir>/sysroot` (the first with an `include/` directory), and
+only if none exists falls back to the configure-recorded build stage. An installed prefix
+(`<prefix>/bin/krc`) therefore finds `<prefix>/share/krc/sysroot` automatically. The repository's
+Release collection at `bin/` does **not**: its sysroot is `bin/share/krc/sysroot`, while `bin/..`
+is the repository root (the Debug collection at `bin/debug` does match `../share`), so pass
+`--sysroot=bin/share/krc/sysroot` for it. The debugger's `--load` passes the collection's sysroot
+itself. On Linux the VMs need `libSDL2-2.0.so.0`; `krc`/`krld` do not.
 
 ## 3. Build model, formats and determinism
 
@@ -79,7 +81,9 @@ carries KDBG); `--flat`, `-l`, `--map`, `--sym` produce a raw image, listing, ma
 `krc -c hello.c` writes `hello.kr32.kro` next to the source (`--target` changes the label);
 `krc -S hello.c` writes `hello.kr32.s` in the current directory; `-o` overrides both. `krc image -o
 hello` appends the target extension (`.flat` under `--flat`); `krld -o hello` writes `hello`
-exactly. With several inputs and no `-o` each gets its own output; with `-o` all write that path.
+exactly. With several `-c`/`-S` inputs and no `-o`, each gets its own output; one `-o` with
+several `-c`/`-S` inputs is refused as a usage error rather than overwriting. Linking several
+inputs into one `-o` image is normal.
 The same inputs give byte-identical objects/images: stable order, no timestamps; different absolute
 roots need `--source-root`/`--root-map` (section 5). `-O2` is the default, so omitting `-O` and
 passing `-O2` are identical.
@@ -129,7 +133,8 @@ is a KR232 compile-time option for the full runtime (section 6); the linker cann
 out.kro` gives `out.kro.lst`), `krc -S -l` also writes assembly, and `krc -l file.s` lists assembly
 without an object; `--listing=FILE` names it. **A bare `krc -l hello.c` (no `-c`/`-S`) writes no
 listing.** `krc image -l` writes the linked listing (`<output>.lst`); `krld` has no listing.
-`--dump-symbols IMAGE` prints KDBG (`--json`; one image; exits 1 on failure).
+`--dump-symbols IMAGE` prints KDBG (`--json`; one image; exits 1 on failure). `--json` is only
+valid with `--dump-symbols`; using it alone is a usage error (exit 2).
 
 `-I` and `-D NAME[=VALUE]` are accepted (valueless `-D` is `1`); there is no `-U` or `-include`.
 Include order is the quoting file's directory, each `-I`, `<sysroot>/include`, then
@@ -155,6 +160,14 @@ physical paths.
 `--sym` is a KR32 sidecar). `krld --help` names the default as `0x200` for kr216 and kr232;
 `krc image --help` says "the target's load address". Inputs are KRO objects,
 `.s` or `ar` archives; mixed target IDs fail.
+
+An explicit `--base=0` is refused as a usage error (omit `--base` to get the target default), and
+an empty `--entry=` is refused (`--entry requires a name`; omit it for `_start`); both apply to
+`krld` and `krc image`. An undefined **weak** reference resolves to 0, as with GNU ld; a strong
+undefined reference is still an error. The KRO reader validates the section-payload and
+string-table bounds component-wise and rejects relocation records whose offset/width leaves
+their source section or whose width is unsupported, naming the object/record instead of reading
+out of bounds.
 **`krc image` vs `krld`:** `krc image` defaults `--target=kr32`
 (selecting `.s` assembly, the appended extension and the `-o` suffix check) and supports `-l`;
 `krld` infers the target from objects, needs `--target` only for `.s`, writes `-o` exactly and has
@@ -329,6 +342,11 @@ driver/linker errors are one line (`krc: error: ...`, `krld: ...`, `krc image: .
   remove stops. No KR32OS/BIOS loading; no separate debugger binary/editor; DAP is stdio-only;
   `--layout` is placement only; no shared libraries or dynamic linking; `--gc-sections` is opt-in
   on raw commands (KR216/KR232 helpers default it on).
+- **Deferred debug-format limits.** KDBG scope records have no 64-bit form: their start/end are
+  u32 and truncate on images wider than 4 GiB (only reachable with the profile-only kr64 target;
+  deferred). KR32 images retain the consumed `.debug_info` bridge section (asymmetric with
+  KR216/KR232, which drop it); this is retained for compatibility and is deferred bloat cleanup,
+  not a correctness issue.
 
 ## 11. Where the detail lives
 

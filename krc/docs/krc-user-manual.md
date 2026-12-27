@@ -97,11 +97,17 @@ An installed prefix has a different layout:
 ```
 
 `krc` compiled into a build tree knows its staged sysroot by absolute path, so
-the examples below need no `--sysroot`. An installed `krc` keeps that build-time
-path, so pass the installed sysroot explicitly:
+the examples below need no `--sysroot`. Without `--sysroot`, `krc` first checks
+the layouts beside the executable — `<exe-dir>/../share/krc/sysroot`,
+`<exe-dir>/../sysroot`, then `<exe-dir>/sysroot`, taking the first that has an
+`include/` directory — and only then falls back to the configure-recorded build
+stage. An installed prefix (`<prefix>/bin/krc`) therefore finds its own
+`share/krc/sysroot` automatically. The repository's Release collection at
+`bin/` keeps its sysroot at `bin/share/krc/sysroot`, which is not one of those
+relative candidates (`bin/..` is the repository root), so pass it explicitly:
 
 ```powershell
-& $krc --sysroot C:\krc\share\krc\sysroot -c hello.c
+& $krc --sysroot C:\krc\bin\share\krc\sysroot -c hello.c
 ```
 
 ### The sysroot
@@ -859,16 +865,20 @@ krc image [options] objects... -o image
 | `--record-absolute-paths` | Opt out of the fail-closed recorded-path policy: in a build that passes `--source-root` or `--root-map`, an absolute recorded path no option covers is recorded unchanged instead of refusing the translation unit. It changes no rewrite and is a compile-stage option, not a link one. Use it for a debugging session that wants the physical external paths; a cross-host build wants the `--root-map` instead |
 | `-l [FILE]`, `--listing=FILE` | Write a listing; the default name derives from the output name or the source. A bare `-l` consumes the next argument only when it ends in `.lst`; use `--listing=FILE` for any other name |
 | `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr216`, or `.kr232` image |
-| `--json` | JSON output for `--dump-symbols` |
+| `--json` | JSON output for `--dump-symbols`; `--json` without `--dump-symbols` is a usage error (exit 2) |
 
 With several inputs, `krc` compiles each independently. Without `-o`, every
 output is named from its own source, so several objects can be produced in one
-invocation. With `-o`, all inputs write the same path; pass one input per
-invocation when `-o` is used.
+invocation. One `-o` with several `-c`/`-S` inputs is refused as a usage error
+(exit 2) instead of silently overwriting; pass one input per invocation when
+`-o` is used, or omit `-o` for per-source outputs. Linking several inputs into
+one `-o` image is normal.
 
-`krc` exits `0` on success, `1` when a diagnostic was reported, and `2` for a
-usage error (unknown option, missing option value, unknown target). The `image`
-subcommand reports every error, usage included, as `1`.
+`krc`, `krc image` and `krld` share the exit-status convention in
+[§13](#13-diagnostics-and-troubleshooting): `0` success (and `--help`/`--version`
+where accepted), `1` processing/I/O/link/malformed-input failure, `2` usage
+error. `krc image` accepts `--help` only; `krc image --version` is an unknown
+option and exits `2`.
 
 A bare `krc --target=kr216 file.c` with no stage flag writes `file.kr216.s`; with
 `-o FILE` it writes an object instead. The other targets reject a bare invocation
@@ -883,8 +893,8 @@ krc image [options] objects... -o image
 | Option | Meaning |
 |---|---|
 | `--target=NAME` | Target for `.s` inputs and for the output-extension check (default `kr32`) |
-| `--entry=NAME` | Entry symbol (default `_start`) |
-| `--base=ADDR` | Image base; decimal or `0x` hex, and `0` uses the target's default |
+| `--entry=NAME` | Entry symbol (default `_start`); an empty `--entry=` is a usage error (exit 2) |
+| `--base=ADDR` | Image base; decimal or `0x` hex. Omit `--base` for the target default; an explicit `--base=0` is refused as a usage error (exit 2) |
 | `--flat` | Write a raw image instead of a container |
 | `--source-root=DIR` | At link time, rewrite debug source paths that are still absolute under `DIR`; paths the compiler already made relative are left alone |
 | `--root-map=FROM=TO`, repeated | At link time, map bridge records under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a record already made portable is left alone |
@@ -919,8 +929,8 @@ krld [options] objects... -o image
 | `--version` | Print the version and build |
 | `--help`, `-h` | Print usage |
 | `--target=NAME` | Target used to assemble `.s` inputs (default `kr32`); the linked objects determine the image target |
-| `--entry=NAME` | Entry symbol (default `_start`) |
-| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x200` KR216/KR232. The KR216 `0x200` default was confirmed by the Q2/H-08 review decision (2026-12-27); `krc image` and `krld` agree. |
+| `--entry=NAME` | Entry symbol (default `_start`); an empty `--entry=` is a usage error (exit 2) |
+| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x200` KR216/KR232. Omit `--base` for the default; an explicit `--base=0` is refused as a usage error (exit 2). The KR216 `0x200` default was confirmed by the Q2/H-08 review decision (2026-12-27); `krc image` and `krld` agree. |
 | `-o FILE` | Output image; the name is used exactly, with no suffix appended |
 | `--flat` | Write the raw image: allocated sections at their addresses, no header |
 | `--map=FILE`, `--map FILE` | Write the deterministic image map |
@@ -995,7 +1005,15 @@ refused:
 krld: objects have different target IDs
 ```
 
-`krld` exits `0` on success and `1` on any error.
+`krld` and `krc image` use the shared exit-status convention in
+[§13](#13-diagnostics-and-troubleshooting): `0` success, `1` processing, I/O,
+link or malformed-input failure, `2` command-line usage error.
+
+An undefined **weak** reference resolves to 0, as with GNU ld; a strong
+undefined reference is still an error. The KRO reader validates section-payload
+and string-table bounds component-wise and rejects relocation records whose
+offset/width leaves their source section or whose width is unsupported, naming
+the object/record instead of reading out of bounds.
 
 ## 12. Files, names, and output
 
@@ -1197,6 +1215,12 @@ A missing file input is reported before compilation:
 - **No host C library.** The target sees only the sysroot headers and the
   runtime objects it links; the host's headers and libraries are not visible.
 - **No implicit runtime.** `krc -c` does not link for KR32, KR216, or KR232.
+- **Deferred debug-format limits.** KDBG scope records have no 64-bit form:
+  their start/end are u32 and truncate on images wider than 4 GiB (only
+  reachable with the profile-only kr64 target; deferred). KR32 images retain
+  the consumed `.debug_info` bridge section (asymmetric with KR216/KR232,
+  which drop it); this is retained for compatibility and is deferred bloat
+  cleanup, not a correctness issue.
 
 ## 15. Where the detail lives
 
