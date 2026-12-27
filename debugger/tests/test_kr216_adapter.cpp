@@ -1003,7 +1003,7 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 // spans carrying the bytes the loader placed, and the machine's stack and I/O
 // windows follow them. The values are session.kr216's own section table: code
 // runs from the reset vector at 0x0100 to the end of the last .text section at
-// 0x0446, with 0x0247 bytes of sections inside that 0x0347-byte range. The
+// 0x044A, with 0x024B bytes of sections inside that 0x034B-byte range. The
 // zero-initialized storage is part of the data span; no separate BSS row is
 // emitted for this fixture.
 KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
@@ -1021,8 +1021,8 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0100U);
-        CHECK_EQ(code->reserved, 0x0347U);
-        CHECK_EQ(code->used, 0x0247U);
+        CHECK_EQ(code->reserved, 0x034BU);
+        CHECK_EQ(code->used, 0x024BU);
         CHECK(code->used_known);
     }
 
@@ -1030,7 +1030,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(rodata != nullptr);
     if (rodata != nullptr) {
         CHECK(rodata->role == krdbg::MemoryRole::Data);
-        CHECK_EQ(rodata->base, 0x0448U);
+        CHECK_EQ(rodata->base, 0x044CU);
         CHECK_EQ(rodata->reserved, 4U);
         CHECK_EQ(rodata->used, 4U);
         CHECK(rodata->used_known);
@@ -1040,7 +1040,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(data != nullptr);
     if (data != nullptr) {
         CHECK_EQ(data->role, krdbg::MemoryRole::Data);
-        CHECK_EQ(data->base, 0x044CU);
+        CHECK_EQ(data->base, 0x0450U);
         CHECK_EQ(data->reserved, 6U);
         CHECK_EQ(data->used, 6U);
         CHECK(data->used_known);

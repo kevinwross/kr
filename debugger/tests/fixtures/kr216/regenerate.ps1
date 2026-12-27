@@ -53,20 +53,23 @@ function Link-Fixture([string] $image, [string[]] $objects) {
 
 # crt0 is the entry every fixture links with; the console fixture also reads
 # through the runtime's write trampoline and the fixture-only read trampoline.
+# crt0 calls __krc_run_atexit after main returns; the fixtures link no libc, so
+# atexit_stub.s supplies that runtime hook as a no-op.
 Compile-From $sourcesRoot 'targets/kr216/runtime/crt0.s' "$workText/crt0.o"
 Compile-From $sourcesRoot 'targets/kr216/runtime/syscalls.s' "$workText/syscalls.o"
+Compile-From $rootDir "$fixtures/src/atexit_stub.s" "$workText/atexit_stub.o"
 Compile-From $rootDir "$fixtures/src/console_read.s" "$workText/console_read.o"
 
 # loaded.kr216: the two-instruction program the load, layout, reset and
 # disassembly tests use.
 Compile-From $rootDir "$fixtures/src/loaded.c" "$workText/loaded.o" @('-O0')
-Link-Fixture 'loaded.kr216' @("$workText/crt0.o", "$workText/loaded.o")
+Link-Fixture 'loaded.kr216' @("$workText/crt0.o", "$workText/atexit_stub.o", "$workText/loaded.o")
 
 # session.kr216: the C fixture. It has parameters, locals, globals, an
 # aggregate, a three-frame call chain and the console.
 Compile-From $rootDir "$fixtures/src/symbols_c.c" "$workText/symbols_c.o" @('-O0')
 Link-Fixture 'session.kr216' @(
-    "$workText/crt0.o", "$workText/symbols_c.o",
+    "$workText/crt0.o", "$workText/atexit_stub.o", "$workText/symbols_c.o",
     "$workText/syscalls.o", "$workText/console_read.o")
 
 # session_o1.kr216: the same program at -O1, where the code generator folds
@@ -74,12 +77,12 @@ Link-Fixture 'session.kr216' @(
 # records at this level, so the frame-label tests cover the folded forms.
 Compile-From $rootDir "$fixtures/src/symbols_c.c" "$workText/symbols_c_o1.o" @('-O1')
 Link-Fixture 'session_o1.kr216' @(
-    "$workText/crt0.o", "$workText/symbols_c_o1.o",
+    "$workText/crt0.o", "$workText/atexit_stub.o", "$workText/symbols_c_o1.o",
     "$workText/syscalls.o", "$workText/console_read.o")
 
 # symbols_cpp.kr216: a class, a member function's `this` and a member global.
 Compile-From $rootDir "$fixtures/src/symbols_cpp.cpp" "$workText/symbols_cpp.o" @('-O0')
-Link-Fixture 'symbols_cpp.kr216' @("$workText/crt0.o", "$workText/symbols_cpp.o")
+Link-Fixture 'symbols_cpp.kr216' @("$workText/crt0.o", "$workText/atexit_stub.o", "$workText/symbols_cpp.o")
 
 # symbols_asm.kr216: a hand-written `_start` that calls the C helper. The kr216
 # assembler emits no KDBG records for .s text, so the image's source lines are
@@ -96,6 +99,7 @@ Link-Fixture 'symbols_asm.kr216' @("$workText/symbols_asm.o", "$workText/symbols
 Compile-From $rootDir "$fixtures/src/display_abi.c" "$workText/display_abi.o" @('-O0')
 Compile-From $rootDir "$fixtures/src/display.c" "$workText/display.o" @('-O0')
 Link-Fixture 'display.kr216' @(
-    "$workText/crt0.o", "$workText/syscalls.o", "$workText/display_abi.o",
+    "$workText/crt0.o", "$workText/atexit_stub.o", "$workText/syscalls.o",
+    "$workText/display_abi.o",
     "$workText/display.o")
 Write-Host 'fixtures rebuilt; the adapter tests read them by name'

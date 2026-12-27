@@ -40,6 +40,7 @@ endfunction()
 
 compile("${WORK}/crt0.o" "${SOURCES}" "targets/kr216/runtime/crt0.s")
 compile("${WORK}/syscalls.o" "${SOURCES}" "targets/kr216/runtime/syscalls.s")
+compile("${WORK}/atexit_stub.o" "${REPO}" "${FIXTURE_PREFIX}/src/atexit_stub.s")
 compile("${WORK}/console_read.o" "${REPO}" "${FIXTURE_PREFIX}/src/console_read.s")
 compile("${WORK}/display_abi.o" "${REPO}" "${FIXTURE_PREFIX}/src/display_abi.c" -O0)
 compile("${WORK}/display.o" "${REPO}" "${FIXTURE_PREFIX}/src/display.c" -O0)
@@ -51,10 +52,11 @@ compile("${WORK}/symbols_asm.o" "${REPO}" "${FIXTURE_PREFIX}/src/symbols_asm.s")
 compile("${WORK}/symbols_asm_helper.o" "${REPO}"
         "${FIXTURE_PREFIX}/src/symbols_asm_helper.c" -O0)
 
-# display.kr216 links the fixture-side ABI wrappers and the SYS trampolines; it
-# has no libc and no sysroot headers, so its bytes do not depend on the host.
+# display.kr216 links the fixture-side ABI wrappers, the SYS trampolines and the
+# no-op atexit hook crt0 calls; it has no libc and no sysroot headers, so its
+# bytes do not depend on the host.
 execute_process(COMMAND "${KRLD}" --entry=_start
-                        "${WORK}/crt0.o" "${WORK}/syscalls.o"
+                        "${WORK}/crt0.o" "${WORK}/atexit_stub.o" "${WORK}/syscalls.o"
                         "${WORK}/display_abi.o" "${WORK}/display.o"
                         -o "${WORK}/display.kr216"
                 WORKING_DIRECTORY "${REPO}"
@@ -72,7 +74,8 @@ endif()
 # link(<image> <objects...>): links from the repository root with crt0.
 function(link image)
     execute_process(COMMAND "${KRLD}" --entry=_start
-                            "${WORK}/crt0.o" ${ARGN} -o "${WORK}/${image}"
+                            "${WORK}/crt0.o" "${WORK}/atexit_stub.o" ${ARGN}
+                            -o "${WORK}/${image}"
                     WORKING_DIRECTORY "${REPO}"
                     RESULT_VARIABLE state ERROR_VARIABLE error)
     if(NOT state EQUAL 0)

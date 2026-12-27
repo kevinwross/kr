@@ -1,5 +1,5 @@
 MEMORY
-code  247/347
+code  24B/34B
 rodata  4/4
 data  6/6
 stack  0/FDF0 peak ?

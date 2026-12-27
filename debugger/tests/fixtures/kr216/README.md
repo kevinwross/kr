@@ -18,10 +18,12 @@ not hand-made:
 
 The sources live in `src/` and the assertions are in
 `tests/test_kr216_adapter.cpp` and `tests/test_kr216_scenarios.cpp`. The minimal
-images link `crt0` plus the runtime's write trampoline and a fixture-only read
-trampoline (`src/console_read.s`); no libc, 0.8-4 KB. `display.kr216` links the
-fixture-side display wrappers `src/display_abi.c` and the SYS trampolines: no
-libc and no sysroot headers, so its bytes are reproducible on Windows and Linux.
+images link `crt0`, the no-op `__krc_run_atexit` hook crt0 calls
+(`src/atexit_stub.s`, since these fixtures link no libc), the runtime's write
+trampoline and a fixture-only read trampoline (`src/console_read.s`); no libc,
+0.8-4 KB. `display.kr216` links the fixture-side display wrappers
+`src/display_abi.c`, the SYS trampolines and the same atexit stub: no libc and
+no sysroot headers, so its bytes are reproducible on Windows and Linux.
 The C/C++ fixtures are compiled `-O0` so a named local is in its frame slot at
 every source line; `session_o1.kr216` is the deliberate `-O1` case. `-O2` is not
 a supported debug level until the kr216 producer emits register locations.
