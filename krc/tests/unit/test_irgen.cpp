@@ -116,6 +116,17 @@ Generated generate_cxx_with_sysroot(std::string source, krc::target::TargetId ta
     return generate_for(std::move(source), target, true, std::move(options));
 }
 
+// The C counterpart of generate_cxx_with_sysroot: `stdarg.h` and the target's
+// own bits headers come from the checked-in sysroot, as they do through the CLI.
+Generated generate_c_with_sysroot(std::string source, krc::target::TargetId target) {
+    Preprocessor::Options options;
+    const std::filesystem::path root = std::filesystem::path(KRC_SOURCE_DIR) / "sysroot";
+    options.include_paths.emplace_back(root / "include");
+    options.include_paths.emplace_back(
+        root / std::string(krc::target::to_string(target)) / "include");
+    return generate_for(std::move(source), target, false, std::move(options));
+}
+
 // Counts the calls and invokes of `callee` in every function named
 // `function_name`. An overloaded member has one function per signature, so the
 // caller names the exact symbol it expects rather than the plain spelling.
@@ -8073,6 +8084,55 @@ int sle64(long long a, long long b) { if (a <= b) return 1; return 0; }
         CHECK(assembly->find("CMP R0, R2\n        " + std::string(item.low_signed)) ==
               std::string::npos);
     }
+}
+
+TEST_CASE("KR32 va_start skips fixed integer arguments passed on the stack") {
+    const auto generated = generate_c_with_sysroot(R"SRC(
+#include <stdarg.h>
+int over(int a, int b, int c, int d, int e, ...) {
+    va_list ap;
+    va_start(ap, e);
+    return (int)va_arg(ap, int);
+}
+int within(int a, ...) {
+    va_list ap;
+    va_start(ap, a);
+    return (int)va_arg(ap, int);
+}
+)SRC", krc::target::TargetId::Kr32);
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+
+    const auto function_named = [&](const std::string& name)
+        -> const krc::ir::Function* {
+        for (const auto& function : generated.module->functions()) {
+            if (function && function->name == name) return function.get();
+        }
+        return nullptr;
+    };
+    // a-d take R0-R3 and e is the fifth fixed integer word: on the caller's
+    // outgoing stack area at frame_size + 8. The first variadic slot follows e.
+    const auto* over = function_named("over");
+    REQUIRE(over != nullptr);
+    const auto over_frame = static_cast<std::uint64_t>(backend.frame_bytes(*over));
+    CHECK(assembly->find("LEA R0, [R7 + " + std::to_string(over_frame + 12) + "]") !=
+          std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + " + std::to_string(over_frame + 8) + "]") ==
+          std::string::npos);
+    // With no fixed word on the stack the first variadic slot is frame_size + 8.
+    const auto* within = function_named("within");
+    REQUIRE(within != nullptr);
+    const auto within_frame = static_cast<std::uint64_t>(backend.frame_bytes(*within));
+    CHECK(assembly->find("LEA R0, [R7 + " + std::to_string(within_frame + 8) + "]") !=
+          std::string::npos);
 }
 
 TEST_CASE("A C++ record braced assignment constructs and assigns via operator=") {

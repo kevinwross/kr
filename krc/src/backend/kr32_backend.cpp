@@ -5484,11 +5484,35 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         store_value(out, function, layout, instruction, "R0");
         break;
     }
-    case ir::Opcode::VaStart:
+    case ir::Opcode::VaStart: {
+        // The caller stores fixed integer words that overflow R0-R3 in its
+        // outgoing area at frame_size + 8, and the variadic slots follow the
+        // last fixed word. Point va_list at the first variadic slot rather than
+        // at the first fixed stack word.
+        std::size_t fixed_integer_words = 0;
+        for (const auto& parameter : function.parameters) {
+            if (!parameter || ir::is_float(parameter->type)) {
+                continue;
+            }
+            if (parameter->type &&
+                parameter->type->kind == ir::TypeKind::Struct) {
+                std::string size_error;
+                const auto size = size_of(parameter->type, size_error);
+                if (size_error.empty()) {
+                    fixed_integer_words += (size + 3) / 4;
+                }
+            } else {
+                fixed_integer_words += is_wide(parameter->type) ? 2 : 1;
+            }
+        }
+        const std::size_t fixed_stack_words =
+            fixed_integer_words > 4 ? fixed_integer_words - 4 : 0;
         emit_lea(out, machine::Operand::physical(0),
-                 machine::Operand::frame_offset(layout.frame_size + 8));
+                 machine::Operand::frame_offset(layout.frame_size + 8 +
+                                                fixed_stack_words * 4));
         store_value(out, function, layout, instruction, "R0");
         break;
+    }
     case ir::Opcode::Load: {
         // A pointer that names a frame slot addresses it directly, so the load
         // is an addressing mode rather than a LEA followed by an indirect load.
