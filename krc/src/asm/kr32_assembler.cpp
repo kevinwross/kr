@@ -282,6 +282,12 @@ bool parse_integer(std::string_view text, std::int64_t& value) {
         base = 16;
         text.remove_prefix(2);
     }
+    // KR32 is a 32-bit machine: an immediate may name any 32-bit pattern
+    // (0xFFFFFFFF is the word -1), and a negative literal has to fit the signed
+    // range. Anything wider would silently truncate when the instruction or
+    // memory operand is encoded (Basalt Low: [0x110000000] encoded as [0]).
+    constexpr std::uint64_t kMaxUnsigned = 0xFFFFFFFFull;
+    constexpr std::uint64_t kMinMagnitude = 0x80000000ull;
     std::uint64_t magnitude = 0;
     for (const auto character : text) {
         unsigned digit = 0;
@@ -297,10 +303,19 @@ bool parse_integer(std::string_view text, std::int64_t& value) {
         if (digit >= base) {
             return false;
         }
+        if (magnitude > (kMaxUnsigned - digit) / base) {
+            return false;
+        }
         magnitude = magnitude * base + digit;
     }
-    value = negative ? -static_cast<std::int64_t>(magnitude)
-                     : static_cast<std::int64_t>(magnitude);
+    if (negative) {
+        if (magnitude > kMinMagnitude) {
+            return false;
+        }
+        value = -static_cast<std::int64_t>(magnitude);
+    } else {
+        value = static_cast<std::int64_t>(magnitude);
+    }
     return true;
 }
 
@@ -363,6 +378,11 @@ bool parse_memory(std::string_view text, MemoryOperand& memory, std::string& err
             // vector slot through a constant, which the parser has already
             // substituted, so the numeric form has to mean what the symbolic one
             // does rather than falling through to "invalid base".
+            if (absolute_value < -2147483648LL ||
+                absolute_value > 4294967295LL) {
+                error = "memory address is outside the 32-bit range";
+                return false;
+            }
             memory.mode = 5;
             memory.displacement = static_cast<std::int32_t>(absolute_value);
             memory.has_symbol = false;
@@ -381,7 +401,16 @@ bool parse_memory(std::string_view text, MemoryOperand& memory, std::string& err
     auto magnitude_text = trim(rest.substr(1));
     std::int64_t magnitude = 0;
     if (parse_integer(magnitude_text, magnitude)) {
-        memory.displacement = static_cast<std::int32_t>(negative ? -magnitude : magnitude);
+        if (magnitude > 0x80000000LL) {
+            error = "memory displacement is outside the 32-bit range";
+            return false;
+        }
+        const std::int64_t signed_value = negative ? -magnitude : magnitude;
+        if (signed_value < -2147483648LL || signed_value > 2147483647LL) {
+            error = "memory displacement is outside the signed 32-bit range";
+            return false;
+        }
+        memory.displacement = static_cast<std::int32_t>(signed_value);
         return true;
     }
     if (negative) {
@@ -808,12 +837,19 @@ private:
     std::string substitute_constants(std::string_view text) const {
         std::string out;
         std::size_t index = 0;
+        const auto identifier_start = [](char character) {
+            return std::isalpha(static_cast<unsigned char>(character)) != 0 ||
+                   character == '_' || character == '.' || character == '$';
+        };
+        const auto identifier_part = [](char character) {
+            return std::isalnum(static_cast<unsigned char>(character)) != 0 ||
+                   character == '_' || character == '.' || character == '$';
+        };
         while (index < text.size()) {
             const auto character = text[index];
-            if (std::isalpha(static_cast<unsigned char>(character)) || character == '_') {
+            if (identifier_start(character)) {
                 std::size_t end = index;
-                while (end < text.size() &&
-                       (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) {
+                while (end < text.size() && identifier_part(text[end])) {
                     ++end;
                 }
                 const std::string name(text.substr(index, end - index));
@@ -919,13 +955,32 @@ bool Assembler::parse(std::string_view source, std::string& error) {
             } else if (directive == ".FINI_ARRAY") {
                 section = kFiniArraySection;
                 debug_info_section = false;
-            } else if (directive == ".GLOBAL" || directive == ".GLOBL") {
-                global_names_.emplace(std::string(rest));
-            } else if (directive == ".WEAK") {
-                weak_names_.emplace(std::string(rest));
-                global_names_.emplace(std::string(rest));
-            } else if (directive == ".EXTERN") {
-                external_names_.emplace(std::string(rest));
+            } else if (directive == ".GLOBAL" || directive == ".GLOBL" ||
+                       directive == ".WEAK" || directive == ".EXTERN") {
+                // A directive accepts a comma-separated name list: `.globl a, b`.
+                // Treating the rest as one name registered `"a, b"` and left both
+                // symbols local.
+                const auto names = split_operands(rest);
+                if (names.empty()) {
+                    error = "line " + std::to_string(line_number) + ": " +
+                            std::string(spelling) + " expects a symbol name";
+                    return false;
+                }
+                for (const auto& name : names) {
+                    if (!is_identifier(name)) {
+                        error = "line " + std::to_string(line_number) +
+                                ": invalid symbol name '" + name + "'";
+                        return false;
+                    }
+                    if (directive == ".WEAK") {
+                        weak_names_.emplace(name);
+                    }
+                    if (directive == ".EXTERN") {
+                        external_names_.emplace(name);
+                    } else {
+                        global_names_.emplace(name);
+                    }
+                }
             } else if (directive == ".ALIGN") {
                 std::int64_t value = 0;
                 if (!parse_integer(rest, value) || value <= 0) {
@@ -1138,7 +1193,10 @@ bool Assembler::layout(std::string& error) {
         if (item.kind == ItemKind::Instruction) {
             bool extension = false;
             if (!instruction_layout(item, extension, error)) {
-                error = "line " + std::to_string(item.line) + ": " + error;
+                error = "line " + std::to_string(item.line) + ": " +
+                        (error.empty()
+                             ? "invalid operands for '" + item.mnemonic + "'"
+                             : error);
                 return false;
             }
             item.offset = section_offset(item.section);

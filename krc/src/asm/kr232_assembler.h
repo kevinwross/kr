@@ -44,7 +44,7 @@ struct AssembledProgram {
 // every label is placed; a label out of the nine-bit range is an error rather
 // than a truncation.
 //
-// `far_calls` emits every call in the indirect form (`ld r8, #symbol; call r8`).
+// `far_calls` emits every call in the indirect form (`ld r7, #symbol; call r7`).
 // A call that crosses an object boundary cannot be widened afterwards -- the
 // linker patches a field, it cannot grow one -- so an object whose calls all
 // leave it asks for the wide form here.

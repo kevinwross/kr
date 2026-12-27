@@ -670,3 +670,92 @@ TEST_CASE("KR32 assembler rejects malformed instructions instead of encoding gar
         CHECK_FALSE(error.empty());
     }
 }
+
+TEST_CASE("KR32 assembler rejects integer and memory literals outside the 32-bit range") {
+    // [0x110000000] used to wrap through strtoul/int32 casts and encode as [0].
+    for (const char* line : {
+             "LOAD R0, [0x110000000]",
+             "LOAD R0, [R1 + 0x110000000]",
+             "STORE [4294967296], R0",
+             "MOV R0, #0x110000000",
+             "MOV R0, #4294967296",
+             "ADJSP #0x110000000",
+         }) {
+        AssemblyResult result;
+        std::string error;
+        CAPTURE(line);
+        CHECK_FALSE(krc::asmkr32::assemble(
+            std::string("        ") + line + "\n", result, error));
+        CHECK_FALSE(error.empty());
+    }
+    // A whole unsigned 32-bit pattern is still a legal literal, and the
+    // signed minimum remains available.
+    const auto result = assemble_or_fail(R"ASM(
+        MOV R0, #0xFFFFFFFF
+        LOAD R1, [0xFFFFFFFF]
+        MOV R2, #-2147483648
+)ASM");
+    CHECK_FALSE(result.text.empty());
+}
+
+TEST_CASE("KR32 assembler never emits an empty operand-shape diagnostic") {
+    // FADD with four operands used to return false from instruction_layout
+    // without setting an error, producing "line N: " with no explanation.
+    for (const char* line : {
+             "FADD F0, F1, F2, F3",
+             "FMUL F0, F1, F2, F3",
+             "JMP R0, R1",
+             "MOV R0, R1, R2",
+         }) {
+        AssemblyResult result;
+        std::string error;
+        CAPTURE(line);
+        CHECK_FALSE(krc::asmkr32::assemble(
+            std::string("        ") + line + "\n", result, error));
+        const auto colon = error.find(':');
+        REQUIRE(colon != std::string::npos);
+        std::string detail = error.substr(colon + 1);
+        while (!detail.empty() && detail.front() == ' ') {
+            detail.erase(detail.begin());
+        }
+        CHECK_FALSE(detail.empty());
+    }
+}
+
+TEST_CASE("KR32 assembler accepts .globl name lists") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        .globl a, b
+a:
+        RET
+b:
+        RET
+)ASM");
+    const auto symbol = [&](std::string_view name) {
+        for (const auto& entry : result.symbols) {
+            if (entry.name == name) return &entry;
+        }
+        return static_cast<const krc::asmkr32::AssembledSymbol*>(nullptr);
+    };
+    const auto* first = symbol("a");
+    const auto* second = symbol("b");
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    CHECK(first->global);
+    CHECK(second->global);
+    CHECK(symbol("a, b") == nullptr);
+}
+
+TEST_CASE("KR32 assembler substitutes .equ names beginning with dot or dollar") {
+    const auto constants = assemble_or_fail(R"ASM(
+        .equ .Loffset, 8
+        .equ $size, 4
+        MOV R0, #.Loffset
+        ADD R0, R0, #$size
+)ASM");
+    const auto literals = assemble_or_fail(R"ASM(
+        MOV R0, #8
+        ADD R0, R0, #4
+)ASM");
+    CHECK(constants.text == literals.text);
+}
