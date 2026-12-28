@@ -26,6 +26,13 @@ struct krc_memory_block {
     unsigned int element_size;
 };
 
+/* Guest targets address the whole block with unsigned int words. A host-side
+ * test that compiles this file natively may override the narrowing to pass a
+ * pointer through an integer of pointer width first. */
+#ifndef KRC_MEMORY_ADDRESS
+#define KRC_MEMORY_ADDRESS(pointer) ((unsigned int)(pointer))
+#endif
+
 /* SYS 6: R0/R2 = block address, R1/R3 = byte length (target dependent),
  * result R0/R2 = byte count or a negative status. */
 int __krc_memory_request(const struct krc_memory_block *block, unsigned int length);
@@ -71,8 +78,8 @@ static void krc_memory_fallback_fill(unsigned char *to, unsigned char value,
 void *memcpy(void *destination, const void *source, unsigned int count) {
     struct krc_memory_block block;
     block.operation = KRC_MEMORY_COPY;
-    block.destination = (unsigned int)destination;
-    block.source = (unsigned int)source;
+    block.destination = KRC_MEMORY_ADDRESS(destination);
+    block.source = KRC_MEMORY_ADDRESS(source);
     block.count = count;
     block.value = 0;
     block.element_size = 1;
@@ -86,8 +93,8 @@ void *memcpy(void *destination, const void *source, unsigned int count) {
 void *memmove(void *destination, const void *source, unsigned int count) {
     struct krc_memory_block block;
     block.operation = KRC_MEMORY_MOVE;
-    block.destination = (unsigned int)destination;
-    block.source = (unsigned int)source;
+    block.destination = KRC_MEMORY_ADDRESS(destination);
+    block.source = KRC_MEMORY_ADDRESS(source);
     block.count = count;
     block.value = 0;
     block.element_size = 1;
@@ -101,7 +108,7 @@ void *memmove(void *destination, const void *source, unsigned int count) {
 void *memset(void *destination, int value, unsigned int count) {
     struct krc_memory_block block;
     block.operation = KRC_MEMORY_FILL;
-    block.destination = (unsigned int)destination;
+    block.destination = KRC_MEMORY_ADDRESS(destination);
     block.source = 0;
     block.count = count;
     block.value = (unsigned int)(unsigned char)value;

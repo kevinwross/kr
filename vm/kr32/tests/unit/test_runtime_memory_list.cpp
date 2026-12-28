@@ -33,15 +33,16 @@ extern "C" int __krc_memory_request(const struct krc_memory_block *block,
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4302 4311 4312)
-#elif defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wpointer-to-int-cast"
+#else
+// Guest pointers fit in unsigned int; the host test is 64-bit, so narrow
+// through a pointer-width integer to keep the guest expression unchanged.
+#define KRC_MEMORY_ADDRESS(pointer) ((unsigned int)(unsigned long)(pointer))
 #endif
 #include "../../../../krc/targets/common/runtime/memory.inc"
 #if defined(_MSC_VER)
 #pragma warning(pop)
-#elif defined(__GNUC__)
-#pragma GCC diagnostic pop
+#else
+#undef KRC_MEMORY_ADDRESS
 #endif
 #undef memcpy
 #undef memmove
