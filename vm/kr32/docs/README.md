@@ -22,7 +22,7 @@ merged tree's documentation index is [../../../docs/README.md](../../../docs/REA
 | [graphics.md](graphics.md) | The graphics and console API presented to guest programs. |
 | [testing.md](testing.md) | Test layout, focused runs, and the full gate. |
 | [debug-instruments.md](../debug-instruments.md) | `--watch`, `--break`, `--watch-page`, `--watch-fp` and the trace options. |
-| [arm64-tester.md](arm64-tester.md) | Instructions for the ARM64 tester; results go in `arm64-test-log.md`. |
+| [ARM64 build and test](../../../docs/arm64-build-test.md) | Current native ARM64 build/test procedure for the Raspberry Pi builders; historical results are in `arm64-test-log.md`. |
 
 ## Where the toolchain lives
 

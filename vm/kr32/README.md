@@ -62,10 +62,10 @@ cmake --build --preset linux-gcc-debug
 ctest --preset linux-gcc-debug
 ```
 
-The other presets are `linux-gcc-release`, `linux-clang-debug`,
-`linux-sanitize` (AddressSanitizer and UndefinedBehaviorSanitizer) and
-`linux-arm64-release` for a native ARM64 host. Build natively; do not
-cross-compile.
+The other presets are `linux-gcc-release`, `linux-clang-debug`, and
+`linux-sanitize` (AddressSanitizer and UndefinedBehaviorSanitizer). There is no
+separate ARM64 preset: build natively on the Raspberry Pi builders using the
+same Linux presets; see [`../../docs/arm64-build-test.md`](../../docs/arm64-build-test.md).
 
 A WSL build belongs on an ext4 mirror, not on `/mnt/c`: mount paths in debug data
 and coarse timestamps make mount builds and incremental work unreliable.

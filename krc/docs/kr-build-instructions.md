@@ -8,7 +8,9 @@
 > [`scripts/README.md`](../../scripts/README.md), and see
 > [`krc/scripts/README.md`](../scripts/README.md) for the audit of the imported
 > scripts. Where this guide and the root documents disagree, the root documents
-> win.
+> win. For current native ARM64 builds and tests, use the root
+> [`docs/arm64-build-test.md`](../../docs/arm64-build-test.md); the ARM64
+> commands below are pre-merge history.
 
 How to build, test and install the KR family from a fresh session: the compiler
 (`krcompiler`), the four VM trees (`kr32`, `kr16`, `kr232`, `kr216`), and the

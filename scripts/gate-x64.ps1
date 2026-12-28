@@ -28,8 +28,9 @@
     rows do not run and no canonical collection is refreshed. Logs and a
     summary.txt go under build/gate-x64/<UTC stamp>/ (or -LogDir).
 
-    ARM64 is excluded: it is suspended, so no ARM64 step runs and no ARM64 host
-    is contacted.
+    ARM64 is outside this x64 gate: it is run separately by scripts/gate-arm64.ps1
+    (see docs/arm64-build-test.md), so no ARM64 step runs and no ARM64 host is
+    contacted here.
 
     -WhatIf is the dry run: it prints every deletion, command, canonical refresh
     and the Linux plan, changes nothing, and exits non-zero when a real run would
@@ -298,7 +299,7 @@ function Invoke-NativeLogged {
 function Write-PlanOutput {
     Write-Host ''
     $planScope = if ($IncludeLinux) { 'Windows + WSL Linux' } else { 'Windows only; pass -IncludeLinux for the four Linux rows' }
-    Write-Plan "== x64 gate plan ($planScope; ARM64 excluded)"
+    Write-Plan "== x64 gate plan ($planScope; ARM64 handled separately)"
     $head = if ($script:State) { $script:State.Head } else { '' }
     $short = if ($script:State) { $script:State.Short } else { '' }
     Write-Plan "revision: $head ($short)"
@@ -351,7 +352,7 @@ function Write-PlanOutput {
     } else {
         Write-Plan "row-count assertions: Windows $defaultRows rows for [default] in scripts/row-counts.tsv (Linux rows and sanitizer are checked when -IncludeLinux runs)"
     }
-    Write-Plan 'ARM64: excluded (suspended; no ARM64 step is run)'
+    Write-Plan 'ARM64: outside this x64 gate (use scripts/gate-arm64.ps1; see docs/arm64-build-test.md)'
 }
 
 function Write-Summary {
@@ -371,7 +372,7 @@ function Write-Summary {
     }
     $lines.Add(('{0,-26} {1}' -f 'canonical Windows', $script:CanonicalWindows))
     $lines.Add(('{0,-26} {1}' -f 'canonical Linux (mirror)', $script:CanonicalLinux))
-    $lines.Add(('{0,-26} {1}' -f 'ARM64', 'excluded (suspended; not run)'))
+        $lines.Add(('{0,-26} {1}' -f 'ARM64', 'outside x64 gate (see docs/arm64-build-test.md)'))
     if ($Reason) {
         $lines.Add('')
         $lines.Add("reason: $Reason")

@@ -246,10 +246,12 @@ Still open or explicitly not closed:
 
 - **G-021 — guest stdio.** The file API and the five guest C wrappers ship; stdio is
   deferred for the 64 KiB address space, recorded in §5 and `vm/kr216/kr216-isa.md` §13.1.
-- **G-208 — ARM64 gate.** Fixed: ARM64 runs at `9f1830a`, `93ecebf` and `fae2874`
-  cover Bitsmack's four rows and Bitscratch's debug/release/sanitize rows. Bitsmack
-  and Bitscratch are currently working on another project, so Batch 1 ARM64
-  verification is deferred; the Windows gate is the Batch 1 acceptance gate.
+- **G-208 — ARM64 gate.** Fixed and active on the two Pi 5 builders at Carnation
+  (`bitwhiz` sanitize; `bitsplit` gcc/clang debug and gcc release), with the
+  equivalent `bitsmack`/`bitscratch` Surprise pair as a separate-network fallback
+  (`-Site surprise`). The current procedure is
+  [docs/arm64-build-test.md](docs/arm64-build-test.md), run by
+  `scripts/gate-arm64.ps1`; historical gate evidence is in `krc/implementation.md`.
 - **G-228 through G-232** are the Batch 1 residual findings recorded above; none
   blocks the Batch 1 Windows gate.
 
@@ -257,10 +259,7 @@ Evidence of closure: the P0–P2 + heap/C++ program passed Windows at `966b7d6`
 (1685/1685), Linux x64 at `d930188` (1685/1685/1683/1685) and ARM64 at `d930188`
 (1682/1682/1680/1682). The P1/P2 program passed the clean Windows gate at `df47be8` (1720/1720),
 Linux x64 at `df47be8` (1720/1720/1718/1720) and ARM64 at `df47be8`
-(1717/1717/1715/1717). Evidence is in `krc/implementation.md`. The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
-1498/1498 PASS; sanitize tests 1496/1496 PASS, stale sanitize `kr232_` assertion
-corrected; ARM64 suspended, not host-gated at 69f697b). Prior ARM64 evidence is 1472
-default / 1470 sanitize rows at `93ecebf`, with Bitscratch's Clang 14 sanitize
-build at `fae2874`; Linux x64 host builds remain deferred and ARM64 is unavailable
-while we are away from the machines. `cli-contract.md` §4/§9 records the current surface and the intended
+(1717/1717/1715/1717). Evidence is in `krc/implementation.md`. The current native ARM64
+procedure and host split are in [docs/arm64-build-test.md](docs/arm64-build-test.md);
+Linux x64 runs on WSL. `cli-contract.md` §4/§9 records the current surface and the intended
 machine differences.

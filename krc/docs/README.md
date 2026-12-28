@@ -18,7 +18,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 - [krc-user-manual.md](krc-user-manual.md) — imported pre-merge manual for building and linking with `krc` and `krld`; superseded as the current guide by [KrcKrldUserGuide.md](KrcKrldUserGuide.md).
 - [kr-build-instructions.md](kr-build-instructions.md) — the family build and gate guide: presets, gate flags, install prefixes, generated images, and the clean-build procedure.
 - [new-target-guide.md](new-target-guide.md) — the checklist for bringing up architecture number five.
-- [arm64-tester.md](arm64-tester.md) — the tester loop for the Raspberry Pi host.
+- [ARM64 build and test](../../docs/arm64-build-test.md) — the current native ARM64 procedure for the Raspberry Pi builders.
 - [benchmarking.md](benchmarking.md) — the dynamic instruction benchmarks and their recorded rows.
 - [cxx-front-end-gaps.md](cxx-front-end-gaps.md) — C++ constructs the front end still rejects, each with a reproducer.
 
@@ -69,7 +69,6 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 These are kept for their record of a moment; they are not current guidance.
 
-- [../Arm64-readme.md](../Arm64-readme.md) — the ARM64 verification checklist, superseded by [arm64-tester.md](arm64-tester.md).
 - [../new-target-guide.md](../new-target-guide.md) — the 2026-11-21 target-backend guide at revision `73611af`, superseded by [new-target-guide.md](new-target-guide.md).
 
 The pre-merge `handoff-11-19-26.md` and `Optimizer-handoff.md` are not carried in the merged tree.

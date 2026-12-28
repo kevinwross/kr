@@ -9,6 +9,7 @@ The merged tree's authoritative documents live at the repository root:
 | [gaps.md](../gaps.md) | the living gap register and worklist |
 | [README.md](../README.md) | what the tree is, how to build, gate and release it |
 | [AGENTS.md](../AGENTS.md) | standing instructions for working in the tree |
+| [docs/arm64-build-test.md](arm64-build-test.md) | canonical native ARM64 build/test procedure for the Raspberry Pi builders at Carnation (`bitwhiz`/`bitsplit`) and Surprise (`bitsmack`/`bitscratch`); two-host split, site fallback, single-host fallback, `scripts/gate-arm64.ps1` |
 | [docs/dbg-command.md](dbg-command.md) | the in-VM debugger command: design, milestones and decisions |
 | [docs/project-manager-plan.md](project-manager-plan.md) | folder-rooted multi-file project model, manifest, project manager UI, multi-target artifacts and build plan |
 | [docs/project-workflow-implementation.md](project-workflow-implementation.md) | approved implementation contract for the recents-first home, single-target catalog-driven projects, PROJECT/return navigation, kr232 kernel pair and Build-card memory map ([mockups](mockups/project-workflow/README.md)) |

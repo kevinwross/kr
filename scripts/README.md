@@ -8,6 +8,7 @@ toolchain collections.
 | `doctor.ps1` / `doctor.sh` | Report whether the host has the tools a gate needs; non-zero when one is missing. |
 | `gate-x64.ps1` | x64 gate entry point on the Windows dev host: Windows Debug/Release by default, plus the four Linux rows when `-IncludeLinux` is passed; clean builds, one suite at a time, row assertions, canonical refresh only at the end. `-WhatIf` prints the plan. |
 | `gate-x64.sh` | Linux half of `gate-x64.ps1`, and the four-row x64 gate on a native Linux host; from a `/mnt` checkout it refreshes the ext4 mirror and re-executes there. `--plan` prints the plan. |
+| `gate-arm64.ps1` | ARM64 gate over SSH: fresh detached worktrees at one pushed SHA on the current Carnation pair `bitwhiz` (sanitize) and `bitsplit` (gcc/clang debug, gcc release); `-Site surprise` selects `bitsmack`/`bitscratch` on the separate Surprise network. Temporary builds, local logs/summary, automatic worktree cleanup. `-Mode single` runs all four on one host; `-PlanOnly` previews. See [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). |
 | `gate-windows.ps1` | Windows host gate: doctor, configure, build, test, row-count assertion. `-SkipCollect` leaves the canonical collection to the caller. |
 | `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller. |
 | `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`. |
@@ -30,6 +31,12 @@ x64 entry point). There is **no remote CI** configured and no
 `check-family.ps1` in this tree or its history; every gate is a local run on
 the host named. The Q4 decision brief is
 [`docs/q4-family-gate-decision-brief.md`](../docs/q4-family-gate-decision-brief.md).
+ARM64 is a separate local gate: `scripts/gate-arm64.ps1` uses SSH to the
+`bitwhiz`/`bitsplit` Raspberry Pi builders at the current Carnation site;
+`-Site surprise` selects the equivalent `bitsmack`/`bitscratch` pair on the
+separate Surprise network. Its procedure and host split are in
+[`docs/arm64-build-test.md`](../docs/arm64-build-test.md). The x64 gate does not
+run or contact ARM64.
 
 The T2/M-37 and H-13 review paths (`gate-clean.ps1`, `install-tools.ps1`,
 `check-family.ps1`, the pre-merge `gate-windows.ps1`/`gate-linux.sh`/
@@ -122,8 +129,9 @@ Preconditions and order:
   a clean preflight. On Windows, `-IncludeLinux -WhatIf` also runs the Linux half's
   `--plan` in WSL as the Linux preflight; the default Windows-only plan does not
   contact WSL.
-- ARM64 is excluded: builds are suspended, so the gate runs no ARM64 step and
-  contacts no ARM64 host.
+- ARM64 is outside the x64 gate: it is handled by `scripts/gate-arm64.ps1` and
+  [`docs/arm64-build-test.md`](../docs/arm64-build-test.md); this gate runs no
+  ARM64 step and contacts no ARM64 host.
 
 On a native Linux x64 host, `scripts/gate-x64.sh` is the x64 gate entry point (run it
 with `bash scripts/gate-x64.sh`): it runs the four Linux rows (clean builds, one suite

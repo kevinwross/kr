@@ -58,7 +58,8 @@ KR32OS pair: the OS sources are retained but not built or loaded.
 
 The Windows artifact is a single executable and contains no `SDL2.dll`. The
 Linux x64 tarball requires SDL2 **2.32** from the system package manager and
-bundles no SDL2. The ARM64 artifact is built by the tester on the Pi.
+bundles no SDL2. The ARM64 artifact is built natively on the Pi; see the root
+[ARM64 build and test](../docs/arm64-build-test.md).
 
 ## Build
 

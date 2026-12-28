@@ -45,7 +45,7 @@ __pycache__/
 **/.krdbg/
 /examples/build/
 
-# Private VM copies for the executed tests (see Arm64-readme.md). Kept outside
+# Private VM copies for the executed tests (see docs/arm64-build-test.md). Kept outside
 # build/ so a clean gate does not delete them, and never committed: they are
 # ~50 MB of binaries that belong to the sibling repositories.
 /vm/

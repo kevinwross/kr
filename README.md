@@ -8,9 +8,9 @@ with their compiler (`krc`, `krld`), the shared host layer (`krcm`) and the debu
 themselves: `<vm> dbg <image>` opens it in process. Windows Debug/Release and Linux gcc
 Debug/Release, clang and sanitize are green at measured row counts; the two packages
 install and separate consumers build; compiler parity is byte-identical; the release
-archives are reproducible. ARM64 was verified at `b879bed`/`15dec44`; Linux x64 and
-ARM64 host builds are deferred for now (2026-12-15) while smaller target projects are
-underway.
+archives are reproducible. ARM64 is built and tested natively on the Raspberry Pi
+builders; see [`docs/arm64-build-test.md`](docs/arm64-build-test.md) and
+`scripts/gate-arm64.ps1`. The ARM64 gate is separate from the x64 gate.
 
 **kr16 is out of scope.** It keeps its own repository and is not imported, built or released
 from this tree. The compiler's kr16 target support is removed with it.
@@ -42,6 +42,11 @@ The gate entry points are `scripts/gate-windows.ps1` and `scripts/gate-linux.sh`
 `scripts/gate-x64.sh`). **Remote CI is not configured**, and no `check-family.ps1` exists in
 this tree: every gate is a local run on the host named. See
 [`docs/q4-family-gate-decision-brief.md`](docs/q4-family-gate-decision-brief.md).
+The ARM64 procedure is separately documented in
+[`docs/arm64-build-test.md`](docs/arm64-build-test.md) and run by
+`scripts/gate-arm64.ps1` on the current Carnation pair (`bitwhiz`/`bitsplit`).
+`-Site surprise` selects the equivalent `bitsmack`/`bitscratch` pair on the
+separate Surprise network.
 
 ## Release
 
@@ -107,5 +112,6 @@ resolve by file name.
   tree neither builds nor reads them.
 - Linux builds run from the ext4 mirror (`~/mirrors/<repo>`), never from `/mnt/c`.
 - Inner loop: Windows x64 Debug. Batch gate: Windows Debug + WSL. Milestone: Release,
-  sanitize, and the Linux/ARM64 host rows when scheduled; Linux x64 and ARM64 host
-  builds are deferred for now (2026-12-15) after the latest verification.
+  sanitize, and the four native ARM64 rows. The ARM64 procedure is the two-host split
+  documented in [`docs/arm64-build-test.md`](docs/arm64-build-test.md); never infer
+  ARM64 results from an x64 gate.

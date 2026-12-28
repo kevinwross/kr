@@ -36,6 +36,13 @@ the skipped count; configure the merged root for those rows.
 - The suite runs at the presets' `jobs: 8`; builds use `-j 30`; one build directory per
   agent.
 - **Linux builds run from the ext4 mirror** (`~/mirrors/<repo>`), never from `/mnt/c`.
+- **ARM64 gate:** the Raspberry Pi builders are driven by `scripts/gate-arm64.ps1`;
+  the current Carnation pair is `bitwhiz` (sanitize) and `bitsplit`
+  (gcc-debug/clang-debug/gcc-release), with `-Site surprise` selecting the
+  equivalent `bitsmack`/`bitscratch` pair on the separate Surprise network. The
+  complete procedure, single-host fallback and evidence rules are in
+  [`docs/arm64-build-test.md`](docs/arm64-build-test.md). The x64 gate does not
+  include ARM64.
 - **The default presets fill canonical collections** through the root `kr_bin` target:
   Release puts `krc`, `krld`, `kr32`, `kr216`, `kr232` in `<repo>/bin`; Debug puts
   them in `<repo>/bin/debug`. The clang and sanitizer check builds set

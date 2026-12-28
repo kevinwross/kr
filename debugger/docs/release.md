@@ -77,10 +77,10 @@ krdbg-0.2.0-linux-x64.tar.gz
 ```
 
 SDL2 **2.32** is a system requirement; the tarball bundles no SDL2 library and
-therefore carries no SDL2 notice. For ARM64 on BitWhiz, use
-`--arch arm64`; the default build directory is `build/linux-arm64-release` and
-the artifact is `krdbg-<version>-linux-arm64.tar.gz`. Do not cross-build it on
-x64.
+therefore carries no SDL2 notice. For ARM64 on the Raspberry Pi builders, follow
+[ARM64 build and test](../../docs/arm64-build-test.md); the native release preset
+is `linux-gcc-release` (there is no `linux-arm64-release` preset in the merged
+tree). Do not cross-build it on x64.
 
 The script runs the binary from the staging directory, records its frame hash,
 asserts the license payload and the absence of bundled SDL2, writes
@@ -88,6 +88,6 @@ asserts the license payload and the absence of bundled SDL2, writes
 
 ## Linux ARM64
 
-ARM64 packaging runs on BitWhiz from an ARM64 build. The artifact
-evidence is the packaged tarball and its smoke test, recorded with the release
-revision.
+ARM64 packaging runs natively on the Raspberry Pi builders; use the current
+[ARM64 build and test](../../docs/arm64-build-test.md) procedure for the build
+and record the packaged tarball and its smoke test with the release revision.

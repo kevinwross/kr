@@ -1,6 +1,7 @@
 # ARM64 test log — KRCompiler
 
-Append-only. One entry per tested SHA, newest last, following [arm64-tester.md](arm64-tester.md).
+Append-only. One entry per tested SHA, newest last, following
+[ARM64 build and test](../../docs/arm64-build-test.md).
 
 ## 2026-11-20T03:39:28-08:00 — master @ 6d638c4
 

@@ -4,7 +4,8 @@
 # collections refreshed from the verified builds. gate-x64.ps1 runs this in WSL
 # after the Windows rows and reports all six rows; on a native Linux x64 host it
 # is the x64 entry point and runs the four Linux rows (the MSVC rows are not
-# reachable there). ARM64 is excluded: it is suspended and no ARM64 step runs.
+# reachable there). ARM64 is outside this x64 gate: use scripts/gate-arm64.ps1
+# (see docs/arm64-build-test.md); no ARM64 step runs here.
 #
 # Usage: scripts/gate-x64.sh [--plan] [--revision SHA] [--skip-canonical]
 #                            [--stop-running] [--log-dir DIR]
@@ -103,7 +104,7 @@ expected_total_for() {
 
 print_plan() {
     echo ""
-    echo "== gate-x64 plan (Linux x64 half; ARM64 excluded)"
+    echo "== gate-x64 plan (Linux x64 half; ARM64 handled separately)"
     echo "source: $SOURCE_ROOT"
     if [ "$SOURCE_IS_MNT" = "1" ]; then
         echo "mirror: $TARGET_ROOT (would be refreshed with scripts/kr-mirror.sh --source $SOURCE_ROOT --wait 600)"
@@ -142,7 +143,7 @@ print_plan() {
     else
         echo "logs: $TARGET_ROOT/build/gate-x64/<UTC stamp>/"
     fi
-    echo "ARM64: excluded (suspended; no ARM64 step runs)"
+    echo "ARM64: outside this x64 gate (use scripts/gate-arm64.ps1; see docs/arm64-build-test.md)"
 }
 
 print_summary() {
@@ -162,7 +163,7 @@ print_summary() {
         fi
     done
     printf '%-22s %s\n' 'canonical Linux' "${CANONICAL_STATUS:-not run}"
-    printf '%-22s %s\n' 'ARM64' 'excluded (suspended; not run)'
+    printf '%-22s %s\n' 'ARM64' 'outside x64 gate (see docs/arm64-build-test.md)'
     if [ -n "${LOG_DIR:-}" ]; then
         printf '%-22s %s\n' 'logs' "$LOG_DIR"
     fi
