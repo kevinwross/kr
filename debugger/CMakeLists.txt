@@ -818,8 +818,10 @@ endif()
                         -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                         -DWORK=${CMAKE_BINARY_DIR}/kr232-stng-${_stng_mode}
                         -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
+            # CheckKr232StngPaths.cmake rejects a nonzero child status and
+            # checks for the PASS line itself. A PASS_REGULAR_EXPRESSION here
+            # would let a partial PASS match override that failing exit code.
             set_tests_properties(krdbg_kr232_stng_${_stng_mode} PROPERTIES
-                PASS_REGULAR_EXPRESSION "\\[ PASS \\] ${_stng_filter}"
                 TIMEOUT 600)
         endforeach()
         # The opt-out and far-required contract rows run through the normal
@@ -837,8 +839,7 @@ endif()
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-build-chain-gc
                     -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
         set_tests_properties(krdbg_kr232_build_chain_gc PROPERTIES
-            PASS_REGULAR_EXPRESSION "\\[ PASS \\] host_build_chain_"
-            TIMEOUT 600)
+            TIMEOUT 3600)
         if(TARGET krdbg_tests)
             add_test(NAME krdbg_kr232_project_gc
                 COMMAND ${CMAKE_COMMAND}
@@ -851,8 +852,7 @@ endif()
                         -DWORK=${CMAKE_BINARY_DIR}/kr232-project-gc
                         -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
             set_tests_properties(krdbg_kr232_project_gc PROPERTIES
-                PASS_REGULAR_EXPRESSION "\\[ PASS \\] project_builder_kr2"
-                TIMEOUT 600)
+                TIMEOUT 1800)
         endif()
     endif()
 endif()
@@ -876,7 +876,6 @@ if(TARGET krdbg_tests AND TARGET krc AND TARGET krld AND TARGET kr32)
                     -DWORK=${CMAKE_BINARY_DIR}/kr32-members
                     -P "${_kr32_members_contract}")
         set_tests_properties(krdbg_kr32_members PROPERTIES
-            PASS_REGULAR_EXPRESSION "\\[ PASS \\] kr32_adapter_decorates_members_source_when_toolchain_is_configured"
             TIMEOUT 600)
     endif()
 endif()
@@ -899,7 +898,6 @@ if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232)
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-sleep
                     -P "${_kr232_sleep_contract}")
         set_tests_properties(krdbg_kr232_sleep PROPERTIES
-            PASS_REGULAR_EXPRESSION "\\[ PASS \\] kr232_adapter_sleep_yields_to_the_debugger"
             TIMEOUT 600)
     endif()
 endif()

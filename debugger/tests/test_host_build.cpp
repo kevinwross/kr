@@ -505,6 +505,14 @@ KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
     CHECK(default_link);
     CHECK(default_gc);
     CHECK(default_far_calls);
+    bool default_user_startup = false;
+    for (const std::vector<std::string>& command : defaulted.commands) {
+        for (const std::string& argument : command) {
+            default_user_startup = default_user_startup ||
+                                   argument.find("crt0_user") != std::string::npos;
+        }
+    }
+    CHECK(!default_user_startup);
     std::uintmax_t default_size = 0;
     if (defaulted.ok) {
         std::error_code size_error;

@@ -170,6 +170,13 @@ SourceCatalog load_source_catalog(const ToolchainPaths& paths,
                     return resolved;
                 }
                 resolved.runtime = item;
+            } else if (group.id == "user_runtime") {
+                // A single-source image has no boot item, so the user-runtime
+                // option is ignored here just as ProjectBuilder ignores it
+                // without a boot kernel. Its normal units include crt0_user.s;
+                // linking those beside the runtime's crt0.s duplicates _start
+                // as soon as section GC is off.
+                continue;
             } else if (group.section != "boot") {
                 resolved.libraries.push_back(item);
             }
