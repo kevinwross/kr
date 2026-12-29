@@ -136,7 +136,8 @@ set(KR_DOC_INSTALL_FILES
     "vm/kr232/docs/KR232ProgrammersReference.md"
     "vm/kr216/docs/KR216ProgrammersReference.md"
     "krc/docs/KrcKrldUserGuide.md"
-    "debugger/docs/KRDbgUserGuide.md")
+    "debugger/docs/KRDbgUserGuide.md"
+    "debugger/docs/http-debug-api.md")
 set(_kr_doc_install_paths)
 foreach(_kr_doc IN LISTS KR_DOC_INSTALL_FILES)
     list(APPEND _kr_doc_install_paths "${CMAKE_CURRENT_SOURCE_DIR}/${_kr_doc}")

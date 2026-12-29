@@ -199,6 +199,7 @@ struct DebugSession::Impl {
     std::function<bool(IDebugTarget&, std::string&)> reload;
     DebugInfo empty_info;
     std::uint64_t baseline = 0;
+    DebugIoLog io_log;
     double run_seconds = 0.0;
     Clock clock;
     std::atomic<bool> pause_requested{false};
@@ -216,6 +217,21 @@ struct DebugSession::Impl {
 
     void accumulate(std::chrono::steady_clock::time_point start) {
         run_seconds += std::chrono::duration<double>(now() - start).count();
+    }
+
+    void attach_io_observer() {
+        if (target == nullptr) {
+            return;
+        }
+        target->set_io_observer(
+            [this](DebugIoChannel channel, std::string_view bytes) {
+                if (target == nullptr || bytes.empty()) {
+                    return;
+                }
+                const std::uint64_t raw = target->instructions_executed();
+                io_log.append(channel, bytes,
+                              raw >= baseline ? raw - baseline : 0, target->pc());
+            });
     }
 
     [[nodiscard]] std::uint64_t depth() const {
@@ -497,6 +513,7 @@ DebugSession::DebugSession(std::unique_ptr<IDebugTarget> target,
     impl_->clock = std::move(clock);
     impl_->baseline =
         impl_->target != nullptr ? impl_->target->instructions_executed() : 0;
+    impl_->attach_io_observer();
 }
 
 DebugSession::~DebugSession() = default;
@@ -513,10 +530,12 @@ bool DebugSession::restart(std::string& error) {
     }
     error.clear();
     impl_->baseline = impl_->target->instructions_executed();
+    impl_->io_log.clear();
     impl_->run_seconds = 0.0;
     impl_->pause_requested = false;
     impl_->resolve_line_breakpoints();
     impl_->ensure_context();
+    impl_->attach_io_observer();
     return true;
 }
 
@@ -535,10 +554,12 @@ void DebugSession::replace_target(std::unique_ptr<IDebugTarget> target,
     impl_->info = std::move(info);
     impl_->baseline =
         impl_->target != nullptr ? impl_->target->instructions_executed() : 0;
+    impl_->io_log.clear();
     impl_->run_seconds = 0.0;
     impl_->pause_requested = false;
     impl_->resolve_line_breakpoints();
     impl_->ensure_context();
+    impl_->attach_io_observer();
 }
 
 std::vector<ContextInfo> DebugSession::contexts() const {
@@ -1184,6 +1205,10 @@ const IVideoSource* DebugSession::video() const {
 ITextDisplay* DebugSession::text_display() {
     return impl_->target != nullptr ? impl_->target->text_display() : nullptr;
 }
+
+DebugIoLog& DebugSession::io_log() { return impl_->io_log; }
+
+const DebugIoLog& DebugSession::io_log() const { return impl_->io_log; }
 
 const LineInfo* DebugSession::line_at(std::uint64_t pc) const {
     return detail::find_line(info(), pc);

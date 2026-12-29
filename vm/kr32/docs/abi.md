@@ -634,13 +634,19 @@ them out.
 ## Runtime
 
 `_start` calls `main`, then `exit` with `main`'s return value in `R0`.
-`SYSCALL #33` writes `R0` as a character to the common text display (SYS 60),
-the same DISPLAY terminal page kr216/kr232 `putchar` writes; `printf` and `puts`
-funnel through it, and the CLI runner also echoes it to stdout. `getchar` reads
-the same page's line editor (`READ_LINE_PREFILL` through the SYS 60 display
-device), serving the completed line followed by `\n` and returning `-1` at end
-of input — the kr216/kr232 stdio contract. `SYSCALL #34` remains available as
-the host-console input service for callers that want the console/COM stream
+`stdin`, `stdout` and `stderr` are real `FILE` objects with descriptors 0/1/2;
+`printf` is `fprintf(stdout)`, and `puts`/`putchar`/`putc(stdout)`/`fputs`/
+`fwrite(stdout)` use that stream (ADR 0091). Default stdout and stderr both
+route to the common text display as separate streams, and a normal `vm` run
+mirrors display-bound stdout to host stdout and stderr to host stderr; `dbg`,
+DAP and HTTP do not mirror, and guest `freopen` redirection changes the
+destination. Direct `display_put*` calls never use stdout/stderr. The legacy
+`SYSCALL #33` still writes `R0` as a character to the display and mirrors it on
+a normal `vm` run, but the C `putchar` runtime no longer uses it. `getchar` and
+the other stdin functions read the display line editor (`READ_LINE_PREFILL`
+through the SYS 60 display device), serving the completed line followed by
+`\n` and returning `-1` at end of input. `SYSCALL #34` remains available as the
+host-console input service for callers that want the console/COM stream
 directly. `SYSCALL #32` exits with `R0`.
 `memcpy`, `memset`, `strlen`, `malloc`, `free`, `calloc`, `realloc`, and
 `printf` are supplied by the runtime. The allocator is the shared family heap

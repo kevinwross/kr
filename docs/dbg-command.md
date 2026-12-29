@@ -47,7 +47,8 @@ surface linked into each VM executable.
 
 Debugger options: `--load <path>`, `--toolchain <prefix>`, `--source-root <dir>`,
 `--break-line <n>`, `--run <n>`, `--frames <n>`, `--headless`,
-`--no-stop-at-main`, `--print-status`, `--dap`. `--load` builds for the VM whose
+`--no-stop-at-main`, `--print-status`, `--dap`, `--http <port>`, `--no-viewer`,
+`--http-allow-writes`. `--load` builds for the VM whose
 executable was invoked; there is no `--target` option. The family execution and
 presentation options (`--display`, `--serial-input`, `--fs-root`, `--max-steps`,
 `--screenshot`, …) stay in the shared option table and are parsed for `dbg`, but
@@ -55,6 +56,10 @@ the embedded debugger does not forward them, so they have no effect on a session
 (`--screenshot` writes no file); the debugger page shows the controls it honours.
 Use `vm` for run-time controls and `krdbg_demo` for the screenshot/headless
 harness. `--dap` serves the Debug Adapter Protocol over stdio and owns stdout.
+`--http <port>` serves the loopback HTTP debug API on `127.0.0.1` with a bearer
+token from `KRDBG_HTTP_TOKEN` or the ready line (see
+`debugger/docs/http-debug-api.md`); it is mutually exclusive with `--dap` and
+opens only the passive output-only viewer unless `--no-viewer` is given.
 A `dbg` command takes at most one image; a second positional argument is rejected
 with the one-line 125 diagnostic.
 

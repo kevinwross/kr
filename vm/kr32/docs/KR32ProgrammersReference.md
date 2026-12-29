@@ -176,7 +176,7 @@ required; there is no default `vm` and no bare image form.
 | `kr32 vm <image> [options] [-- guest args]` | load and execute a `.kr32` image or a flat image |
 | `kr32 dis <image>` | disassemble a raw/flat image from `0x0001_0000` |
 | `kr32 size <image>` | print a container's section table, entry, base and type |
-| `kr32 dbg [<image>] [options]` | open the debugger, build a source with `--load`, or serve DAP with `--dap` |
+| `kr32 dbg [<image>] [options]` | open the debugger, build a source with `--load`, or serve DAP/HTTP with `--dap`/`--http` |
 | `kr32 help [<command>]` | print help; `help <command>` narrows it to that command |
 | `kr32 --version` | print the family line and the machine version tuple |
 | `kr32 --help` (also `-h`) | print the commands and the family option table |
@@ -458,6 +458,9 @@ kr32: dbg takes an image or --load, not both
 | `--no-stop-at-main` | off | do not run to `main` before the first stop |
 | `--print-status` | off | print `status: ...` at the headless stop |
 | `--dap` | off | serve DAP over stdio instead of opening the window |
+| `--http <port>` | none | serve the loopback HTTP debug API on port 0 = ephemeral |
+| `--no-viewer` | off | with `--http`, suppress the passive output-only viewer |
+| `--http-allow-writes` | off | with `--http`, enable `POST /v1/memory/write` |
 
 `kr32 dbg <image> --headless --frames 1` renders one frame and prints
 `frame hash <hash> 1440x900`; `--print-status` adds `status: paused at <pc>`.
@@ -588,8 +591,20 @@ excluding the program name. `--arg` is gone; use `--`.
 
 ### 4.2 Standard I/O, the display and sleep
 
-`printf`, `puts` and `putchar` reach the host through `SYSCALL #33`: the host
-writes the character to the common DISPLAY text grid and echoes it to stdout.
+**Current common stdio contract (ADR 0091).** The C runtime provides real
+`stdin`/`stdout`/`stderr` `FILE` objects for descriptors 0/1/2. `printf` is
+`fprintf(stdout)`, and `puts`, `putchar`, `putc(stdout)`, `fputs` and
+`fwrite(stdout)` all use that same stdout stream. By default stdout and stderr
+both reach the common DISPLAY text grid as separate logical streams. A normal
+`kr32 vm` run mirrors stdout bytes bound for the display to host stdout and
+stderr bytes bound for the display to host stderr; `dbg`, DAP and HTTP never
+host-mirror guest stdio. Redirecting a standard stream with `freopen` changes
+its destination, and only display-bound bytes are mirrored. Direct
+`display_putc`/`display_puts` writes appear on the DISPLAY only and never use
+stdout/stderr. The legacy `SYSCALL #33` entry still writes the DISPLAY and
+mirrors to host stdout on a normal `vm` run, but the C `putchar`/`printf`
+runtime no longer uses it.
+
 `getchar` and the other C stdin functions read the common DISPLAY line editor
 (`SYS 60` `READ_LINE`), not `SYSCALL #34`; script them with `--display-input` /
 `--display-inputfile` or type in the window. `--console-input` feeds only

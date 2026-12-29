@@ -98,6 +98,11 @@ public:
         return true;
     }
 
+    bool close_input() override {
+        device().close_input();
+        return true;
+    }
+
     bool resize_grid(int rows, int cols) override {
         if (rows <= 0 || cols <= 0 || rows > 0xFFFF || cols > 0xFFFF) {
             return false;

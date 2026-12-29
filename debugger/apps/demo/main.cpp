@@ -1,9 +1,11 @@
 #include "krdbg/dap.h"
 #include "krdbg/embed.h"
+#include "krdbg/http.h"
 #include "krdbg/project.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
 #include "krdbg/version.h"
+#include "krdbg/window.h"
 #include "krdbg/window.h"
 #include "krc/target/target.h"
 
@@ -17,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <string>
@@ -64,6 +67,188 @@ std::string environment_value(const char* name) {
     return value == nullptr ? std::string{} : std::string(value);
 #endif
 }
+
+std::string generated_http_token() {
+    std::random_device random;
+    char buffer[33];
+    std::uint64_t words[2] = {
+        (static_cast<std::uint64_t>(random()) << 32) ^
+            static_cast<std::uint64_t>(random()),
+        (static_cast<std::uint64_t>(random()) << 32) ^
+            static_cast<std::uint64_t>(random())};
+    std::snprintf(buffer, sizeof(buffer), "%016llx%016llx",
+                  static_cast<unsigned long long>(words[0]),
+                  static_cast<unsigned long long>(words[1]));
+    return buffer;
+}
+
+// The HTTP mode has no debugger surface: at most it shows the guest's text
+// display and/or committed framebuffer in passive, output-only windows.
+// Events are polled only to notice a close; input is never forwarded.
+class HttpViewer {
+public:
+    explicit HttpViewer(krdbg::DebugSession& session) : session_(session) {}
+
+    void tick() {
+        show_text();
+        show_video();
+    }
+
+private:
+    static krdbg::Color display_color(std::uint32_t value) {
+        return krdbg::Color{static_cast<std::uint8_t>((value >> 16) & 0xFF),
+                            static_cast<std::uint8_t>((value >> 8) & 0xFF),
+                            static_cast<std::uint8_t>(value & 0xFF), 255};
+    }
+
+    static std::string display_char(std::uint16_t code) {
+        if (code < 0x20 || code == 0x7F) {
+            return {};
+        }
+        if (code < 0x80) {
+            return std::string(1, static_cast<char>(code));
+        }
+        std::string out;
+        if (code < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+        }
+        return out;
+    }
+
+    std::string title(const char* what) const {
+        const std::string target = session_.layout().name.empty()
+                                       ? std::string("KR")
+                                       : session_.layout().name;
+        return target + " - HTTP MODE ACTIVE - output only - " + what;
+    }
+
+    bool poll_quit(krdbg::platform::IWindow& window) {
+        krdbg::platform::Event event;
+        while (window.poll(event)) {
+            if (event.kind == krdbg::platform::Event::Kind::Quit) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void show_text() {
+        if (text_closed_) {
+            return;
+        }
+        krdbg::ITextDisplay* display = session_.text_display();
+        if (display == nullptr) {
+            return;
+        }
+        krdbg::TextDisplayView view;
+        if (!display->frame(view) || view.rows <= 0 || view.cols <= 0) {
+            return;
+        }
+        if (text_window_ && (view.rows != text_rows_ || view.cols != text_cols_)) {
+            text_window_->destroy();
+            text_window_.reset();
+            text_canvas_.reset();
+        }
+        if (!text_window_) {
+            text_cell_width_ =
+                std::max(1, krdbg::Canvas::text_width("M", krdbg::FontRole::Mono, 1,
+                                                      krdbg::FontScope::Display));
+            text_cell_height_ =
+                std::max(1, krdbg::Canvas::text_height(krdbg::FontRole::Mono,
+                                                       krdbg::FontScope::Display));
+            const int width = view.cols * text_cell_width_;
+            const int height = view.rows * text_cell_height_;
+            std::unique_ptr<krdbg::platform::IWindow> window =
+                krdbg::platform::create_window();
+            if (!window || !window->create(title("display"), width, height)) {
+                return;
+            }
+            text_window_ = std::move(window);
+            text_canvas_ = std::make_unique<krdbg::Canvas>(width, height);
+            text_rows_ = view.rows;
+            text_cols_ = view.cols;
+        }
+        if (poll_quit(*text_window_)) {
+            text_window_->destroy();
+            text_window_.reset();
+            text_canvas_.reset();
+            text_closed_ = true;
+            return;
+        }
+        text_canvas_->clear(krdbg::Color{0, 0, 0, 255});
+        for (int row = 0; row < view.rows; ++row) {
+            for (int col = 0; col < view.cols; ++col) {
+                const std::size_t index =
+                    static_cast<std::size_t>(row) * static_cast<std::size_t>(view.cols) +
+                    static_cast<std::size_t>(col);
+                if (index >= view.cells.size()) {
+                    continue;
+                }
+                const krdbg::TextCell& cell = view.cells[index];
+                const krdbg::Rect rect{col * text_cell_width_, row * text_cell_height_,
+                                       text_cell_width_, text_cell_height_};
+                text_canvas_->fill(rect, display_color(cell.background));
+                const std::string character = display_char(cell.code);
+                if (!character.empty()) {
+                    text_canvas_->text(rect.x, rect.y, character,
+                                       display_color(cell.foreground),
+                                       krdbg::FontRole::Mono, 1,
+                                       krdbg::FontScope::Display, rect);
+                }
+            }
+        }
+        text_window_->present(*text_canvas_);
+    }
+
+    void show_video() {
+        if (video_closed_) {
+            return;
+        }
+        const krdbg::IVideoSource* video = session_.video();
+        if (video == nullptr) {
+            return;
+        }
+        krdbg::FramebufferView frame;
+        if (!video->frame(frame) || frame.width <= 0 || frame.height <= 0) {
+            return;
+        }
+        if (!video_window_) {
+            std::unique_ptr<krdbg::platform::IVideoWindow> window =
+                krdbg::platform::create_video_window();
+            if (!window || !window->create(title("framebuffer"), frame.width,
+                                           frame.height)) {
+                return;
+            }
+            video_window_ = std::move(window);
+        }
+        krdbg::platform::Event event;
+        while (video_window_->poll(event)) {
+            if (event.kind == krdbg::platform::Event::Kind::Quit) {
+                video_window_->destroy();
+                video_window_.reset();
+                video_closed_ = true;
+                return;
+            }
+        }
+        video_window_->present(frame, true);
+    }
+
+    krdbg::DebugSession& session_;
+    std::unique_ptr<krdbg::platform::IWindow> text_window_;
+    std::unique_ptr<krdbg::Canvas> text_canvas_;
+    std::unique_ptr<krdbg::platform::IVideoWindow> video_window_;
+    int text_rows_ = 0;
+    int text_cols_ = 0;
+    int text_cell_width_ = 1;
+    int text_cell_height_ = 1;
+    bool text_closed_ = false;
+    bool video_closed_ = false;
+};
 
 // The linker GC setting for one project build target. It applies to the active
 // target, whose section the user's settings edit names; building another target
@@ -2650,6 +2835,12 @@ struct Options {
     // `--dap`: serve the Debug Adapter Protocol on stdin/stdout instead of
     // opening the surface (PLAN.md M6.6.1, docs/dap.md).
     bool dap = false;
+    // `--http <port>`: serve the loopback HTTP debug API. Port 0 asks for a
+    // free port. Mutually exclusive with --dap.
+    bool http = false;
+    int http_port = 0;
+    bool no_viewer = false;
+    bool http_allow_writes = false;
     // Headless: print the State panel's MEMORY summary (`--dump memory`), the
     // numbers-only view a test can assert without a screenshot.
     bool dump_memory = false;
@@ -2758,6 +2949,10 @@ void print_usage() {
         "  --print-status         Headless: print the status-bar text\n"
         "  --dap                  Serve the Debug Adapter Protocol on stdin/stdout\n"
         "                         instead of opening the surface (see docs/dap.md)\n"
+        "  --http PORT            Serve the loopback HTTP debug API on PORT (0\n"
+        "                         picks a free port); no debugger UI opens\n"
+        "  --no-viewer            With --http, do not open the output-only viewer\n"
+        "  --http-allow-writes    With --http, enable POST /v1/memory/write\n"
         "  --dump memory          Headless: print the State panel's MEMORY rows\n"
         "                         (used/reserved byte counts, \"?\" when unknown)\n"
         "  --set ID=VALUE         Apply and persist one setting before loading\n"
@@ -2856,6 +3051,22 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             options.print_status = true;
         } else if (argument == "--dap") {
             options.dap = true;
+        } else if (argument == "--http") {
+            if (index + 1 >= arguments.size()) {
+                std::fprintf(stderr, "krdbg: --http needs a port\n");
+                return false;
+            }
+            long port = 0;
+            if (!parse_long(arguments[++index], port) || port < 0 || port > 65535) {
+                std::fprintf(stderr, "krdbg: --http needs a port from 0 to 65535\n");
+                return false;
+            }
+            options.http = true;
+            options.http_port = static_cast<int>(port);
+        } else if (argument == "--no-viewer") {
+            options.no_viewer = true;
+        } else if (argument == "--http-allow-writes") {
+            options.http_allow_writes = true;
         } else if (argument == "--dump" && index + 1 < arguments.size()) {
             const std::string_view kind = arguments[++index];
             if (kind == "memory") {
@@ -2964,6 +3175,10 @@ int run(std::span<const std::string_view> arguments) {
         std::printf("krdbg %s\n", krdbg::kVersionString);
         return 0;
     }
+    if (options.dap && options.http) {
+        std::fprintf(stderr, "krdbg: --dap and --http are mutually exclusive\n");
+        return 2;
+    }
     if (options.source_root.empty()) {
         const std::string root = krdbg::embed::project_root();
         options.source_root =
@@ -3052,7 +3267,7 @@ int run(std::span<const std::string_view> arguments) {
     // .krdbg/user-settings.json in that case. Headless/DAP runs and explicitly
     // configured workspaces keep the documented resolver chain unchanged.
     if (settings_workspace.empty() && options.project_path.empty() &&
-        !options.headless && !options.dap) {
+        !options.headless && !options.dap && !options.http) {
         std::error_code cwd_code;
         const auto cwd = std::filesystem::current_path(cwd_code);
         if (!cwd_code) {
@@ -4267,7 +4482,7 @@ int run(std::span<const std::string_view> arguments) {
     // same one --load, --project and the LOAD dialog use). --dap owns stdout: no
     // frame is rendered and no demo status line is printed, so the stream stays
     // a protocol stream.
-    if (options.dap) {
+    if (options.dap || options.http) {
         const bool preloaded =
             !options.load_path.empty() ||
             !options.kr32_image.empty() || !options.kr216_image.empty() ||
@@ -4334,6 +4549,26 @@ int run(std::span<const std::string_view> arguments) {
                 }
                 return true;
             };
+        if (options.http) {
+            std::string token = environment_value("KRDBG_HTTP_TOKEN");
+            if (token.empty()) {
+                token = generated_http_token();
+            }
+            krdbg::http::ServerConfig http_config;
+            http_config.frontend = std::move(dap_config);
+            http_config.port = static_cast<std::uint16_t>(options.http_port);
+            http_config.token = std::move(token);
+            http_config.allow_writes = options.http_allow_writes;
+            http_config.viewer = !options.no_viewer;
+            std::unique_ptr<HttpViewer> viewer;
+            if (http_config.viewer) {
+                viewer = std::make_unique<HttpViewer>(*session);
+                http_config.idle_tick = [viewer = viewer.get()]() {
+                    viewer->tick();
+                };
+            }
+            return krdbg::http::serve(*session, std::move(http_config));
+        }
         return krdbg::dap::serve_stdio(*session, std::move(dap_config));
     }
 
@@ -4341,7 +4576,7 @@ int run(std::span<const std::string_view> arguments) {
     // successful source/image loads and Build & Debug may now record recents.
     // The direct command-line load phase above never recorded; DAP returned
     // before this and headless renders never enable writes (docs §3.1/§6.1).
-    if (!options.headless && !options.dap) {
+    if (!options.headless && !options.dap && !options.http) {
         // The startup `--target` no longer pins later interactive loads: the
         // krdbg_demo selector follows whatever document the user opens next.
         host.set_startup_target("");
@@ -4563,6 +4798,16 @@ std::vector<std::string> command_arguments(const DebugOptions& options,
     }
     if (options.dap) {
         words.emplace_back("--dap");
+    }
+    if (options.http) {
+        words.emplace_back("--http");
+        words.push_back(std::to_string(options.http_port));
+    }
+    if (options.no_viewer) {
+        words.emplace_back("--no-viewer");
+    }
+    if (options.http_allow_writes) {
+        words.emplace_back("--http-allow-writes");
     }
     return words;
 }

@@ -109,7 +109,7 @@ private:
 // memory, a fixed disassembly table, a three-frame unwind and the three optional
 // devices. The text display is opt-in so every golden captured before it existed
 // keeps its hash.
-class FakeTarget final : public IDebugTarget {
+class FakeTarget : public IDebugTarget {
 public:
     static constexpr std::uint64_t kMemoryBase = 0x1000;
     static constexpr std::uint64_t kMemorySize = 0x10000;

@@ -3,11 +3,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "io_log.h"
 
 namespace krdbg {
 
@@ -208,9 +212,26 @@ enum class TextButton : std::uint16_t {
 };
 
 enum class StopKind { Retired, Halted, Fault, Budget, Interrupted, Unresolved };
+// The instruction the machine was executing when it took an unhandled trap.
+// `pc` is the pre-handler victim PC, not the (possibly zero) handler PC left in
+// the architectural PC. `address` is present only when the machine reported a
+// fault address for this trap.
+struct FaultInfo {
+    std::uint64_t pc = 0;
+    std::string reason;
+    bool has_address = false;
+    std::uint64_t address = 0;
+};
 struct StopResult {
     StopKind kind = StopKind::Retired;
     std::string message;
+    std::optional<FaultInfo> fault;
+
+    StopResult() = default;
+    StopResult(StopKind stop_kind, std::string stop_message,
+               std::optional<FaultInfo> stop_fault = std::nullopt)
+        : kind(stop_kind), message(std::move(stop_message)),
+          fault(std::move(stop_fault)) {}
 };
 
 // A simple three-register byte port, not a UART. The VM sees OUT, IN and
@@ -261,6 +282,9 @@ public:
     virtual bool send_key(int key) = 0;
     virtual bool send_text(std::string_view text) = 0;
     virtual bool send_click(int row, int col, std::uint16_t buttons) = 0;
+    // Closes the terminal's input source (stdin) without affecting the click
+    // or key queues. Returns false when the target has no closeable source.
+    virtual bool close_input() { return false; }
     // Host-driven grid resize when the user drags a DISPLAY pop-out. A target
     // that exposes the shared display device updates its TextDisplay grid here;
     // the guest observes the new geometry through display_get_grid()/INFO.
@@ -294,6 +318,13 @@ public:
     // across all cores/threads; never reset by the debugger.
     virtual std::uint64_t instructions_executed() const = 0;
     virtual bool reset(std::string& error) = 0;
+
+    // Optional debugger I/O observer. Adapters call it at the point a guest
+    // write/read is accepted, with the raw bytes and the producing pre-retire
+    // PC. The observer captures the instruction counter itself. A target with
+    // no observer installed must behave exactly as before.
+    using IoObserver = std::function<void(DebugIoChannel, std::string_view)>;
+    virtual void set_io_observer(IoObserver /*observer*/) {}
 
     // State.
     virtual bool read_value(std::string_view group, int index,

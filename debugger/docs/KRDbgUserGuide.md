@@ -59,6 +59,9 @@ recipes: [toolchain.md](toolchain.md).
 | `--no-stop-at-main` | Start at the entry instead of running to `main`. |
 | `--print-status` | Headless: print `status: <text>` before the hash. |
 | `--dap` | DAP over stdin/stdout instead of the window (§8). |
+| `--http <port>` | Loopback HTTP debug API instead of the window; port 0 is ephemeral (§8). |
+| `--no-viewer` | With `--http`, do not open the passive output-only viewer. |
+| `--http-allow-writes` | With `--http`, enable `POST /v1/memory/write`. |
 
 `--help`, `--help dbg` and `--dump-schema` list the **whole surface**, not what `dbg`
 honours. Other machine/presentation options (`--ram`, `--max-steps`, `--fs-*`,
@@ -362,6 +365,17 @@ child.on("close", () => {
 Output: `stopped: entry`, `stopped: breakpoint [ 1 ]`, `frame: main 26`. For `attach`,
 start the adapter with an image (`kr32.exe dbg debugger\tests\fixtures\kr32\m3.kr32
 --dap --source-root .`) and send `attach` (`{}`).
+
+### HTTP debug API
+
+`<vm> dbg --http <port>` (also `krdbg_demo --http <port>`) serves the loopback JSON API
+on `127.0.0.1`; port `0` picks a free port. It is mutually exclusive with `--dap`.
+Every request needs a bearer token from `KRDBG_HTTP_TOKEN`, or the generated token on
+the stdout ready line printed when the server is listening. `--no-viewer` suppresses
+the passive output-only display/framebuffer window; closing that window leaves the
+server running. `--http-allow-writes` enables memory writes. See
+[http-debug-api.md](http-debug-api.md) for the endpoint, I/O tee, skill and schema
+contracts. DAP stdio behavior is unchanged.
 
 ## 9. Headless automation and verification
 

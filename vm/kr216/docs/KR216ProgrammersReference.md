@@ -350,8 +350,18 @@ and `main` sees none.
 
 ### 2.3 Output and stop behaviour
 
-Guest standard output is the **text display**, not stdout. `printf`, `puts` and
-`putchar` write `SYS 5` cells; `getchar`/`getc` poll the host line editor. The
+**Current common stdio contract (ADR 0091).** `stdin`, `stdout` and `stderr` are
+real `FILE` objects with descriptors 0/1/2; `printf` is `fprintf(stdout)`, and
+`puts`, `putchar`, `putc(stdout)`, `fputs` and `fwrite(stdout)` use the same
+stdout stream. Default stdout and stderr both write the text display as separate
+streams, and a normal `vm` run mirrors display-bound stdout to host stdout and
+stderr to host stderr. Guest `freopen` redirection suppresses the display copy
+and its mirror; `dbg`, DAP and HTTP never host-mirror guest stdio, and direct
+`display_put*` calls never use stdout/stderr. The display transcript and report
+switches below still control how the run describes that screen.
+
+The text display is also the default destination of guest stdout and stderr
+through their `FILE` streams. `getchar`/`getc` poll the host line editor. The
 **console** (`SYS 1`/`SYS 2`, the `0xFF00`/`0xFF02`/`0xFF04` registers and
 `__krc_debug_write`) is a separate debug serial port. A headless run with only
 display output shows nothing on stdout unless you ask for the screen; console
@@ -2473,9 +2483,13 @@ Session options: `--load <path>` (source to build and load), `--toolchain <dir>`
 `krld` and `share/krc/sysroot`), `--source-root <dir>` (default: the
 collection/prefix root owning the executable — `bin/`, `bin/debug/` or an
 installed prefix — else the checkout root), `--break-line <n>`, `--run <n>`,
-`--frames <n>`, `--headless`, `--no-stop-at-main`, `--print-status` and `--dap`
+`--frames <n>`, `--headless`, `--no-stop-at-main`, `--print-status`, `--dap`
 (DAP over stdio; accepted by all three VMs, see
-[`debugger/docs/dap.md`](../../../debugger/docs/dap.md)). `dbg` takes either an
+[`debugger/docs/dap.md`](../../../debugger/docs/dap.md)), `--http <port>`,
+`--no-viewer` and `--http-allow-writes` (the loopback HTTP debug API; mutually
+exclusive with `--dap`, see
+[`debugger/docs/http-debug-api.md`](../../../debugger/docs/http-debug-api.md)).
+`dbg` takes either an
 image or `--load`, not both. A
 headless smoke run on an image prints the settings source, then the pause state
 and the frame hash, for example:

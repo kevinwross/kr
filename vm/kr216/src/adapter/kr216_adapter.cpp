@@ -116,6 +116,17 @@ StopResult stop_from(kr216::StopReason reason, int exit_code) {
     return StopResult{StopKind::Retired, {}};
 }
 
+const char* trap_reason(kr216::TrapCode code) {
+    switch (code) {
+    case kr216::TrapCode::Breakpoint: return "breakpoint";
+    case kr216::TrapCode::IllegalInstruction: return "illegal instruction";
+    case kr216::TrapCode::IllegalOperand: return "illegal operand";
+    case kr216::TrapCode::AddressError: return "address error";
+    case kr216::TrapCode::TimerInterrupt: return "timer interrupt";
+    }
+    return "trap";
+}
+
 // A debugger range is all-or-nothing, and it respects the two machine windows
 // that fault: the null page and the reserved window. The I/O window is readable
 // and writable here as raw bytes; the device registers behave only through the
@@ -213,13 +224,15 @@ private:
 // base. A frame whose PC names no debug function is still published: crt0 is
 // hand-written and carries no KDBG records, and the caller chain must not end
 // there.
-std::vector<RawFrame> unwind_with(const kr216::Machine& machine) {
+std::vector<RawFrame> unwind_with(const kr216::Machine& machine,
+                                  std::uint16_t current_pc,
+                                  std::uint16_t fallback_sp) {
     std::vector<RawFrame> frames;
     const kr216::CpuState& state = machine.state();
     RawFrame current;
-    current.pc = state.r[14];
+    current.pc = current_pc;
     // FP is zero before the outermost ENTER; SP is then the honest base.
-    current.frame_base = state.r[13] != 0 ? state.r[13] : state.r[15];
+    current.frame_base = state.r[13] != 0 ? state.r[13] : fallback_sp;
     frames.push_back(current);
 
     std::uint16_t frame_pointer = state.r[13];
@@ -243,6 +256,11 @@ std::vector<RawFrame> unwind_with(const kr216::Machine& machine) {
         frame_pointer = saved;
     }
     return frames;
+}
+
+std::vector<RawFrame> unwind_with(const kr216::Machine& machine) {
+    const kr216::CpuState& state = machine.state();
+    return unwind_with(machine, state.r[14], state.r[15]);
 }
 
 // ---- memory-usage spans -----------------------------------------------------
@@ -323,6 +341,7 @@ public:
     std::uint32_t current_context() const override { return kContextId; }
 
     StopResult step_instruction() override {
+        clear_fault_frames();
         // A guest sleep yields to the surface after the SYS 64 instruction so a
         // line printed before it is visible; the next frame waits one slice.
         if (sleep_gate_.wait_slice()) {
@@ -334,6 +353,7 @@ public:
         // the SYS exit.
         const kr216::StopReason reason = machine_.step();
         StopResult stop = stop_from(reason, machine_.exit_code());
+        stop = with_fault_context(std::move(stop));
         if (sleep_gate_.waiting()) {
             return StopResult{StopKind::Budget, "sleep"};
         }
@@ -342,11 +362,13 @@ public:
 
     StopResult run(std::uint64_t budget) override {
         // Direct target.run() callers keep the blocking contract.
+        clear_fault_frames();
         for (std::uint64_t i = 0; i < budget; ++i) {
             sleep_gate_.wait_fully();
             const kr216::StopReason reason = machine_.step();
             if (reason != kr216::StopReason::Running) {
-                return stop_from(reason, machine_.exit_code());
+                return with_fault_context(
+                    stop_from(reason, machine_.exit_code()));
             }
             if (sleep_gate_.waiting()) {
                 sleep_gate_.wait_fully();
@@ -380,6 +402,7 @@ public:
         machine_ = kr216::Machine{};
         install_sleep_handler();
         sleep_gate_.reset();
+        clear_fault_frames();
         if (!kr216::load(image_, bytes_.data(), machine_, error)) {
             return false;
         }
@@ -587,6 +610,9 @@ public:
     }
 
     std::vector<RawFrame> unwind() const override {
+        if (have_fault_frames_) {
+            return fault_frames_;
+        }
         return unwind_with(machine_);
     }
 
@@ -661,6 +687,31 @@ public:
         return display_.get();
     }
 
+    void set_io_observer(IoObserver observer) override {
+        io_observer_ = std::move(observer);
+        krcm::display::TextDisplay& display = machine_.display();
+        if (!io_observer_) {
+            display.set_put_observer({});
+            machine_.set_stdio_output_sink({});
+            return;
+        }
+        display.set_put_observer([this](std::uint16_t code) {
+            if (!io_observer_) {
+                return;
+            }
+            const std::string bytes = debug_io_display_bytes(code);
+            io_observer_(DebugIoChannel::Display, bytes);
+        });
+        machine_.set_stdio_output_sink([this](int stream, char byte) {
+            if (!io_observer_) {
+                return;
+            }
+            io_observer_(stream == 1 ? DebugIoChannel::Stdout
+                                     : DebugIoChannel::Stderr,
+                         std::string_view(&byte, 1));
+        });
+    }
+
     bool load_image(const std::string& path, const Options& options,
                     std::string& error) {
         image_path_ = path;
@@ -724,6 +775,34 @@ public:
     DebugPath debug_path() const { return debug_path_; }
 
 private:
+    void clear_fault_frames() {
+        have_fault_frames_ = false;
+        fault_frames_.clear();
+    }
+
+    StopResult with_fault_context(StopResult stop) {
+        if (stop.kind != StopKind::Fault) {
+            clear_fault_frames();
+            return stop;
+        }
+        const kr216::Trap& trap = machine_.trap();
+        if (!trap.valid) {
+            clear_fault_frames();
+            return stop;
+        }
+        FaultInfo fault;
+        fault.pc = trap.pc;
+        fault.reason = trap_reason(trap.code);
+        if (trap.width != 0 || trap.fetch) {
+            fault.has_address = true;
+            fault.address = trap.address;
+        }
+        stop.fault = fault;
+        fault_frames_ = unwind_with(machine_, trap.pc, trap.sp);
+        have_fault_frames_ = true;
+        return stop;
+    }
+
     // Maps a load/store/LEA slot onto the offset the shared label resolver compares
     // with KDBG variable records. Loading the payload negated the producer's distance
     // from the frame's top, so a record's offset is relative to the unwound frame base
@@ -942,10 +1021,13 @@ private:
 
     kr216::Machine machine_;
     krdbg::SleepGate sleep_gate_;
+    std::vector<RawFrame> fault_frames_;
+    bool have_fault_frames_ = false;
     // Constructed lazily and declared after the machine, so it is destroyed
     // before the machine whose console or display it reads.
     mutable std::unique_ptr<Kr216ComPort> com_;
     mutable std::unique_ptr<GuestTextDisplay> display_;
+    IoObserver io_observer_;
     kr216::Image image_;
     std::vector<std::uint8_t> bytes_;
     TargetLayout layout_;

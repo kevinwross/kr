@@ -232,6 +232,9 @@ kr232 has the block device at `0xFFF01000` page 1 and the same sandbox behind SY
 | `--no-stop-at-main` | flag | off | yes | yes | yes | krdbg `--no-stop-at-main` |
 | `--print-status` | flag | off | yes | yes | yes | krdbg `--print-status` |
 | `--dap` | flag | off | yes | yes | yes | krdbg `--dap` |
+| `--http <port>` | count | none | yes | yes | yes | krdbg `--http` (0 = ephemeral) |
+| `--no-viewer` | flag | off | yes | yes | yes | krdbg `--no-viewer` (with `--http`) |
+| `--http-allow-writes` | flag | off | yes | yes | yes | krdbg `--http-allow-writes` |
 
 `--dap` serves the Debug Adapter Protocol on stdio (`debugger/docs/dap.md`) and
 owns stdout: no window opens and the stream is pure protocol, with diagnostics on
@@ -242,6 +245,14 @@ same server the `krdbg_demo --dap` harness and the `krdbg_dap_kr32` /
 initialize, launch or attach, a line breakpoint, stack/scopes/variables,
 evaluate, source, a step and disconnect. There is no TCP listener and no port
 option.
+
+`--http <port>` serves the loopback HTTP debug API (`debugger/docs/http-debug-api.md`)
+instead of opening the debugger UI. It binds only `127.0.0.1` (port 0 asks for a
+free port), requires a bearer token from `KRDBG_HTTP_TOKEN` or a generated token
+printed in the ready line, and is mutually exclusive with `--dap`. It is accepted
+by all three VMs and by `krdbg_demo`. The normal HTTP mode shows only the passive
+output-only display/framebuffer viewer; `--no-viewer` suppresses it, and
+`--http-allow-writes` enables memory writes. DAP stdio remains unchanged.
 
 The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
 window the standalone demo used, with its own adapter linked. Without `--toolchain` the

@@ -49,6 +49,58 @@ constexpr std::uint32_t kConsoleOverrun = 1u << 2;
 // A device access is a 32-bit word; the device model refuses any other width.
 constexpr std::uint32_t kDeviceWordBytes = 4u;
 
+const char* trap_reason(unsigned vector) {
+    switch (vector) {
+    case 1: return "breakpoint";
+    case 2: return "illegal instruction";
+    case 3: return "illegal operand";
+    case 4: return "address error";
+    case 5: return "external interrupt";
+    case 6: return "timer interrupt";
+    case 7: return "console interrupt";
+    case 8: return "protection";
+    case 9: return "system call";
+    default: return "reserved trap";
+    }
+}
+
+// Walk the frame chain as it was at a fault. The trap handler has already
+// moved PC and (when it switched to the kernel stack) SP; FP is untouched.
+// `fault_pc` restores frame zero's instruction and `fallback_base` restores
+// the pre-trap SP used as the base when no frame pointer exists.
+std::vector<RawFrame> unwind_from(const kr232::Machine& machine,
+                                  std::uint64_t fault_pc,
+                                  std::uint32_t fallback_base) {
+    std::vector<RawFrame> frames;
+    std::uint32_t fp = machine.reg(kFramePointer);
+    RawFrame current;
+    current.frame_base = fp != 0 ? fp : fallback_base;
+    current.pc = fault_pc;
+    frames.push_back(current);
+    while (fp != 0 && frames.size() < 64) {
+        std::uint32_t pc = 0;
+        std::uint32_t next = 0;
+        if (machine.memory().read32(fp + 4, pc) != kr232::Access::Ok ||
+            machine.memory().read32(fp, next) != kr232::Access::Ok) {
+            break;
+        }
+        // The outermost ENTER-built frame saves FP 0 and may have no return
+        // address (the reset entry does not call it); it names no caller.
+        if (pc == 0) {
+            break;
+        }
+        RawFrame caller;
+        caller.frame_base = next;
+        caller.pc = pc;
+        frames.push_back(caller);
+        if (next == fp) {
+            break;
+        }
+        fp = next;
+    }
+    return frames;
+}
+
 // The console page as a byte port: the guest writes OUT and reads IN, and the
 // debugger side consumes and supplies the same queue one byte at a time.
 class Kr232ComPort final : public IComPort {
@@ -303,14 +355,18 @@ public:
     std::uint32_t current_context() const override { return 0; }
 
     StopResult step_instruction() override {
+        clear_fault_frames();
+        attach_display_observer();
         // A guest sleep yields the debugger after the SYS 64 instruction, so
         // the surface repaints the line printed before it; subsequent calls
         // wait one short slice each until the guest deadline.
         if (sleep_gate_.wait_slice()) {
             return StopResult{StopKind::Budget, "sleep"};
         }
+        const std::uint64_t instruction_pc = machine_.pc();
+        const std::uint32_t sp_before = machine_.reg(kSp);
         const kr232::StepResult result = machine_.step();
-        StopResult stop = to_stop(result);
+        StopResult stop = to_stop(result, instruction_pc, sp_before);
         if (sleep_gate_.waiting()) {
             return StopResult{StopKind::Budget, "sleep"};
         }
@@ -319,11 +375,15 @@ public:
     StopResult run(std::uint64_t budget) override {
         // Direct target.run() callers (tests and host-side helpers) keep the
         // old blocking contract: wait out each guest sleep and continue.
+        clear_fault_frames();
         for (std::uint64_t i = 0; i < budget; ++i) {
+            attach_display_observer();
             sleep_gate_.wait_fully();
+            const std::uint64_t instruction_pc = machine_.pc();
+            const std::uint32_t sp_before = machine_.reg(kSp);
             const kr232::StepResult result = machine_.step();
             if (result.stop != kr232::Stop::Retired) {
-                return to_stop(result);
+                return to_stop(result, instruction_pc, sp_before);
             }
             if (sleep_gate_.waiting()) {
                 sleep_gate_.wait_fully();
@@ -349,6 +409,7 @@ public:
         machine_ = kr232::Machine{};
         install_sleep_handler();
         sleep_gate_.reset();
+        clear_fault_frames();
         if (!image_.empty()) {
             const kr232::LoadOutcome loaded =
                 kr232::load_image(machine_, image_, base_);
@@ -504,42 +565,10 @@ public:
         return true;
     }
     std::vector<RawFrame> unwind() const override {
-        // The frame chain ENTER builds is [FP] = saved caller FP and
-        // [FP + 4] = return address into the caller. Frame zero is where the
-        // machine is; each frame above it is the caller whose FP is the saved
-        // word of the frame below, so a frame's PC and its frame_base must come
-        // from the same link. Reading [FP + 4] while publishing FP as the base
-        // of the caller paired one frame's return address with the next frame's
-        // base, which named the grandcaller and showed the wrong locals for
-        // frame 1.
-        std::vector<RawFrame> frames;
-        std::uint32_t fp = machine_.reg(kFramePointer);
-        RawFrame current;
-        current.frame_base = fp != 0 ? fp : machine_.reg(kSp);
-        current.pc = machine_.pc();
-        frames.push_back(current);
-        while (fp != 0 && frames.size() < 64) {
-            std::uint32_t pc = 0;
-            std::uint32_t next = 0;
-            if (machine_.memory().read32(fp + 4, pc) != kr232::Access::Ok ||
-                machine_.memory().read32(fp, next) != kr232::Access::Ok) {
-                break;
-            }
-            // The outermost ENTER-built frame saves FP 0 and may have no return
-            // address (the reset entry does not call it); it names no caller.
-            if (pc == 0) {
-                break;
-            }
-            RawFrame caller;
-            caller.frame_base = next;
-            caller.pc = pc;
-            frames.push_back(caller);
-            if (next == fp) {
-                break;
-            }
-            fp = next;
+        if (have_fault_frames_) {
+            return fault_frames_;
         }
-        return frames;
+        return unwind_from(machine_, machine_.pc(), machine_.reg(kSp));
     }
 
     kr232::Machine& machine() { return machine_; }
@@ -669,10 +698,53 @@ public:
         if (!display_) {
             display_ = std::make_unique<Kr232TextDisplay>(machine_);
         }
+        attach_display_observer();
         return display_.get();
     }
 
+    void set_io_observer(IoObserver observer) override {
+        io_observer_ = std::move(observer);
+        observed_display_ = nullptr;
+        if (!io_observer_) {
+            machine_.display().set_put_observer({});
+            machine_.set_stdio_output_sink({});
+            return;
+        }
+        machine_.set_stdio_output_sink([this](int stream, char byte) {
+            if (!io_observer_) {
+                return;
+            }
+            io_observer_(stream == 1 ? DebugIoChannel::Stdout
+                                     : DebugIoChannel::Stderr,
+                         std::string_view(&byte, 1));
+        });
+        attach_display_observer();
+    }
+
 private:
+    void clear_fault_frames() {
+        have_fault_frames_ = false;
+        fault_frames_.clear();
+    }
+
+    void attach_display_observer() {
+        if (!io_observer_) {
+            return;
+        }
+        krcm::display::TextDisplay& display = machine_.display();
+        if (observed_display_ == &display) {
+            return;
+        }
+        display.set_put_observer([this](std::uint16_t code) {
+            if (!io_observer_) {
+                return;
+            }
+            const std::string bytes = debug_io_display_bytes(code);
+            io_observer_(DebugIoChannel::Display, bytes);
+        });
+        observed_display_ = &display;
+    }
+
     static std::string hex(std::uint8_t value) {
         static const char* digits = "0123456789abcdef";
         std::string text;
@@ -680,7 +752,9 @@ private:
         text.push_back(digits[value & 0xF]);
         return text;
     }
-    static StopResult to_stop(const kr232::StepResult& result) {
+    StopResult to_stop(const kr232::StepResult& result,
+                       std::uint64_t instruction_pc,
+                       std::uint32_t sp_before) {
         StopResult stop;
         switch (result.stop) {
             case kr232::Stop::Retired:
@@ -702,6 +776,17 @@ private:
                     stop.message =
                         "trap " + std::to_string(result.vector) + " with no handler";
                 }
+                FaultInfo fault;
+                fault.pc = instruction_pc;
+                fault.reason = trap_reason(result.vector);
+                const kr232::Machine::Fault& machine_fault = machine_.fault();
+                if (machine_fault.valid) {
+                    fault.has_address = true;
+                    fault.address = machine_fault.address;
+                }
+                stop.fault = fault;
+                fault_frames_ = unwind_from(machine_, instruction_pc, sp_before);
+                have_fault_frames_ = true;
                 break;
         }
         return stop;
@@ -810,8 +895,12 @@ private:
     mutable std::unique_ptr<Kr232ComPort> com_;
     mutable std::unique_ptr<Kr232Video> video_;
     mutable std::unique_ptr<Kr232TextDisplay> display_;
+    IoObserver io_observer_;
+    const krcm::display::TextDisplay* observed_display_ = nullptr;
     kr232::Machine machine_;
     krdbg::SleepGate sleep_gate_;
+    std::vector<RawFrame> fault_frames_;
+    bool have_fault_frames_ = false;
     std::vector<std::uint8_t> image_;
     std::uint32_t base_ = 0;
     // The allocated sections of the loaded images, for the memory summary.

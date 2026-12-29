@@ -131,6 +131,9 @@ public:
     // The optional text terminal (PLAN.md §4.11). Null when the target has none;
     // it is independent of the COM port and the framebuffer.
     ITextDisplay* text_display();
+    // Debugger I/O tee for this session. Loads/restarts begin a fresh epoch.
+    DebugIoLog& io_log();
+    const DebugIoLog& io_log() const;
 
     // Source mapping.
     const LineInfo* line_at(std::uint64_t pc) const;

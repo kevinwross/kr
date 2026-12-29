@@ -351,15 +351,26 @@ checks.
 
 ### 2.4 Output, reports and streams
 
-Guest standard output is the host DISPLAY terminal, not the process's stdout. A
-run therefore does not echo the guest screen unless you ask for it:
+**Current common stdio contract (ADR 0091).** `stdin`, `stdout` and `stderr` are
+real `FILE` objects with descriptors 0/1/2; `printf` is `fprintf(stdout)`, and
+`puts`, `putchar`, `putc(stdout)`, `fputs` and `fwrite(stdout)` use the same
+stdout stream. Default stdout and stderr both write the host DISPLAY terminal as
+separate streams; a normal `vm` run mirrors display-bound stdout to host stdout
+and stderr to host stderr. Guest `freopen` redirection suppresses the display
+copy and its mirror. `dbg`, DAP and HTTP never host-mirror guest stdio, and
+direct `display_put*` calls never use stdout/stderr. The transcript/report
+switches below still control how the run describes the screen.
+
+The host DISPLAY terminal is the default destination of guest stdout and stderr.
+The transcript/report switches below still control how the run describes that
+screen:
 
 - `--dump display` prints the terminal grid as `transcript:` after the stop, and
   the debug serial page as `console:` first when it has output.
-- `--console` makes the guest stream the process's stdout: display input is
-  refilled from stdin lines, every byte the guest writes to the terminal page is
-  echoed to stdout as it is produced, and the stop report and display summary go
-  to stderr.
+- `--console` refills display input from stdin lines and moves the stop report
+  and display summary to stderr. It no longer switches on stdout/stderr host
+  mirroring: display-bound stdout and stderr are mirrored by every normal `vm`
+  run.
 - `--screenshot <path>` writes the presented image as a P6 PPM; with no
   `--display` the run stays headless.
 
@@ -2380,6 +2391,9 @@ and stops at `main` (or the image entry when no `main` symbol is recorded). The
 | `--no-stop-at-main` | do not run to `main` at start; stop at the entry instead |
 | `--print-status` | with `--headless`, print the status-bar text before the frame hash |
 | `--dap` | serve the Debug Adapter Protocol on stdin/stdout instead of opening the window |
+| `--http <port>` | serve the loopback HTTP debug API instead of opening the window; `0` is ephemeral |
+| `--no-viewer` | with `--http`, suppress the passive output-only display/framebuffer viewer |
+| `--http-allow-writes` | with `--http`, enable `POST /v1/memory/write` |
 
 `--load <source>` builds with the VM's target (`kr232`) and the prefix's
 `krc`/`krld`; the default chain is the three-tier runtime selection of §3.3. A

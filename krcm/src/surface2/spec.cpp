@@ -77,7 +77,7 @@ constexpr std::array<CommandSpec, 4> kCommands{{
     {"dbg", kAll, "[<image>]", "debug an image in the krdbg window"},
 }};
 
-constexpr std::array<OptionSpec, 48> kOptions{{
+constexpr std::array<OptionSpec, 51> kOptions{{
     // 4.1 Load.
     value("--base", ValueType::Address, "per-VM",
           vms(implemented(), not_applicable("kr216 images are self-addressed"),
@@ -193,6 +193,9 @@ constexpr std::array<OptionSpec, 48> kOptions{{
     flag("--no-stop-at-main", "off", all_implemented()),
     flag("--print-status", "off", all_implemented()),
     flag("--dap", "off", all_implemented()),
+    value("--http", ValueType::Count, "0", all_implemented()),
+    flag("--no-viewer", "off", all_implemented()),
+    flag("--http-allow-writes", "off", all_implemented()),
 }};
 
 constexpr std::array<VmSpec, kVmCount> kVms{{

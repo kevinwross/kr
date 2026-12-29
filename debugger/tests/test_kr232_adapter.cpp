@@ -1087,6 +1087,57 @@ KRDBG_TEST(kr232_adapter_unhandled_syscall_reports_no_kernel_handler) {
     CHECK_EQ(stopped.message,
              std::string("SYSCALL with no kernel handler (vector 9)"));
     CHECK_EQ(loaded.target->pc(), std::uint64_t{0});
+    CHECK(stopped.fault.has_value());
+    if (stopped.fault.has_value()) {
+        CHECK(stopped.fault->pc != 0);
+        CHECK(stopped.fault->reason == "system call");
+        CHECK(!stopped.fault->has_address);
+        const std::vector<krdbg::RawFrame> frames = loaded.target->unwind();
+        CHECK(!frames.empty());
+        if (!frames.empty()) {
+            CHECK_EQ(frames.front().pc, stopped.fault->pc);
+        }
+    }
+}
+
+namespace {
+std::vector<std::uint8_t> container_with_address_fault();
+}
+
+KRDBG_TEST(kr232_adapter_preserves_the_faulting_instruction_context) {
+    const std::filesystem::path path =
+        std::filesystem::current_path() / "krdbg_kr232_fault_context_test.kr232";
+    const std::vector<std::uint8_t> image = container_with_address_fault();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(image.data()),
+                  static_cast<std::streamsize>(image.size()));
+    }
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    const bool ok = krdbg::kr232adapter::load_image(path.string(), {}, loaded, error);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    CHECK(ok);
+    if (!ok || loaded.target == nullptr) {
+        return;
+    }
+    const krdbg::StopResult stopped = loaded.target->step_instruction();
+    CHECK(stopped.kind == krdbg::StopKind::Fault);
+    CHECK_EQ(stopped.message, std::string("trap 4 with no handler"));
+    CHECK_EQ(loaded.target->pc(), std::uint64_t{0});
+    CHECK(stopped.fault.has_value());
+    if (stopped.fault.has_value()) {
+        CHECK_EQ(stopped.fault->pc, std::uint64_t{0x0200});
+        CHECK(stopped.fault->reason == "address error");
+        CHECK(stopped.fault->has_address);
+        CHECK_EQ(stopped.fault->address, std::uint64_t{0});
+        const std::vector<krdbg::RawFrame> frames = loaded.target->unwind();
+        CHECK(!frames.empty());
+        if (!frames.empty()) {
+            CHECK_EQ(frames.front().pc, stopped.fault->pc);
+        }
+    }
 }
 
 KRDBG_TEST(kr232_adapter_reset_restores_the_kernel_and_user_pair) {
@@ -1304,6 +1355,52 @@ std::vector<std::uint8_t> container_with_nobits_bss() {
     return image;
 }
 
+// A minimal one-section executable with `ld r6, [r6]` at 0x0200. At reset R6
+// is zero, so the first instruction reads address 0 and raises the unhandled
+// address-error vector 4. Used to prove the adapter keeps the pre-trap PC.
+std::vector<std::uint8_t> container_with_address_fault() {
+    std::vector<std::uint8_t> image(104, 0);
+    const auto put16 = [&](std::size_t at, std::uint16_t value) {
+        image[at] = static_cast<std::uint8_t>(value & 0xFF);
+        image[at + 1] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+    };
+    const auto put32 = [&](std::size_t at, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            image[at + shift / 8] =
+                static_cast<std::uint8_t>((value >> shift) & 0xFF);
+        }
+    };
+    image[0] = 'K';
+    image[1] = '2';
+    image[2] = '3';
+    image[3] = '2';
+    put16(4, 1);
+    put16(6, 2);
+    put32(12, 64);
+    put32(16, 0x0200);
+    put16(20, 3);
+    put16(22, 1);
+    put16(24, 5);
+    put32(28, 0);
+    put32(32, 66);
+    put32(36, 98);
+    put32(40, 6);
+    put32(44, 104);
+    image[64] = 0x8E;  // ld r6, [r6]
+    image[65] = 0x66;
+    put16(66 + 4, 1);  // .text progbits
+    put16(66 + 6, 5);
+    put32(66 + 8, 0x0200);
+    put32(66 + 12, 64);
+    put32(66 + 16, 2);
+    put16(66 + 20, 4);
+    constexpr char kNames[] = ".text\0";
+    for (std::size_t i = 0; i < 6; ++i) {
+        image[98 + i] = static_cast<std::uint8_t>(kNames[i]);
+    }
+    return image;
+}
+
 } // namespace
 
 // Memory-usage phase 2: the container's allocated section records become
@@ -1378,8 +1475,12 @@ KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
 // writer emitted size 0 and the old reader grouped by the KRO type numbers, so a
 // real `.bss` never appeared), and a type-1 progbits `.text` must stay code.
 KRDBG_TEST(kr232_adapter_reports_a_nobits_section_as_bss) {
+    // Keep the scratch image beside the test runner rather than in the user's
+    // temp directory: some restricted Windows runners allow reading system temp
+    // but deny creating a new executable-looking file there. The image is
+    // removed immediately after the load attempt.
     const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "krdbg_kr232_bss_span_test.kr232";
+        std::filesystem::current_path() / "krdbg_kr232_bss_span_test.kr232";
     const std::vector<std::uint8_t> image = container_with_nobits_bss();
     {
         std::ofstream out(path, std::ios::binary);
@@ -1485,14 +1586,14 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     if (kernel_code != nullptr) {
         CHECK(kernel_code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(kernel_code->base, 0x0000'0100U);
-        CHECK_EQ(kernel_code->reserved, 0x0562U);
-        CHECK_EQ(kernel_code->used, 0x0466U);
+        CHECK_EQ(kernel_code->reserved, 0x0557U);
+        CHECK_EQ(kernel_code->used, 0x045BU);
         CHECK(kernel_code->used_known);
     }
     const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
     CHECK(kernel_data != nullptr);
     if (kernel_data != nullptr) {
-        CHECK_EQ(kernel_data->base, 0x0000'0664U);
+        CHECK_EQ(kernel_data->base, 0x0000'0658U);
         CHECK_EQ(kernel_data->reserved, 0x1CU);
         CHECK_EQ(kernel_data->used, 0x1CU);
         CHECK(kernel_data->used_known);

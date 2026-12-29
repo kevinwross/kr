@@ -45,6 +45,14 @@ target_sources(krdbg_host PRIVATE src/host/project_builder.cpp)
 # list. The protocol code itself only includes krdbg headers.
 target_sources(krdbg_host PRIVATE src/dap/dap_json.cpp src/dap/dap_server.cpp)
 
+# Loopback HTTP front end (krdbg/http.h). Registered beside DAP for the same
+# reason: every embedded entry that compiles apps/demo/main.cpp links
+# krdbg_host. The transport uses plain sockets; Windows needs ws2_32.
+target_sources(krdbg_host PRIVATE src/http/http_api.cpp src/http/http_server.cpp)
+if(WIN32)
+    target_link_libraries(krdbg_host PRIVATE ws2_32)
+endif()
+
 # Each adapter is built by its VM component (vm/krN/src/adapter) and links the VM
 # core; the debugger component only consumes the libraries that exist, so a
 # debugger-only configure still builds the demo and tests without adapters.
@@ -117,6 +125,8 @@ tests/test_image_map.cpp
 tests/test_platform_picker.cpp
 tests/test_instruction_help.cpp
         tests/test_dap.cpp
+        tests/test_io_log.cpp
+        tests/test_http_api.cpp
         tests/test_picker.cpp
         tests/test_scroll.cpp
         tests/test_surface.cpp

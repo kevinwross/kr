@@ -77,12 +77,18 @@ holding a character prints through SYS 33 exactly as `SYSCALL #33` does.
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
-`putchar`/`printf` (SYS 33) write the character to the common DISPLAY text grid,
-the same `TextDisplay` SYS 60 serves, and the CLI host additionally
-echoes it to stdout. The MMIO terminal page 8 is a separate device: the debug
-serial COM page does not carry stdio output; it is a separate stream. This is the
-kr216/kr232 family behaviour: their runtime `putchar` writes their machine text
-display too.
+**Current stdio (ADR 0091).** The C runtime's `stdin`/`stdout`/`stderr` are real
+`FILE` objects with descriptors 0/1/2; `printf` is `fprintf(stdout)`. Default
+stdout and stderr both write the common DISPLAY text grid as separate streams,
+and a normal `vm` run mirrors display-bound stdout to host stdout and stderr to
+host stderr. A guest-level `freopen` redirects that stream away from the
+display and suppresses its host mirror; the logical stdout/stderr tee still
+records it in HTTP mode. `dbg`, DAP and HTTP never host-mirror guest stdio, and
+direct display calls never use stdout/stderr. The legacy `SYS 33` putchar entry
+still writes the DISPLAY (and the normal `vm` host stdout mirror), while the C
+`putchar` runtime now goes through the stdout `FILE`. The MMIO terminal page 8
+is a separate device: the debug serial COM page does not carry stdio output; it
+is a separate stream. This is the kr216/kr232 family behaviour too.
 
 `getchar` likewise reads the DISPLAY line editor through SYS 60
 (`READ_LINE_PREFILL`): scripted input comes from `--display-input` /

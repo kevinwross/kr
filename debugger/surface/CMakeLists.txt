@@ -69,6 +69,7 @@ add_library(krdbg_core STATIC
     ../src/core/variables.cpp
     ../src/core/fake_target.cpp
     ../src/core/fake_debug_info.cpp
+    ../src/core/io_log.cpp
 )
 target_include_directories(krdbg_core
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../include"

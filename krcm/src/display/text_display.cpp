@@ -310,6 +310,9 @@ void TextDisplay::advance() {
 }
 
 void TextDisplay::put(std::uint16_t code) {
+    if (put_observer_) {
+        put_observer_(code);
+    }
     switch (code) {
     case kCellBackspace:
         if (cursor_col_ > viewport_.col) --cursor_col_;

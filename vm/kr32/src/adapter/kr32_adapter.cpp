@@ -83,9 +83,10 @@ void resolve_sources(DebugInfo& info, const std::string& image_path,
 }
 
 std::vector<RawFrame> unwind_with(const DebugInfo& info,
-                                  const kr32::core::Machine& machine) {
+                                  const kr32::core::Machine& machine,
+                                  std::uint32_t current_pc) {
     std::vector<RawFrame> frames;
-    std::uint32_t pc = machine.pc();
+    std::uint32_t pc = current_pc;
     std::uint32_t frame_pointer = machine.reg(7);
     for (int depth = 0; depth < 64; ++depth) {
         const FunctionInfo* function = detail::find_function(info, pc);
@@ -104,6 +105,28 @@ std::vector<RawFrame> unwind_with(const DebugInfo& info,
         frame_pointer = saved_frame;
     }
     return frames;
+}
+
+const char* fault_reason(kr32::core::FaultKind kind) {
+    switch (kind) {
+    case kr32::core::FaultKind::InvalidOpcode: return "invalid opcode";
+    case kr32::core::FaultKind::DivideByZero: return "divide by zero";
+    case kr32::core::FaultKind::Breakpoint: return "breakpoint";
+    case kr32::core::FaultKind::PageFault: return "page fault";
+    case kr32::core::FaultKind::GeneralProtection: return "general protection";
+    case kr32::core::FaultKind::Alignment: return "alignment";
+    case kr32::core::FaultKind::DoubleFault: return "double fault";
+    case kr32::core::FaultKind::SoftwareInterrupt: return "software interrupt";
+    case kr32::core::FaultKind::Limit: return "step limit";
+    case kr32::core::FaultKind::None: break;
+    }
+    return "fault";
+}
+
+bool fault_has_address(kr32::core::FaultKind kind) {
+    return kind == kr32::core::FaultKind::PageFault ||
+           kind == kr32::core::FaultKind::GeneralProtection ||
+           kind == kr32::core::FaultKind::Alignment;
 }
 
 std::string disassembly_mnemonic(const std::string& line, std::string& operands,
@@ -976,11 +999,16 @@ public:
     std::uint32_t current_context() const override { return kContextId; }
 
     StopResult step_instruction() override {
+        clear_fault_frames();
         if (sleep_gate_.wait_slice()) {
             return StopResult{StopKind::Budget, "sleep"};
         }
+        const std::uint64_t instruction_pc = machine_.pc();
         const kr32::core::StepResult result = machine_.step();
         StopResult stop = convert(result);
+        if (stop.kind == StopKind::Fault) {
+            attach_fault_context(stop, result, instruction_pc);
+        }
         if (sleep_gate_.waiting()) {
             return StopResult{StopKind::Budget, "sleep"};
         }
@@ -990,11 +1018,16 @@ public:
     StopResult run(std::uint64_t budget) override {
         // Direct target.run() callers keep the blocking contract; the debugger
         // surface drives step_instruction so a guest sleep yields and repaints.
+        clear_fault_frames();
         for (std::uint64_t i = 0; i < budget; ++i) {
             sleep_gate_.wait_fully();
+            const std::uint64_t instruction_pc = machine_.pc();
             const kr32::core::StepResult result = machine_.step();
             StopResult stop = convert(result);
             if (stop.kind != StopKind::Retired) {
+                if (stop.kind == StopKind::Fault) {
+                    attach_fault_context(stop, result, instruction_pc);
+                }
                 return stop;
             }
             if (sleep_gate_.waiting()) {
@@ -1305,7 +1338,10 @@ public:
     }
 
     std::vector<RawFrame> unwind() const override {
-        return unwind_with(info_, machine_);
+        if (have_fault_frames_) {
+            return fault_frames_;
+        }
+        return unwind_with(info_, machine_, machine_.pc());
     }
 
     // Memory-usage phase 2: the loaded image's sections, the stack window the
@@ -1373,6 +1409,21 @@ public:
         return display_view_.get();
     }
 
+    void set_io_observer(IoObserver observer) override {
+        io_observer_ = std::move(observer);
+        if (!io_observer_) {
+            display_.set_put_observer({});
+            return;
+        }
+        display_.set_put_observer([this](std::uint16_t code) {
+            if (!io_observer_) {
+                return;
+            }
+            const std::string bytes = debug_io_display_bytes(code);
+            io_observer_(DebugIoChannel::Display, bytes);
+        });
+    }
+
     // IComPort.
     std::string name() const override { return "COM1"; }
 
@@ -1435,6 +1486,30 @@ public:
     const DebugInfo& info() const { return info_; }
 
 private:
+    void clear_fault_frames() {
+        have_fault_frames_ = false;
+        fault_frames_.clear();
+    }
+
+    void attach_fault_context(StopResult& stop,
+                              const kr32::core::StepResult& result,
+                              std::uint64_t instruction_pc) {
+        if (result.fault.kind == kr32::core::FaultKind::None) {
+            return;
+        }
+        FaultInfo fault;
+        fault.pc = instruction_pc;
+        fault.reason = fault_reason(result.fault.kind);
+        if (fault_has_address(result.fault.kind)) {
+            fault.has_address = true;
+            fault.address = result.fault.address;
+        }
+        stop.fault = fault;
+        fault_frames_ = unwind_with(
+            info_, machine_, static_cast<std::uint32_t>(instruction_pc));
+        have_fault_frames_ = true;
+    }
+
     // Decodes one instruction for the member-access analysis without rendering
     // its text. The length is the same 4/8-byte split `disassemble` publishes.
     bool decode_instruction(std::uint64_t address,
@@ -1648,6 +1723,7 @@ private:
         images_.push_back(collect_sections(image));
         machine_.reset(image.entry);
         sleep_gate_.reset();
+        clear_fault_frames();
         // A load is a fresh device state: the display starts blank with its
         // default geometry, colours and input queues, as it does under `kr32 vm`.
         display_.reset();
@@ -1666,7 +1742,14 @@ private:
                     // Family stdio is the DISPLAY terminal page: kr216 and kr232
                     // runtime putchar writes their text display. The debug serial
                     // COM page is separate and does not carry printf output.
-                    display_.put(static_cast<std::uint16_t>(current.reg(0) & 0xFFU));
+                    const std::uint16_t code =
+                        static_cast<std::uint16_t>(current.reg(0) & 0xFFU);
+                    display_.put(code);
+                    if (io_observer_) {
+                        const char byte = static_cast<char>(code);
+                        io_observer_(DebugIoChannel::Stdout,
+                                     std::string_view(&byte, 1));
+                    }
                     return true;
                 }
                 if (vector == 34) {
@@ -1680,6 +1763,42 @@ private:
                 }
                 if (vector == 32) {
                     current.halt(current.reg(0));
+                    return true;
+                }
+                if (vector == 38) {
+                    // Standard descriptors 1 and 2 write the same DISPLAY the
+                    // debugger shows. This is display routing only: the
+                    // debugger and DAP paths never mirror guest stdio to the
+                    // host process's stdout or stderr.
+                    const std::uint32_t stream = current.reg(0);
+                    if (stream != 1U && stream != 2U) {
+                        return false;
+                    }
+                    const std::uint32_t address = current.reg(1);
+                    const std::uint32_t count = current.reg(2);
+                    if (count == 0) {
+                        current.set_reg(0, 0);
+                        return true;
+                    }
+                    if (!current.valid_virtual_range(address, count, false)) {
+                        current.set_reg(0, 0xFFFF'FFFCU);
+                        return true;
+                    }
+                    for (std::uint32_t index = 0; index < count; ++index) {
+                        std::uint8_t byte = 0;
+                        if (!current.read8(address + index, byte)) {
+                            current.set_reg(0, 0xFFFF'FFFCU);
+                            return true;
+                        }
+                        display_.put(static_cast<std::uint16_t>(byte));
+                        if (io_observer_) {
+                            const char character = static_cast<char>(byte);
+                            io_observer_(stream == 1U ? DebugIoChannel::Stdout
+                                                      : DebugIoChannel::Stderr,
+                                         std::string_view(&character, 1));
+                        }
+                    }
+                    current.set_reg(0, count);
                     return true;
                 }
                 // The family millisecond sleep (SYS 64, ADR 0081): the adapter
@@ -1756,6 +1875,8 @@ private:
 
     kr32::core::Machine machine_;
     krdbg::SleepGate sleep_gate_;
+    std::vector<RawFrame> fault_frames_;
+    bool have_fault_frames_ = false;
     kr32::core::DeviceBus devices_;
     TargetLayout layout_;
     // The allocated sections of every loaded image, for the memory summary.
@@ -1770,6 +1891,7 @@ private:
     // device is host state, like `kr32 vm`'s Host::display().
     krcm::display::TextDisplay display_;
     std::unique_ptr<GuestTextDisplay> display_view_;
+    IoObserver io_observer_;
 };
 
 } // namespace

@@ -68,6 +68,10 @@ struct DebuggerOptions {
     bool no_stop_at_main = false;
     bool print_status = false;
     bool dap = false;
+    bool http = false;
+    std::uint64_t http_port = 0;
+    bool no_viewer = false;
+    bool http_allow_writes = false;
 };
 class Kr232App final : public krcm::app::App {
 public:
@@ -245,6 +249,11 @@ private:
         debugger_.no_stop_at_main = reader.flag("--no-stop-at-main");
         debugger_.print_status = reader.flag("--print-status");
         debugger_.dap = reader.flag("--dap");
+        const auto http = reader.number("--http");
+        debugger_.http = http.set;
+        debugger_.http_port = http.set ? http.value : 0;
+        debugger_.no_viewer = reader.flag("--no-viewer");
+        debugger_.http_allow_writes = reader.flag("--http-allow-writes");
     }
     krcm::app::Stop run_debugger() {
 #if defined(KR232_WITH_DEBUGGER)
@@ -271,6 +280,14 @@ private:
         options.no_stop_at_main = debugger_.no_stop_at_main;
         options.print_status = debugger_.print_status;
         options.dap = debugger_.dap;
+        if (debugger_.http_port > 65535) {
+            std::fprintf(stderr, "kr232: --http needs a port from 0 to 65535\n");
+            return {krcm::app::StopKind::HostError, 0};
+        }
+        options.http = debugger_.http;
+        options.http_port = static_cast<int>(debugger_.http_port);
+        options.no_viewer = debugger_.no_viewer;
+        options.http_allow_writes = debugger_.http_allow_writes;
         const std::vector<std::string> words = krdbg::embed::command_arguments(options, "--kr232");
         std::vector<std::string_view> arguments;
         arguments.reserve(words.size());

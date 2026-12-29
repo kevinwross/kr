@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -121,6 +122,14 @@ public:
     void put(std::uint16_t code);
     // Writes each byte as a 16-bit cell code. Bytes are 8-bit ASCII today.
     void put_string(std::string_view text);
+    // Passive debugger observation of guest text writes. Called for each put()
+    // cell code (including control codes) before the grid changes; a host
+    // front end may install one observer. The display never calls it for
+    // cursor/colour/clear operations. Observers must not throw.
+    using PutObserver = std::function<void(std::uint16_t)>;
+    void set_put_observer(PutObserver observer) {
+        put_observer_ = std::move(observer);
+    }
 
     // ---- cursor ---------------------------------------------------------------------
     // Host-side absolute screen cells. Requests outside the viewport are clamped to its last
@@ -217,6 +226,7 @@ private:
     bool input_closed_ = false;
 
     bool editor_active_ = false;
+    PutObserver put_observer_;
     std::string line_;
     std::size_t caret_ = 0;
     std::uint16_t editor_row_ = 0;

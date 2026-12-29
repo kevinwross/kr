@@ -39,6 +39,12 @@ struct DebugOptions {
     // for another model is refused. krdbg_demo leaves this false and offers the
     // target selector. The internal `--lock-target` CLI word carries it.
     bool target_locked = false;
+    // `--http <port>`: serve the loopback HTTP debug API instead of opening
+    // the debugger UI. Port 0 lets the OS choose. Mutually exclusive with dap.
+    bool http = false;
+    int http_port = 0;
+    bool no_viewer = false;
+    bool http_allow_writes = false;
 };
 
 // The krdbg_demo argument words for one request. `image_flag` is the machine's
