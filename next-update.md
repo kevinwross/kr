@@ -47,3 +47,23 @@ and keep the exact stream as an explicit verbose mode.
 
 For the existing WhackAMole line-208 snapshot this turns 716 events into 32
 merged line records, all with `["stdout", "display"]`.
+
+## 2. Line-record end attribution
+
+Status: implemented 2026-12-29.
+
+Decision: add `lastInstructions` and `lastPc` to every line-mode record. A
+compact line can span several instructions, so its existing first-byte fields
+do not say where the line (or an error line) finished; requiring `mode=events`
+for that made the default view lose useful end context.
+
+- Existing line fields are unchanged: `instructions`/`pc` remain the first
+  returned byte's attribution, and `seq` remains the first underlying event's
+  sequence. The two new fields are additive and always present in line mode,
+  including single-attribution lines where they echo the first-byte fields.
+- "Last" means the last byte actually included in `text` for this response,
+  after cursor/tail/range slicing, line chunking and `maxBytes*` caps. A newline
+  is the last byte when included. Event records do not gain these fields.
+- Mirror lines merge only when their text and complete per-byte attribution
+  agree; a difference in the middle or at the end keeps the channels separate.
+  `mode=events` remains the exact per-byte view.

@@ -194,13 +194,19 @@ restart. `mode=lines` is the default and returns readable line records;
   single channel, half-open offsets, stateless.
 
 In line mode the `events` array holds records shaped like
-`{"seq":1,"channels":["stdout","display"],"text":"...\n","instructions":39885,"pc":"0x25e"}`.
+`{"seq":1,"channels":["stdout","display"],"text":"...\n","instructions":39885,"lastInstructions":39890,"pc":"0x25e","lastPc":"0x26a"}`.
 `channels` is always an array and lists every channel the record represents.
 `instructions` and `pc` are the first byte's attribution: the
 session-relative retired-instruction count before the emitting instruction and
-its PC. Each record carries the first underlying `seq`; records are ordered by
-it. There is no single `offset` in a line record because a merged record can
-advance several channels; use the top-level `next` cursors.
+its PC, unchanged from the original line-record shape. `lastInstructions` and
+`lastPc` are the same attribution recorded for the **last returned byte**.
+Both fields are always present in line mode, including when they equal the
+first-byte fields. They describe the fragment actually returned after cursors,
+ranges, line chunking and response caps: a cut or trailing line's last fields
+belong to its last included byte, not to the undrained remainder. A newline is
+the last byte when present. Each record carries the first underlying `seq`;
+records are ordered by it. There is no single `offset` in a line record because
+a merged record can advance several channels; use the top-level `next` cursors.
 
 A line chunk runs through its `\n`, or to 128 bytes if no newline arrives
 first, whichever is shorter. Empty lines produce a `"\n"` record. Longer lines
@@ -210,16 +216,18 @@ fragment without `\n` is emitted when its available read window ends. Cursors,
 exact byte-bounded fragments without rounding to a line boundary.
 
 Mirror channels (`stdout`+`display` or `stderr`+`display`) collapse into one
-line record only when their text, `instructions`, and `pc` agree. A single
-requested channel, a non-mirror coincidence, a differing attribution, or
-unpaired cursors stays as separate single-channel records. Exact per-byte
-attribution is available only in `mode=events`.
+line record only when their text and every byte's attribution agree. A single
+requested channel, a non-mirror coincidence, a differing attribution at any
+byte, or unpaired cursors stays as separate single-channel records. Line records
+expose the first and last byte attribution; exact attribution for every byte is
+available only in `mode=events`.
 
 In event mode each record has `seq`, `channel`, `offset`, `text`,
 `instructions`, and `pc`. `instructions` is session-relative and counts
 instructions retired before the instruction that emitted the event; replay it
-with `restart` → `run {untilInstruction}` → single-step at `pc`. Input events
-carry the current count too.
+with `restart` → `run {untilInstruction}` → single-step at `pc`. Event records
+do not carry `lastInstructions`/`lastPc`; each event already names its own
+attribution. Input events carry the current count too.
 
 Each channel keeps a 1 MiB ring. Evicted bytes are reported with
 `dropped.*`/`earliestOffset`; a noisy channel cannot evict another. A request

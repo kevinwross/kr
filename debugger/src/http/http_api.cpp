@@ -1489,7 +1489,9 @@ output-only; it never forwards input.
 
 `/v1/io` defaults to line mode: records run through a newline or to 128 bytes,
 and mirrored stdout/stderr/display lines collapse to one `channels` array.
-Use `mode=events` (or `verbose=1`) only when exact per-byte events are needed.
+Each line record carries first-byte `instructions`/`pc` and last-byte
+`lastInstructions`/`lastPc`; use `mode=events` (or `verbose=1`) only when
+exact per-byte events are needed.
 The request still returns at most 4096 bytes per stream and 16384 bytes total
 by default, with explicit truncation and cursors. Use
 `/v1/io?tailBytes=4096` for recent output, `range` for a region, and cursor
@@ -1523,13 +1525,15 @@ per-character event stream.
   (single channel, half-open range, stateless).
 
 In line mode each item in `events` has `seq`, a `channels` array, `text`, and
-the first byte's `instructions` and `pc`. Lines run through `\n` or to 128
-bytes, whichever comes first; a trailing fragment is emitted at the end of the
-read window. Cursor, tail and range boundaries are byte-exact and may cut a
-line. Mirrored stdout/display or stderr/display chunks collapse into one
-record only when text, `instructions` and `pc` match; other coincidences stay
-separate. Use the returned `next` map; merged line records intentionally have
-no single `offset`.
+the first byte's `instructions` and `pc`, plus the last returned byte's
+`lastInstructions` and `lastPc`. The last fields are always present and follow
+the bytes actually returned by the response, including caps and cut fragments.
+Lines run through `\n` or to 128 bytes, whichever comes first; a trailing
+fragment is emitted at the end of the read window. Cursor, tail and range
+boundaries are byte-exact and may cut a line. Mirrored stdout/display or
+stderr/display chunks collapse into one record only when text and every byte's
+attribution match; other coincidences stay separate. Use the returned `next`
+map; merged line records intentionally have no single `offset`.
 
 In event mode each event carries `seq`, `channel`, `offset`, `text`,
 `instructions` and `pc`. `instructions` is the same session-relative
@@ -1860,13 +1864,17 @@ all pending output; call `/v1/io` explicitly.
             }
         } else {
             constexpr std::size_t kLineLimit = 128;
+            struct ByteAttribution {
+                std::uint64_t instructions = 0;
+                std::uint64_t pc = 0;
+                bool operator==(const ByteAttribution&) const = default;
+            };
             struct LineChunk {
                 std::uint64_t seq = 0;
                 DebugIoChannel channel = DebugIoChannel::Stdout;
                 std::uint64_t start = 0;
                 std::uint64_t end = 0;
-                std::uint64_t instructions = 0;
-                std::uint64_t pc = 0;
+                std::vector<ByteAttribution> attribution;
                 std::string text;
             };
             std::vector<LineChunk> chunks;
@@ -1889,10 +1897,10 @@ all pending output; call `/v1/io` explicitly.
                             current.channel = channel;
                             current.seq = candidate.seq;
                             current.start = candidate.offset + byte;
-                            current.instructions = candidate.instructions;
-                            current.pc = candidate.pc;
                         }
                         current.text.push_back(candidate.text[byte]);
+                        current.attribution.push_back(ByteAttribution{
+                            candidate.instructions, candidate.pc});
                         if (candidate.text[byte] == '\n' ||
                             current.text.size() == kLineLimit) {
                             flush();
@@ -1915,8 +1923,7 @@ all pending output; call `/v1/io` explicitly.
 
             struct LineGroup {
                 std::uint64_t seq = 0;
-                std::uint64_t instructions = 0;
-                std::uint64_t pc = 0;
+                std::vector<ByteAttribution> attribution;
                 std::string text;
                 std::vector<DebugIoChannel> channels;
                 std::array<std::uint64_t, kDebugIoChannelCount> starts{};
@@ -1944,10 +1951,10 @@ all pending output; call `/v1/io` explicitly.
                                       chunks[other].channel) != group_channels.end()) {
                             continue;
                         }
-                        const bool same = chunks[other].text == chunks[index].text &&
-                                          chunks[other].instructions ==
-                                              chunks[index].instructions &&
-                                          chunks[other].pc == chunks[index].pc;
+                        const bool same =
+                            chunks[other].text == chunks[index].text &&
+                            chunks[other].attribution ==
+                                chunks[index].attribution;
                         if (!same) {
                             continue;
                         }
@@ -1969,8 +1976,7 @@ all pending output; call `/v1/io` explicitly.
                 }
                 LineGroup line;
                 line.seq = chunks[index].seq;
-                line.instructions = chunks[index].instructions;
-                line.pc = chunks[index].pc;
+                line.attribution = chunks[index].attribution;
                 line.text = chunks[index].text;
                 for (const std::size_t member : members) {
                     used[member] = true;
@@ -2017,9 +2023,15 @@ all pending output; call `/v1/io` explicitly.
                 entry.set("channels", std::move(channel_list));
                 entry.set("text", Json::string(safe_io_text(
                                          std::string_view(line.text).substr(0, take))));
+                const ByteAttribution& first = line.attribution.front();
+                const ByteAttribution& last =
+                    line.attribution[static_cast<std::size_t>(take - 1)];
                 entry.set("instructions",
-                          Json::integer(static_cast<long long>(line.instructions)));
-                entry.set("pc", Json::string(hex_value(line.pc)));
+                          Json::integer(static_cast<long long>(first.instructions)));
+                entry.set("pc", Json::string(hex_value(first.pc)));
+                entry.set("lastInstructions",
+                          Json::integer(static_cast<long long>(last.instructions)));
+                entry.set("lastPc", Json::string(hex_value(last.pc)));
                 events.push(std::move(entry));
                 for (const DebugIoChannel channel : line.channels) {
                     const std::size_t channel_index =

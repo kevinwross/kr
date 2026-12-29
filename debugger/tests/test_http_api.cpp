@@ -146,6 +146,8 @@ KRDBG_TEST(http_io_reads_cursor_tail_range_and_duplicate_views) {
         CHECK(first.int_field("seq") == 1);
         CHECK(first.int_field("instructions") == 10);
         CHECK(first.string_field("pc") == "0x100");
+        CHECK(first.int_field("lastInstructions") == 20);
+        CHECK(first.string_field("lastPc") == "0x200");
 
         const Json& second = events->elements()[1];
         const Json* second_channels = second.find("channels");
@@ -156,6 +158,8 @@ KRDBG_TEST(http_io_reads_cursor_tail_range_and_duplicate_views) {
         }
         CHECK(event_text(second) == "err\n");
         CHECK(second.int_field("seq") == 5);
+        CHECK(second.int_field("lastInstructions") == 30);
+        CHECK(second.string_field("lastPc") == "0x300");
     }
 
     // The verbose form keeps the original per-character shape.
@@ -175,6 +179,8 @@ KRDBG_TEST(http_io_reads_cursor_tail_range_and_duplicate_views) {
         CHECK(event_text(raw_events->elements()[0]) == "hello ");
         CHECK(raw_events->elements()[0].int_field("instructions") == 10);
         CHECK(raw_events->elements()[0].string_field("pc") == "0x100");
+        CHECK(raw_events->elements()[0].find("lastInstructions") == nullptr);
+        CHECK(raw_events->elements()[0].find("lastPc") == nullptr);
     }
     const Response alias = scene.get(
         "/v1/io", {{"channels", "stderr"}, {"verbose", "1"}});
@@ -383,9 +389,13 @@ KRDBG_TEST(http_io_line_chunks_merge_only_real_mirrors) {
         CHECK(records->elements()[0].int_field("instructions") == 5);
         CHECK(records->elements()[0].int_field("seq") == 1);
         CHECK(records->elements()[0].string_field("pc") == "0x10");
+        CHECK(records->elements()[0].int_field("lastInstructions") == 5);
+        CHECK(records->elements()[0].string_field("lastPc") == "0x10");
         CHECK(records->elements()[2].int_field("instructions") == 7);
         CHECK(records->elements()[2].int_field("seq") == 3);
         CHECK(records->elements()[2].string_field("pc") == "0x20");
+        CHECK(records->elements()[2].int_field("lastInstructions") == 7);
+        CHECK(records->elements()[2].string_field("lastPc") == "0x20");
     }
 
     const Response single = scene.get("/v1/io", {{"channels", "stdout"}});
@@ -439,6 +449,150 @@ KRDBG_TEST(http_io_line_chunks_merge_only_real_mirrors) {
     if (mismatch_records != nullptr && mismatch_records->size() == 2) {
         for (int index = 0; index < 2; ++index) {
             const Json* channels = mismatch_records->elements()[index].find("channels");
+            CHECK(channels != nullptr && channels->size() == 1);
+        }
+    }
+}
+
+KRDBG_TEST(http_io_line_records_include_last_byte_attribution) {
+    Scene scene;
+    auto& log = scene.session->io_log();
+    log.append(krdbg::DebugIoChannel::Stdout, "ab", 10, 0x100);
+    log.append(krdbg::DebugIoChannel::Display, "ab", 10, 0x100);
+    log.append(krdbg::DebugIoChannel::Stdout, "cd\n", 20, 0x200);
+    log.append(krdbg::DebugIoChannel::Display, "cd\n", 20, 0x200);
+
+    const Response whole = scene.get(
+        "/v1/io", {{"channels", "stdout,display"}});
+    CHECK(whole.status == 200);
+    Json whole_json;
+    CHECK(parse_response(whole, whole_json));
+    const Json* whole_records = whole_json.find("events");
+    CHECK(whole_records != nullptr && whole_records->size() == 1);
+    if (whole_records != nullptr && whole_records->size() == 1) {
+        const Json& record = whole_records->elements()[0];
+        CHECK(event_text(record) == "abcd\n");
+        CHECK(record.int_field("instructions") == 10);
+        CHECK(record.string_field("pc") == "0x100");
+        CHECK(record.int_field("lastInstructions") == 20);
+        CHECK(record.string_field("lastPc") == "0x200");
+    }
+
+    // A cap that ends inside the first event reports that byte's attribution.
+    const Response short_cap = scene.get(
+        "/v1/io", {{"channels", "stdout,display"},
+                   {"maxBytesPerStream", "2"},
+                   {"maxTotalBytes", "10"}});
+    CHECK(short_cap.status == 200);
+    Json short_json;
+    CHECK(parse_response(short_cap, short_json));
+    const Json* short_records = short_json.find("events");
+    CHECK(short_records != nullptr && short_records->size() == 1);
+    if (short_records != nullptr && short_records->size() == 1) {
+        const Json& record = short_records->elements()[0];
+        CHECK(event_text(record) == "ab");
+        CHECK(record.int_field("instructions") == 10);
+        CHECK(record.string_field("pc") == "0x100");
+        CHECK(record.int_field("lastInstructions") == 10);
+        CHECK(record.string_field("lastPc") == "0x100");
+    }
+
+    // A cap that ends inside the second event reports the last returned byte,
+    // not the attribution of the undrained remainder of the line.
+    const Response cut = scene.get(
+        "/v1/io", {{"channels", "stdout,display"},
+                   {"maxBytesPerStream", "3"},
+                   {"maxTotalBytes", "10"}});
+    CHECK(cut.status == 200);
+    Json cut_json;
+    CHECK(parse_response(cut, cut_json));
+    const Json* cut_records = cut_json.find("events");
+    CHECK(cut_records != nullptr && cut_records->size() == 1);
+    if (cut_records != nullptr && cut_records->size() == 1) {
+        const Json& record = cut_records->elements()[0];
+        CHECK(event_text(record) == "abc");
+        CHECK(record.int_field("instructions") == 10);
+        CHECK(record.string_field("pc") == "0x100");
+        CHECK(record.int_field("lastInstructions") == 20);
+        CHECK(record.string_field("lastPc") == "0x200");
+    }
+
+    // A byte range can start and end inside the line; its endpoints follow the
+    // bytes actually returned.
+    const Response range = scene.get(
+        "/v1/io", {{"channels", "stdout"}, {"rangeStart", "1"},
+                   {"rangeStop", "4"}});
+    CHECK(range.status == 200);
+    Json range_json;
+    CHECK(parse_response(range, range_json));
+    const Json* range_records = range_json.find("events");
+    CHECK(range_records != nullptr && range_records->size() == 1);
+    if (range_records != nullptr && range_records->size() == 1) {
+        const Json& record = range_records->elements()[0];
+        CHECK(event_text(record) == "bcd");
+        CHECK(record.int_field("instructions") == 10);
+        CHECK(record.string_field("pc") == "0x100");
+        CHECK(record.int_field("lastInstructions") == 20);
+        CHECK(record.string_field("lastPc") == "0x200");
+    }
+}
+
+KRDBG_TEST(http_io_mirror_lines_require_matching_end_attribution) {
+    // Same text and first attribution is not enough to merge when the line's
+    // final byte was attributed differently.
+    Scene end_mismatch;
+    auto& end_log = end_mismatch.session->io_log();
+    end_log.append(krdbg::DebugIoChannel::Stdout, "ab", 10, 0x100);
+    end_log.append(krdbg::DebugIoChannel::Stdout, "c\n", 20, 0x200);
+    end_log.append(krdbg::DebugIoChannel::Display, "ab", 10, 0x100);
+    end_log.append(krdbg::DebugIoChannel::Display, "c\n", 21, 0x210);
+    const Response end_response = end_mismatch.get(
+        "/v1/io", {{"channels", "stdout,display"}});
+    CHECK(end_response.status == 200);
+    Json end_json;
+    CHECK(parse_response(end_response, end_json));
+    const Json* end_records = end_json.find("events");
+    CHECK(end_records != nullptr && end_records->size() == 2);
+    if (end_records != nullptr && end_records->size() == 2) {
+        const Json& stdout_record = end_records->elements()[0];
+        const Json& display_record = end_records->elements()[1];
+        CHECK(event_text(stdout_record) == "abc\n");
+        CHECK(event_text(display_record) == "abc\n");
+        CHECK(stdout_record.int_field("instructions") == 10);
+        CHECK(display_record.int_field("instructions") == 10);
+        CHECK(stdout_record.int_field("lastInstructions") == 20);
+        CHECK(stdout_record.string_field("lastPc") == "0x200");
+        CHECK(display_record.int_field("lastInstructions") == 21);
+        CHECK(display_record.string_field("lastPc") == "0x210");
+        for (int index = 0; index < 2; ++index) {
+            const Json* channels = end_records->elements()[index].find("channels");
+            CHECK(channels != nullptr && channels->size() == 1);
+        }
+    }
+
+    // A difference in the middle of a line also keeps the mirrors separate,
+    // even though first and last attribution happen to agree.
+    Scene interior_mismatch;
+    auto& interior_log = interior_mismatch.session->io_log();
+    interior_log.append(krdbg::DebugIoChannel::Stdout, "ab", 10, 0x100);
+    interior_log.append(krdbg::DebugIoChannel::Stdout, "c", 20, 0x200);
+    interior_log.append(krdbg::DebugIoChannel::Stdout, "d\n", 30, 0x300);
+    interior_log.append(krdbg::DebugIoChannel::Display, "ab", 10, 0x100);
+    interior_log.append(krdbg::DebugIoChannel::Display, "c", 21, 0x210);
+    interior_log.append(krdbg::DebugIoChannel::Display, "d\n", 30, 0x300);
+    const Response interior_response = interior_mismatch.get(
+        "/v1/io", {{"channels", "stdout,display"}});
+    CHECK(interior_response.status == 200);
+    Json interior_json;
+    CHECK(parse_response(interior_response, interior_json));
+    const Json* interior_records = interior_json.find("events");
+    CHECK(interior_records != nullptr && interior_records->size() == 2);
+    if (interior_records != nullptr && interior_records->size() == 2) {
+        for (int index = 0; index < 2; ++index) {
+            const Json& record = interior_records->elements()[index];
+            CHECK(record.int_field("instructions") == 10);
+            CHECK(record.int_field("lastInstructions") == 30);
+            const Json* channels = record.find("channels");
             CHECK(channels != nullptr && channels->size() == 1);
         }
     }
