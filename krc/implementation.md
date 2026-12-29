@@ -495,6 +495,24 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-29T08:38:22-08:00 — Fast x64 batch gate (new `-Batch` path)
+Revision: 0e04e0ca2761cc08e2c896b5bdda14823852fe67 (0e04e0c)
+
+windows-msvc-debug    PASS 1839/1839
+linux-gcc-debug       PASS 1840/1840
+canonical Windows     skipped (-SkipCanonical)
+canonical Linux       skipped (-SkipCanonical)
+ARM64                 not run (routine gate run separately after push)
+
+The new routine batch gate ran `scripts/gate-x64.ps1 -Batch` at a clean committed
+tip: Windows Debug and Linux GCC Debug only, with the full suites, row-count
+assertions and both canonical refreshes skipped. Logs are in
+`build/gate-x64/20261229T163822Z/`. An earlier attempt on the pre-amend gate commit
+`bd0bcee` passed Windows then exposed a PowerShell one-element array-unwrapping bug
+in the per-row summary; the preset assignment was wrapped in `@(...)`, amended into
+`0e04e0c`, and the complete two-row gate was rerun. This gate record is a docs-only
+commit after the verified revision.
+
 2026-12-29T00:09:36-08:00 — Loopback HTTP debugger checkpoint, x64 clean gate
 Revision: 1746bd89b52edc498bb1c2bab863e097814a7edc (1746bd8)
 
