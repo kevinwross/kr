@@ -174,8 +174,20 @@ TEST_CASE("the debugger Session serves a loaded guest's SYS 64") {
                   "the guest did not halt; session output: " << session.console());
     CHECK(session.machine().halted());
     CHECK(session.machine().exit_code() == 0);
-    CHECK_MESSAGE(session.console().find("sleep ok") != std::string::npos,
-                  "session output: " << session.console());
+    CHECK(session.console().empty());
+    std::string screen;
+    const krcm::display::TextDisplay& display = session.display();
+    for (std::uint16_t row = 0; row < display.rows(); ++row) {
+        for (std::uint16_t col = 0; col < display.cols(); ++col) {
+            const std::uint16_t code = display.cell(row, col).code;
+            screen.push_back(code >= 0x20 && code <= 0x7E
+                                 ? static_cast<char>(code)
+                                 : ' ');
+        }
+        screen.push_back('\n');
+    }
+    CHECK_MESSAGE(screen.find("sleep ok") != std::string::npos,
+                  "session display:\n" << screen);
 }
 
 TEST_CASE("the kr32 dbg adapter serves a loaded guest's SYS 64") {

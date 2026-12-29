@@ -134,6 +134,13 @@ public:
     // wait as recoverable frames. Unset keeps the blocking sleep.
     using SleepHandler = std::function<void(std::uint32_t)>;
     void set_sleep_handler(SleepHandler handler) { sleep_handler_ = std::move(handler); }
+    // Called for every byte of a standard-stream write to descriptors 1 and 2.
+    // The display has already received the byte; the normal CLI runner uses
+    // this to mirror it to the host process. Debugger paths leave it unset.
+    using StdioOutputSink = std::function<void(int stream, char byte)>;
+    void set_stdio_output_sink(StdioOutputSink sink) {
+        stdio_sink_ = std::move(sink);
+    }
 
     // The memory access that took the last trap. `pc` is the instruction that
     // made it, not the vector handler the machine has moved to, and `address` is
@@ -180,6 +187,7 @@ private:
     std::uint32_t exit_status_ = 0;
     unsigned access_vector_ = 0;
     SleepHandler sleep_handler_;
+    StdioOutputSink stdio_sink_;
     Fault fault_;
 
     // Decoding an instruction formats its disassembly text, which allocates for

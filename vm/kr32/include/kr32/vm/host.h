@@ -140,7 +140,11 @@ struct HostOptions {
     bool display_input_given = false;
     std::string dialog_filter = "*.kr32;*.c;*.cpp;*.cc;*.cxx";
     FileDialogCallback file_dialog;
-    bool echo_console = true;
+    // The legacy SYS 33 fallback and the new descriptor 1/2 stdio path echo to
+    // the host only when the CLI runner opts in. Debugger sessions, DAP and
+    // other Host users keep their host streams quiet.
+    bool echo_console = false;
+    bool mirror_stdio = false;
     // Read a line from stdin when the guest asks for a character and the scripted
     // input is exhausted. The console is then interactive; stderr stays the
     // host's diagnostics stream.

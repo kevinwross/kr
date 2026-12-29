@@ -600,6 +600,31 @@ void Machine::raise_trap(TrapCode code, std::uint16_t saved_pc, bool record) {
 
 bool Machine::do_sys() {
     const std::uint16_t call = reg_read(7);
+    // Standard descriptors 1 and 2 are the display's stdout and stderr. The
+    // file host service below still owns every other descriptor. SYS 1 is the
+    // debug serial console and remains separate from stdio.
+    if (call == 38) {
+        const std::uint16_t descriptor = reg_read(2);
+        if (descriptor == 1 || descriptor == 2) {
+            const std::uint16_t address = reg_read(3);
+            const std::uint16_t length = reg_read(4);
+            if (!guest_range_valid(address, length)) {
+                reg_write(2, kHostStatusEfault);
+                return true;
+            }
+            for (std::uint16_t index = 0; index < length; ++index) {
+                const char byte = static_cast<char>(
+                    read_memory(static_cast<std::uint16_t>(address + index)));
+                display_.put(static_cast<std::uint16_t>(
+                    static_cast<unsigned char>(byte)));
+                if (stdio_sink_) {
+                    stdio_sink_(descriptor, byte);
+                }
+            }
+            reg_write(2, length);
+            return true;
+        }
+    }
     switch (call) {
     case 0:  // exit
         exit_code_ = static_cast<int>(reg_read(2));

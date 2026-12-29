@@ -386,8 +386,46 @@ bool Host::write(std::uint32_t descriptor,
                  std::uint32_t address,
                  std::uint32_t count,
                  std::uint32_t& result) {
-    const auto found = files_.find(static_cast<int>(descriptor));
-    if (found == files_.end() || !found->second->writable) {
+    const int descriptor_number = static_cast<int>(descriptor);
+    const auto found = files_.find(descriptor_number);
+    if (found == files_.end()) {
+        // Descriptors 1 and 2 name the display's standard output and standard
+        // error until a guest-level redirection puts an entry in the table.
+        if (descriptor_number != 1 && descriptor_number != 2) {
+            result = kErrorInvalid;
+            return false;
+        }
+        if (count == 0) {
+            result = 0;
+            return true;
+        }
+        if (range_overflows(address, count) ||
+            !machine.valid_virtual_range(address, count, false)) {
+            result = kErrorInvalid;
+            return false;
+        }
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::uint8_t byte = 0;
+            if (!machine.read8(address + index, byte)) {
+                result = kErrorInvalid;
+                return false;
+            }
+            display_.put(static_cast<std::uint16_t>(byte));
+            if (descriptor_number == 1) {
+                console_.push_back(static_cast<char>(byte));
+                if (options_.mirror_stdio) {
+                    std::fputc(byte, stdout);
+                    std::fflush(stdout);
+                }
+            } else if (options_.mirror_stdio) {
+                std::fputc(byte, stderr);
+                std::fflush(stderr);
+            }
+        }
+        result = count;
+        return true;
+    }
+    if (!found->second->writable) {
         result = kErrorInvalid;
         return false;
     }

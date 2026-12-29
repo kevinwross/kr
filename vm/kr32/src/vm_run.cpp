@@ -652,6 +652,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     host_options.read_only = options.fs.read_only;
     host_options.quota = options.fs.quota;
     host_options.console = options.input.console;
+    host_options.echo_console = true;
+    host_options.mirror_stdio = true;
     host_options.input = options.input.console_input;
     host_options.display_input = options.input.display_input;
     host_options.display_input_given = options.input.display_input_given;

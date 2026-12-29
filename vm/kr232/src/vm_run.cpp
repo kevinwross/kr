@@ -308,6 +308,14 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     // Standard input and output are the display. Scripted input is queued before the
     // run; an interactive source refills a line only when the guest asks for one.
     machine.display().push_text(input_text);
+    // Normal `vm` runs mirror guest standard output/error to the host process
+    // while the stream is routed to the display. Debugger/front ends use the
+    // Machine without this sink and never host-mirror guest stdio.
+    machine.set_stdio_output_sink([](int stream, char byte) {
+        std::FILE* const out = stream == 2 ? stderr : stdout;
+        std::fputc(static_cast<unsigned char>(byte), out);
+        std::fflush(out);
+    });
     if (console_mode || stdin_fallback) {
         machine.devices().set_terminal_input_refill([&machine] {
             std::string line;
@@ -316,10 +324,6 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             } else {
                 machine.devices().close_terminal_input();
             }
-        });
-        machine.devices().set_terminal_output_sink([](std::uint8_t byte) {
-            std::fputc(byte, stdout);
-            std::fflush(stdout);
         });
     } else if (!display->interactive()) {
         // No interactive source: --display-input (if any) is the whole script, so a

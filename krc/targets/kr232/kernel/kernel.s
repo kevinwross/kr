@@ -129,8 +129,11 @@ exit_call:
   sys
 
 write_call:
-  ; R2 user pointer, R3 length: refuse a range that leaves user RAM before
-  ; touching it, so a long length is an argument error and not a trap halfway.
+  ; R2 user pointer, R3 length, R4 stream tag: 2 is standard error; 0/1 name
+  ; standard output for legacy callers. Refuse a range that leaves user RAM
+  ; before touching it, so a long length is an argument error and not a trap
+  ; halfway.
+  mov r6, r4
   ld r9, #user_low
   ld r9, [r9]
   cmp r2, r9
@@ -143,20 +146,19 @@ write_call:
   ld r10, [r10]
   cmp r5, r10
   bhi bad_argument
-  ld r8, #terminal
-  ld r8, [r8]
-  ld r9, #0
-write_loop:
-  cmp r9, r3
-  bcs write_done
-  mov r10, r2
-  add r10, r9
-  ldbu r5, [r10]
-  st [r8], r5
-  add r9, #1
-  jmp write_loop
-write_done:
-  mov r2, r9
+  ; Forward the validated user range to host SYS 1 with the stream tag. The
+  ; host writes the same display terminal page and mirrors the stream only in
+  ; the normal `vm` runner.
+  mov r4, r3             ; length
+  mov r3, r2             ; validated user buffer
+  ld r2, #1              ; standard output
+  ld r5, #2
+  cmp r6, r5
+  bne write_host
+  mov r2, r5             ; standard error
+write_host:
+  ld r7, #1
+  sys
   jmp syscall_return
 
 read_call:

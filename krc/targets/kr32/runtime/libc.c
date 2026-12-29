@@ -5,6 +5,11 @@
 #include <errno.h>
 #include <krc/display.h>
 
+struct FILE;
+struct FILE *__krc_stdin_stream(void);
+struct FILE *__krc_stdout_stream(void);
+struct FILE *__krc_stderr_stream(void);
+
 /*
  * memcpy, memmove and memset: the family memory hypercall shape shared with
  * kr216 and kr232 (krcm/docs/memory-abi.md). Each function builds the same
@@ -2037,7 +2042,7 @@ static int stdin_fetch(void) {
     return 1;
 }
 
-int getchar(void) {
+static int standard_input_char(void) {
     if (stdin_has_line == 0 && stdin_end != 0) {
         return -1;
     }
@@ -2141,14 +2146,13 @@ char *strerror(int code) {
 }
 
 struct FILE;
-extern struct FILE *stderr;
 int fprintf(struct FILE *stream, const char *format, ...);
 
 void perror(const char *prefix) {
     if (prefix != 0 && *prefix != 0) {
-        fprintf(stderr, "%s: %s\n", prefix, strerror(krc_errno));
+        fprintf(__krc_stderr_stream(), "%s: %s\n", prefix, strerror(krc_errno));
     } else {
-        fprintf(stderr, "%s\n", strerror(krc_errno));
+        fprintf(__krc_stderr_stream(), "%s\n", strerror(krc_errno));
     }
 }
 
@@ -2163,10 +2167,6 @@ struct FILE {
 static struct FILE standard_input = {0, 0, 0, -1};
 static struct FILE standard_output = {1, 0, 0, -1};
 static struct FILE standard_error = {2, 0, 0, -1};
-
-struct FILE *stdin = &standard_input;
-struct FILE *stdout = &standard_output;
-struct FILE *stderr = &standard_error;
 
 struct FILE *__krc_stdin_stream(void) {
     return &standard_input;
@@ -2249,7 +2249,8 @@ void clearerr(struct FILE *stream) {
     }
 }
 int fclose(struct FILE *stream) {
-    if (stream == 0 || stream == stdin || stream == stdout || stream == stderr) {
+    if (stream == 0 || stream == &standard_input ||
+        stream == __krc_stdout_stream() || stream == __krc_stderr_stream()) {
         return 0;
     }
     const int result = close(stream->descriptor);
@@ -2286,6 +2287,23 @@ long ftell(struct FILE *stream) {
     return (long)seek(stream->descriptor, 0, 1);
 }
 
+/* Standard input is the display line editor, not a host descriptor. The
+ * descriptor-0 path serves the same bytes and newline/EOF behaviour as the
+ * old getchar-only helper, so fread(stdin)/fgets(stdin)/getc(stdin) all see
+ * the same logical stdin. */
+static unsigned int standard_input_read(unsigned char *bytes,
+                                        unsigned int capacity) {
+    unsigned int got = 0;
+    while (got < capacity) {
+        const int character = standard_input_char();
+        if (character < 0) {
+            break;
+        }
+        bytes[got++] = (unsigned char)character;
+    }
+    return got;
+}
+
 unsigned int fread(void *buffer, unsigned int size, unsigned int count,
                    struct FILE *stream) {
     if (stream == 0 || buffer == 0 || size == 0 || count == 0) {
@@ -2302,16 +2320,25 @@ unsigned int fread(void *buffer, unsigned int size, unsigned int count,
         stream->pushback = -1;
     }
     if (got < total) {
-        const int result =
-            read(stream->descriptor, bytes + got, (int)(total - got));
-        if (result < 0) {
-            stream->error = 1;
-            return got / size;
+        if (stream->descriptor == 0) {
+            const unsigned int more =
+                standard_input_read(bytes + got, total - got);
+            got += more;
+            if (more == 0) {
+                stream->eof = 1;
+            }
+        } else {
+            const int result =
+                read(stream->descriptor, bytes + got, (int)(total - got));
+            if (result < 0) {
+                stream->error = 1;
+                return got / size;
+            }
+            if (result == 0) {
+                stream->eof = 1;
+            }
+            got += (unsigned int)result;
         }
-        if (result == 0) {
-            stream->eof = 1;
-        }
-        got += (unsigned int)result;
     }
     return got / size;
 }
@@ -2474,11 +2501,18 @@ int fprintf(struct FILE *stream, const char *format, ...) {
 }
 
 int vprintf(const char *format, va_list arguments) {
-    return vfprintf(stdout, format, arguments);
+    return vfprintf(__krc_stdout_stream(), format, arguments);
 }
 
 int fgetc(struct FILE *stream) {
     return getc(stream);
+}
+
+int getchar(void) {
+    if (__krc_stdin_stream()->descriptor == 0) {
+        return standard_input_char();
+    }
+    return fgetc(__krc_stdin_stream());
 }
 
 int fputc(int character, struct FILE *stream) {
@@ -2487,6 +2521,10 @@ int fputc(int character, struct FILE *stream) {
         return -1;
     }
     return character;
+}
+
+int putchar(int character) {
+    return fputc(character, __krc_stdout_stream());
 }
 
 int remove(const char *path) {
@@ -2851,7 +2889,7 @@ int fscanf(struct FILE *stream, const char *format, ...) {
 int scanf(const char *format, ...) {
     va_list arguments;
     va_start(arguments, format);
-    const int assigned = vfscanf(stdin, format, arguments);
+    const int assigned = vfscanf(__krc_stdin_stream(), format, arguments);
     va_end(arguments);
     return assigned;
 }
@@ -3024,10 +3062,23 @@ int fsetpos(struct FILE *stream, const long *position) {
 
 struct FILE *freopen(const char *path, const char *mode,
                     struct FILE *stream) {
-    if (stream != 0) {
-        fclose(stream);
+    if (stream == 0) {
+        return fopen(path, mode);
     }
-    return fopen(path, mode);
+    struct FILE *opened = fopen(path, mode);
+    if (opened == 0) {
+        return 0;
+    }
+    if (stream != __krc_stdin_stream() && stream != __krc_stdout_stream() &&
+        stream != __krc_stderr_stream()) {
+        (void)close(stream->descriptor);
+        if (stream->temporary_path[0] != 0) {
+            (void)unlink(stream->temporary_path);
+        }
+    }
+    *stream = *opened;
+    free(opened);
+    return stream;
 }
 
 static void temporary_name(char *buffer) {
@@ -3391,7 +3442,8 @@ char *ctime(const time_t *value) {
 }
 
 void __krc_assert_fail(const char *expression, const char *file, int line) {
-    fprintf(stderr, "assertion failed: %s (%s:%d)\n", expression, file, line);
+    fprintf(__krc_stderr_stream(), "assertion failed: %s (%s:%d)\n",
+            expression, file, line);
     abort();
 }
 

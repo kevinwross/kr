@@ -228,6 +228,11 @@ public:
                                    std::uint32_t size,
                                    std::uint32_t& value) const;
     [[nodiscard]] const std::string& console() const { return console_; }
+    // The common text display the guest's stdio and display_* calls reach.
+    [[nodiscard]] krcm::display::TextDisplay& display() { return host_.display(); }
+    [[nodiscard]] const krcm::display::TextDisplay& display() const {
+        return host_.display();
+    }
     [[nodiscard]] const std::string& host_error() const { return host_.last_error(); }
     void clear_console() { console_.clear(); }
 

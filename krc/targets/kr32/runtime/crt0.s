@@ -42,7 +42,9 @@ __krc_fini_done:
         POP R0
         HALT
 
-        .global putchar
+; Fallback for images that link crt0 without the C runtime. libc.c supplies a
+; strong putchar that routes through stdout; the linker prefers it when present.
+        .weak putchar
 putchar:
         PUSH R0
         SYSCALL #33

@@ -375,6 +375,14 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             std::fflush(stdout);
         });
     }
+    // Normal `vm` runs mirror guest standard output/error to the host process
+    // while the stream is routed to the display. Debugger/front ends use the
+    // Machine without this sink and never write guest stdio to the host.
+    machine.set_stdio_output_sink([](int stream, char byte) {
+        std::FILE* const out = stream == 2 ? stderr : stdout;
+        std::fputc(static_cast<unsigned char>(byte), out);
+        std::fflush(out);
+    });
     if (display_input_given) {
         // The display line editor is the guest's stdin. Feed it one line at a time once a poll
         // has armed it, and close the source when the script is exhausted so the guest observes

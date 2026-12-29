@@ -699,7 +699,11 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/runtime_low_sweep
                 -DEXPECT_EXIT=0
                 -DEXPECT_OUTPUT=low sweep ok
-                -DEXPECT_OUTPUT_ABSENT=perror-probe
+                # stderr is now its own guest stream and defaults to the display;
+                # the --dump display transcript intentionally contains it. Check
+                # the host stderr mirror instead of treating the transcript as
+                # stdout.
+                -DEXPECT_STDERR=perror-probe
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Runtime.cmake)
     add_test(NAME kr232_runtime_heap_double_free
         COMMAND ${CMAKE_COMMAND}

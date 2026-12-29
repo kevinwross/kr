@@ -14,6 +14,14 @@
 
 #include "printf_internal.h"
 
+int fputc(int character, struct FILE *stream);
+unsigned int fwrite(const void *buffer, unsigned int size,
+                    unsigned int count, struct FILE *stream);
+int getchar(void);
+struct FILE *__krc_stdin_stream(void);
+struct FILE *__krc_stdout_stream(void);
+struct FILE *__krc_stderr_stream(void);
+
 /* The family libc memory shape (krcm/docs/memory-abi.md): memcpy, memmove and memset
  * build one six-word request and call the SYS 6 trampoline in syscalls.s, so the strict
  * functions are defined once for every target. */
@@ -872,15 +880,20 @@ void __krc_sar64(unsigned int *words, unsigned int count) {
     }
 }
 
+static struct FILE standard_input = {0, 0, 0, -1};
+static struct FILE standard_output = {1, 0, 0, -1};
+static struct FILE standard_error = {2, 0, 0, -1};
+
 int putchar(int c) {
-    display_putc(c & 0xFF);
-    return c;
+    return fputc(c, &standard_output);
 }
 
 int puts(const char *text) {
     const unsigned int length = strlen(text);
-    display_puts(text);
-    putchar('\n');
+    if (fwrite(text, 1u, length, &standard_output) != length ||
+        fputc('\n', &standard_output) == -1) {
+        return -1;
+    }
     return (int)(length + 1);
 }
 
@@ -956,20 +969,6 @@ static int stdin_fetch(void) {
     return 1;
 }
 
-int getchar(void) {
-    if (stdin_has_line == 0 && stdin_end != 0) {
-        return -1;
-    }
-    if (stdin_has_line == 0 && stdin_fetch() == 0) {
-        return -1;
-    }
-    if (stdin_position < stdin_length) {
-        return (unsigned char)stdin_line[stdin_position++];
-    }
-    stdin_has_line = 0;
-    return '\n';
-}
-
 /* Open FILE streams over the SYS 35-39 file API. A real FILE is an unbuffered
  * descriptor wrapper allocated by fopen/fdopen; the standard streams stay the
  * null display/line-editor handles (stdin/stdout/stderr return null), so
@@ -1037,12 +1036,36 @@ struct FILE *fdopen(int descriptor, const char *mode) {
     return file_allocate(descriptor);
 }
 
+struct FILE *freopen(const char *path, const char *mode,
+                     struct FILE *stream) {
+    if (stream == 0) {
+        return fopen(path, mode);
+    }
+    const int flags = file_mode_flags(mode);
+    if (flags < 0) {
+        return 0;
+    }
+    const int descriptor = __krc_file_open(path, flags);
+    if (descriptor < 0) {
+        return 0;
+    }
+    if (stream->descriptor > 2) {
+        (void)__krc_file_close(stream->descriptor);
+    }
+    stream->descriptor = descriptor;
+    stream->eof = 0;
+    stream->error = 0;
+    stream->pushback = -1;
+    return stream;
+}
+
 int fileno(struct FILE *stream) {
     return stream == 0 ? -1 : stream->descriptor;
 }
 
 int fclose(struct FILE *stream) {
-    if (stream == 0) {
+    if (stream == 0 || stream == &standard_input ||
+        stream == &standard_output || stream == &standard_error) {
         return 0;
     }
     const int result = __krc_file_close(stream->descriptor);
@@ -1127,16 +1150,28 @@ unsigned int fread(void *buffer, unsigned int size, unsigned int count,
         stream->pushback = -1;
     }
     if (got < total) {
-        const int result =
-            __krc_file_read(stream->descriptor, bytes + got, (int)(total - got));
-        if (result < 0) {
-            stream->error = 1;
-            return got / size;
+        if (stream->descriptor == 0) {
+            while (got < total) {
+                const int character = getchar();
+                if (character < 0) {
+                    stream->eof = 1;
+                    break;
+                }
+                bytes[got++] = (unsigned char)character;
+            }
+        } else {
+            const int result =
+                __krc_file_read(stream->descriptor, bytes + got,
+                                (int)(total - got));
+            if (result < 0) {
+                stream->error = 1;
+                return got / size;
+            }
+            if (result == 0) {
+                stream->eof = 1;
+            }
+            got += (unsigned int)result;
         }
-        if (result == 0) {
-            stream->eof = 1;
-        }
-        got += (unsigned int)result;
     }
     return got / size;
 }
@@ -1168,6 +1203,9 @@ int getc(struct FILE *stream) {
         stream->pushback = -1;
         return pushed;
     }
+    if (stream == &standard_input && stream->descriptor == 0) {
+        return getchar();
+    }
     unsigned char byte = 0;
     const int result = __krc_file_read(stream->descriptor, &byte, 1);
     if (result == 1) {
@@ -1183,6 +1221,23 @@ int getc(struct FILE *stream) {
 
 int fgetc(struct FILE *stream) {
     return getc(stream);
+}
+
+int getchar(void) {
+    if (standard_input.descriptor != 0) {
+        return fgetc(&standard_input);
+    }
+    if (stdin_has_line == 0 && stdin_end != 0) {
+        return -1;
+    }
+    if (stdin_has_line == 0 && stdin_fetch() == 0) {
+        return -1;
+    }
+    if (stdin_position < stdin_length) {
+        return (unsigned char)stdin_line[stdin_position++];
+    }
+    stdin_has_line = 0;
+    return '\n';
 }
 
 int ungetc(int character, struct FILE *stream) {
@@ -1326,15 +1381,15 @@ int fsetpos(struct FILE *stream, const long *position) {
 }
 
 struct FILE *__krc_stdin_stream(void) {
-    return 0;
+    return &standard_input;
 }
 
 struct FILE *__krc_stdout_stream(void) {
-    return 0;
+    return &standard_output;
 }
 
 struct FILE *__krc_stderr_stream(void) {
-    return 0;
+    return &standard_error;
 }
 
 /*

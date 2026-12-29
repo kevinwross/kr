@@ -15171,8 +15171,10 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DMAX_STEPS=80000000
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
-    # GC pruning: an image that only prints drops every allocator entry point
-    # and both data symbols; the map proves which side of the switch ran.
+    # GC pruning: an image that only prints drops every allocator entry point.
+    # The allocator's data globals share libc's single .data section with the
+    # standard FILE objects, so GC keeps that section (and those data symbols)
+    # even though stdout never calls the allocator; reject the code symbols.
     add_test(NAME krc_run_kr232_shared_heap_gc_pruned
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -15188,7 +15190,7 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DEXPECT_EXIT=0
                 "-DEXPECT_TRANSCRIPT=hello from puts"
                 "-DEXPECT_MAP=.text.puts"
-                "-DREJECT_MAP=malloc;free;calloc;realloc;heap_next;free_head"
+                "-DREJECT_MAP=.text.malloc;.text.free;.text.calloc;.text.realloc"
                 -DMAX_STEPS=5000000
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
     krc_executed_rows_end(KR232)

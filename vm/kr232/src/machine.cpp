@@ -598,7 +598,8 @@ StepResult Machine::execute(const Decoded& d) {
                             return StepResult{Stop::Halted, 0, exit_status_, false};
                         }
                         case 1: {  // write: R2 fd, R3 address, R4 length
-                            if (regs_[2] != 1u) {
+                            const std::uint32_t stream = regs_[2];
+                            if (stream != 1u && stream != 2u) {
                                 regs_[2] = kRefused;
                                 return retired;
                             }
@@ -614,6 +615,10 @@ StepResult Machine::execute(const Decoded& d) {
                                 if (devices_.write(kDisplayOut, 4, word) !=
                                     DeviceResult::Ok) {
                                     break;
+                                }
+                                if (stdio_sink_) {
+                                    stdio_sink_(static_cast<int>(stream),
+                                                static_cast<char>(byte));
                                 }
                                 ++written;
                             }

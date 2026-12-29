@@ -114,6 +114,14 @@ public:
     // Called for every console byte the guest writes, before it reaches the
     // accumulated buffer. An interactive console writes it through to stdout.
     void set_console_output_sink(std::function<void(char)> sink);
+    // Called for every byte written through the guest's standard descriptors 1
+    // and 2. The host display already received the byte; the normal CLI runner
+    // uses this to mirror the stream to the host process. Debugger paths leave
+    // it unset.
+    using StdioOutputSink = std::function<void(int stream, char byte)>;
+    void set_stdio_output_sink(StdioOutputSink sink) {
+        stdio_sink_ = std::move(sink);
+    }
     [[nodiscard]] const std::string& console_output() const noexcept { return console_output_; }
     [[nodiscard]] const std::string& debug_output() const noexcept { return debug_output_; }
     void set_time(std::uint32_t seconds) noexcept { time_ = seconds; }
@@ -254,6 +262,7 @@ private:
     std::string console_output_;
     std::function<void()> console_refill_;
     std::function<void(char)> console_sink_;
+    StdioOutputSink stdio_sink_;
     std::string debug_output_;
     std::uint32_t time_ = 0;
     std::uint16_t timer_counter_ = 0;

@@ -24,7 +24,11 @@ __krc_memory_request:
 krc_sys_write:
   ld r5, #1
   cmp r2, r5
+  beq display_write
+  ld r5, #2
+  cmp r2, r5
   bne write_file
+display_write:
   ld r7, #1              ; display write: R2 descriptor, R3 address, R4 count
   sys
   ret
@@ -132,9 +136,10 @@ __krc_exit_now:
   sys
   ret
 
-; One character to the console: store it, then write that one byte. `puts` and the
-; printf family funnel through here.
-.globl putchar
+; Fallback for a program that links fileio_full without libc_full. The C
+; runtime supplies a strong putchar that routes through stdout; the linker
+; prefers it when present.
+.weak putchar
 putchar:
   ld r3, #sys_char
   stb [r3], r2

@@ -750,6 +750,13 @@ TEST_CASE(the_exit_status_is_the_whole_word) {
 TEST_CASE(sys_write_sends_guest_bytes_to_the_display) {
     // R7 = 1, R2 = fd 1 (standard output), R3 = address, R4 = length.
     Program program{0x73};
+    std::string stdio_bytes;
+    int stdio_stream = 0;
+    program.machine.set_stdio_output_sink(
+        [&stdio_bytes, &stdio_stream](int stream, char byte) {
+            stdio_stream = stream;
+            stdio_bytes.push_back(byte);
+        });
     (void)program.machine.memory().write8(0x2000, 'h');
     (void)program.machine.memory().write8(0x2001, 'i');
     program.machine.set_reg(7, 1);
@@ -765,13 +772,38 @@ TEST_CASE(sys_write_sends_guest_bytes_to_the_display) {
     // Standard output is the display; the console page is the debug serial stream
     // and a write through SYS does not reach it.
     CHECK(program.machine.devices().console_output().empty());
+    CHECK(stdio_stream == 1);
+    CHECK(stdio_bytes == "hi");
 
-    // A refused descriptor answers -1 and writes nothing. Descriptor 2 is not a
-    // stream the host serves (ISA §13: 1 is standard output, 0 standard input).
+    // Standard error is the second standard stream, not a refused descriptor:
+    // it reaches the display and is tagged as stream 2 for the host mirror.
+    Program error_out{0x73};
+    std::string error_bytes;
+    int error_stream = 0;
+    error_out.machine.set_stdio_output_sink(
+        [&error_bytes, &error_stream](int stream, char byte) {
+            error_stream = stream;
+            error_bytes.push_back(byte);
+        });
+    (void)error_out.machine.memory().write8(0x2000, 'x');
+    error_out.machine.set_reg(7, 1);
+    error_out.machine.set_reg(2, 2);
+    error_out.machine.set_reg(3, 0x2000);
+    error_out.machine.set_reg(4, 1);
+    (void)error_out.machine.step();
+    CHECK(error_out.machine.reg(2) == 1u);
+    CHECK(error_out.machine.devices().console_output().empty());
+    CHECK(error_out.machine.display().cell(0, 0).code ==
+          static_cast<std::uint16_t>('x'));
+    CHECK(error_stream == 2);
+    CHECK(error_bytes == "x");
+
+    // A descriptor outside the three standard streams answers -1 and writes
+    // nothing.
     Program refusal{0x73};
     (void)refusal.machine.memory().write8(0x2000, 'x');
     refusal.machine.set_reg(7, 1);
-    refusal.machine.set_reg(2, 2);
+    refusal.machine.set_reg(2, 3);
     refusal.machine.set_reg(3, 0x2000);
     refusal.machine.set_reg(4, 1);
     (void)refusal.machine.step();

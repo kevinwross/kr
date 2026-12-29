@@ -9,8 +9,12 @@
 krc_sys_write:
   ld r6, #1
   cmp r2, r6
+  beq krc_sys_write_display
+  ld r6, #2
+  cmp r2, r6
   bne krc_sys_write_file
-  ld r5, #0
+krc_sys_write_display:
+  mov r5, r2             ; stream tag: 1 stdout, 2 stderr
   ld r2, #1
   jmp __kr232_syscall
 krc_sys_write_file:
@@ -193,7 +197,7 @@ __krc_exit_now:
   ld r2, #0
   jmp __kr232_syscall
 
-.globl putchar
+.weak putchar
 putchar:
   push r8
   push r9
