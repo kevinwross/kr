@@ -81,6 +81,5 @@ ctest --test-dir build/team-tooling-batch -R "kr232_symbols|fixtures_match_sourc
 A change to a fixture source, or a compiler revision that changes the emitted
 debug records, means: rebuild the tools, run `regenerate.ps1` here, run the
 drift check, and re-record any rendered golden the new image changes. The
-`krdbg_kr232_startrekng_golden` hash is per host toolchain because that image is
-built by `scripts/build-startrekng-kr232.ps1`, not committed; re-record both
-platforms' values when the compiler changes.
+legacy fixed-hash `krdbg_kr232_startrekng_golden` row is retired; there are no
+hard-coded per-toolchain hash constants to re-record.

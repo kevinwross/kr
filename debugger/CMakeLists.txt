@@ -280,33 +280,6 @@ tests/test_instruction_help.cpp
             krdbg_kr232_running_row krdbg_kr232_reset_row
             krdbg_kr232_breakpoint_row PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-        # M7.25: the multi-file startrekng scenario. The image is built by
-        # scripts/build-startrekng-kr232.ps1 into the transient build tree; when
-        # it is absent (a clean checkout that has not run the script) the row is
-        # not registered rather than failing on a missing fixture.
-        set(KRDBG_STARTREKNG_IMAGE
-            "${CMAKE_CURRENT_SOURCE_DIR}/build/startrekng-kr232/startrekng_script.kr232")
-        if(EXISTS "${KRDBG_STARTREKNG_IMAGE}")
-            # The image is compiler-built, so its debug payload can differ by
-            # host toolchain; record the rendered hash each platform's build
-            # produces for the same scripted image. Re-recorded 2026-11-27 after
-            # the display split moved the scripted session's output to the
-            # DISPLAY tab. The image is rebuilt from the current runtime by
-            # scripts/build-startrekng-kr232.ps1 (Windows) and .sh (Linux).
-            if(WIN32)
-                set(KRDBG_STARTREKNG_HASH "ABD6FCE50FF64EC3")
-            else()
-                set(KRDBG_STARTREKNG_HASH "61489E50CDD8D9E6")
-            endif()
-            add_test(NAME krdbg_kr232_startrekng_golden
-                COMMAND krdbg_demo --headless
-                    --kr232 "${KRDBG_STARTREKNG_IMAGE}"
-                    --source-root "${PROJECT_SOURCE_DIR}/../krc"
-                    --no-stop-at-main)
-            set_tests_properties(krdbg_kr232_startrekng_golden PROPERTIES
-                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                PASS_REGULAR_EXPRESSION "frame hash ${KRDBG_STARTREKNG_HASH}")
-        endif()
         # P2 kr232 state goldens: a breakpoint set without executing and the
         # settings dialog over a real image. The breakpoint/variables states
         # render source text read at run time, so each platform keeps its own

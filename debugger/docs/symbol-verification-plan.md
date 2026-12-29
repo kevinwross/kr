@@ -380,9 +380,10 @@ the headers define; the line table stays relative to `include_heavy.cpp`.
 `scripts/build-startrekng-kr232.ps1` and already tested by
 `kr232_scenario_startrekng`. The new verification adds assertions that its
 line table is truthful for all nine units plus `libc_full.c`/`fileio_full.s`,
-and that frames resolve to the right source file. The image stays transient;
-the row is registered only when the image exists, exactly as
-`krdbg_kr232_startrekng_golden` is today (`CMakeLists.txt:409-428`).
+and that frames resolve to the right source file. The image stays transient and
+the row is registered only when the image exists. The legacy fixed-hash
+`krdbg_kr232_startrekng_golden` row is retired; do not replace it with another
+hard-coded rendered hash.
 
 ### F6 — `promoted.cpp` (`-O1` promotion guarantee; `-O2` unsupported)
 

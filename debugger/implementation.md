@@ -1761,10 +1761,9 @@ Recorded 2026-11-20T22:14:07-08:00.
   Windows=Linux (`B2732F5EE4A13973`, `15F02CDB39F14841`, `EEC68C0901C496DA`,
   `7F171D5FE6AE6B1E`, `875552CE2BF46843`). Windows and Linux agree everywhere a
   recorded source path does not make them differ (wizard-project,
-  kr232-breakpoint, kr232-variables). The dormant
-  `krdbg_kr232_startrekng_golden` hash in `CMakeLists.txt` is **not**
-  re-recorded: its compiler-built image is absent from this checkout, so the
-  row is not registered; re-record it when that image is next built.
+  kr232-breakpoint, kr232-variables). The legacy fixed-hash
+  `krdbg_kr232_startrekng_golden` row and its Windows/Linux constants are
+  retired (2026-12-29); no compiler-built startrekng golden is required.
 - **Limits.** The standalone VM presenters (`<vm> --display`) have no
   font-scale control; these are debugger presentation preferences. The
   `<vm> dbg` in-process path is covered because it runs this same surface.
