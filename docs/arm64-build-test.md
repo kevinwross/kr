@@ -278,6 +278,16 @@ rows; `-Full` passes no label filter and asserts `[sanitize-arm64]` (1835
 rows). Dry-run logs, cost data and final count verification are kept under
 `build/gate-arm64/task39-0545a83-dryrun/`.
 
+**Unified-list ARM64 configure recheck (2026-12-29).** The recomputed 104/186
+lists were applied to bitwhiz `~/repos/kr-arm64-routine` at `0545a83` and
+configured (`cmake --preset linux-sanitize`, configure only): rc 0, no
+warnings; `ctest --preset linux-sanitize -N` reports 1835 total rows with
+labels `extended` 104 and `arm64-extended` 186; `-N -LE arm64-extended` gives
+1649 and `-N -LE "extended|arm64-extended"` gives 1545; `assert-rows.sh
+linux-sanitize --exclude-label "extended|arm64-extended"` matched
+`[sanitize-quick-arm64]` 1545/1545. Independent verification evidence:
+`build/gate-arm64/task39-0545a83-dryrun/arm64-unified-label-verify.txt`.
+
 ### Evidence and recording
 
 Local evidence stays outside git under `build/gate-arm64/<short-sha>/`; do not
