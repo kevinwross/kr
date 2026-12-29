@@ -580,7 +580,6 @@ public:
             out.bytes[0] = available != 0 ? bytes[0] : 0;
             out.mnemonic = ".byte";
             out.operands = "0x" + hex_byte(out.bytes[0]);
-            out.help = out.mnemonic + " " + out.operands;
             return true;
         }
         out.length = instruction.length;
@@ -593,7 +592,6 @@ public:
         out.operands = space == std::string::npos
                            ? ""
                            : trim_copy(text.substr(space + 1));
-        out.help = text;
         // Structured operands for the shared label resolver: a resolved control-flow
         // target or an absolute address selects a function/global name, and a frame
         // slot selects the containing function's debug variable.

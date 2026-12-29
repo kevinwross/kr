@@ -100,10 +100,11 @@ int sys_random(void);
  * `__heap_start` to 4, so up to four bytes after `heap_start` are padding and the
  * empty-heap `top_bytes` can be up to four less than `total_bytes`.
  * `free_blocks`, `free_bytes`, `smallest_free`, `largest_free` and
- * `average_free` describe the address-ordered
- * free list only: the sum of free payload sizes, the payload-size extremes and
- * their integer mean, all 0 when the list is empty. `_heapwalk` walks the free
- * list without validating it and returns 0, or -1 for a null pointer. */
+ * `average_free` describe the unordered free list only: the sum of free payload
+ * sizes, the payload-size extremes and their integer mean, all 0 when the list
+ * is empty. `malloc` takes the lowest-address fitting block from that list.
+ * `_heapwalk` walks the free list without validating it and returns 0, or -1
+ * for a null pointer. */
 struct heap_info {
     unsigned int heap_start;
     unsigned int heap_limit;

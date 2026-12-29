@@ -3844,10 +3844,16 @@ reserved cases set.
 ### 16.6 Runtime, packages and filesystem
 
 - `libc_full.c`'s `malloc` is the shared family heap over `__heap_start`..`__heap_end`
-  (loaded image end to `0x08000000` for a kernel image): an address-ordered
-  single-linked first-fit free list with eight-byte headers, splitting, both-side
-  coalescing and top absorption; `_heapwalk` reports the free list and top
-  region. The minimal and user runtimes have no allocator. The
+  (for a kernel image, the loaded image end to `0x07FF0000`, below the 64 KiB
+  kernel-stack reservation; for a user image, the image end to `0x0FFF0000`,
+  below the user-stack reservation). Blocks use eight-byte `{size, next}` headers
+  with 8-byte-aligned requests; the free list is unordered and doubly linked with
+  a physical-predecessor pointer in each allocated block, `malloc` is
+  lowest-address first-fit with splitting (O(n) over free blocks), `free` is O(1)
+  with both-side coalescing and top absorption, and `realloc` grows or shrinks in
+  place when adjacent space or the top allows. `_heapwalk` reports the free list
+  and top region without validating the list; the heap is not compacted.
+  `libc_user.c` includes the same allocator; the minimal `libc.c` has none. The
   full runtime's `argc`/`argv` helpers return 0/-1. `SYS 1`/`2` are the display
   streams; file I/O is `SYS 37`/`38` (the library's `read`/`write` dispatch on
   descriptor 0/1 to the display and other descriptors to the file calls).

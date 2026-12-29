@@ -1288,7 +1288,6 @@ public:
         }
         out.mnemonic = mnemonic;
         out.operands = operands;
-        out.help = mnemonic + (operands.empty() ? "" : " " + operands);
 
         // Structured operands for the shared label resolver. The kr32 word
         // encoder keeps the frame base in R7 and the addressing mode in `field`;
