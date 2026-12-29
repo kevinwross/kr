@@ -495,6 +495,20 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-29T09:02:27-08:00 — ARM64 routine gate (new persistent-worktree quick path)
+Revision: 0545a83f550c53eb1ac24b4473bfd94c0cbb96d8 (0545a83)
+
+bitwhiz  linux-sanitize    PASS 1805/1805 (sec 6177; [sanitize-quick-arm64])
+bitsplit linux-gcc-debug   PASS 1837/1837 (sec 1494; [arm64])
+bitsplit linux-clang-debug PASS 1837/1837 (sec 1563; [arm64])
+
+First routine run: both hosts created and then kept the persistent
+`~/repos/kr-arm64-routine` worktrees; ccache is not installed on either Pi, so
+the ignored build trees are the cache for subsequent runs. The sanitize row
+excluded the 30 `extended` tests; gcc/clang debug ran the full ARM64 suite.
+Logs and summary are in `build/gate-arm64/0545a83/`. This gate record is a
+docs-only commit after the verified revision.
+
 2026-12-29T08:38:22-08:00 — Fast x64 batch gate (new `-Batch` path)
 Revision: 0e04e0ca2761cc08e2c896b5bdda14823852fe67 (0e04e0c)
 
