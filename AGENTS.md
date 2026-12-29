@@ -43,19 +43,44 @@ the skipped count; configure the merged root for those rows.
   (gcc-debug/clang-debug), with `-Site surprise` selecting the equivalent
   `bitsmack`/`bitscratch` pair on the separate Surprise network. Routine mode
   reuses persistent `~/repos/kr-arm64-routine` worktrees (incremental build trees;
-  ccache is used when installed) and excludes the `extended` label from
-  `linux-sanitize`; `-Full` runs the full four-preset clean matrix in fresh
-  worktrees for nightly/milestone evidence. The complete procedure, single-host
-  fallback and evidence rules are in [`docs/arm64-build-test.md`](docs/arm64-build-test.md).
-  The x64 gate does not include ARM64.
-- **Extended tests:** `CMakeLists.txt` marks measured long rows with the `extended`
-  label. Routine ARM64 sanitize uses `gate-linux.sh --exclude-label extended` and
-  asserts the `[sanitize-quick]` / `[sanitize-quick-arm64]` counts; the full nightly
-  matrix and `gate-arm64.ps1 -Full` include every row.
+  ccache is used when installed) and excludes the `extended` and ARM64-measured
+  `arm64-extended` labels from `linux-sanitize`; the latter is the reviewable
+  list in `scripts/arm64-extended-tests.txt`, with a small named set of slow
+  kr232/kr216 rows kept in the routine smoke run. `-Full` runs the full
+  four-preset clean matrix in fresh worktrees for nightly/milestone evidence.
+  The complete procedure, single-host fallback and evidence rules are in
+  [`docs/arm64-build-test.md`](docs/arm64-build-test.md). The x64 gate does not
+  include ARM64.
+- **Extended tests:** measured long rows carry `extended` (x64 sanitizer,
+  `scripts/x64-extended-tests.txt`, 104 rows) or `arm64-extended` (ARM64
+  sanitizer, `scripts/arm64-extended-tests.txt`, 186 rows); both label rows
+  >=60 s on their platform's sanitize cost data except the same 17 named kept
+  representatives in `scripts/extended-tests-policy.json`. Routine ARM64
+  sanitize uses `gate-linux.sh --exclude-label "extended|arm64-extended"` and
+  asserts the `[sanitize-quick-arm64]` count (1545 rows); x64's
+  `[sanitize-quick]` is 1734 rows, and no x64 gate filters `extended`.
+  `scripts/update-extended-tests.ps1` recomputes the two lists and both quick
+  sections from CTest cost data (`-Check` by default, `-Update` to write). The
+  full nightly matrix and `gate-arm64.ps1 -Full` include every row.
 - **The default presets fill canonical collections** through the root `kr_bin` target:
   Release puts `krc`, `krld`, `kr32`, `kr216`, `kr232` in `<repo>/bin`; Debug puts
   them in `<repo>/bin/debug`. The clang and sanitizer check builds set
   `KR_BIN_COLLECT=OFF` and never overwrite those directories.
+
+## Pushing
+
+`scripts/push.ps1` is the root push helper. It classifies the commits a push
+would publish (plus any uncommitted paths) as documentation-only (Markdown,
+`docs/`, `.agents/`, `LICENSE`) or code. Documentation-only work needs no build.
+Any code, test, fixture or script change runs the fast batch gate
+`scripts/gate-x64.ps1 -Batch` on the clean tree and pushes only after its
+`summary.txt` records PASS at HEAD; `-Full` runs the full six-row
+`scripts/gate-x64.ps1 -IncludeLinux` gate instead. `-DryRun` prints the decision
+and gate command without building or pushing. A dirty tree, a missing or failed
+gate, or summary evidence for another revision refuses the push; the helper
+never force-pushes. The inherited `krc/scripts/push.ps1` and the
+`krc/AGENTS.local.md` / `krc/docs/kr-build-instructions.md` push instructions
+describe the pre-merge component checkout, not this tree.
 
 ## Rules
 

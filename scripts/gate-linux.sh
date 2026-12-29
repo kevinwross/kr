@@ -3,7 +3,7 @@
 #
 # Usage: scripts/gate-linux.sh [--preset <name>]... [--skip-tests] [--sanitize]
 #                             [--no-collect] [--in-place]
-#                             [--exclude-label <label>] [--ccache]
+#                             [--exclude-label <label-regex>] [--ccache]
 #
 # Default: linux-gcc-debug (the batch-gate Linux row). A batch gate runs Windows
 # Debug and this row; a milestone gate adds linux-gcc-release and linux-sanitize.
@@ -149,6 +149,7 @@ for preset in $PRESETS; do
     fi
     if [ "$SKIP_TESTS" = "0" ]; then
         if [ -n "$EXCLUDE_LABEL" ]; then
+            echo "gate-linux: excluding CTest labels matching '$EXCLUDE_LABEL'"
             if ! ctest --preset "$preset" -LE "$EXCLUDE_LABEL"; then
                 echo "gate-linux: tests failed for $preset" >&2
                 FAILED=1

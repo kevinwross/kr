@@ -1,16 +1,18 @@
 #!/bin/sh
 # Asserts the suite's row counts against scripts/row-counts.tsv.
 #
-#   assert-rows.sh <preset> [--exclude-label <label>]
+#   assert-rows.sh <preset> [--exclude-label <label-regex>]
 #
 # Prints the table and exits non-zero on the first mismatch. The gates call it
 # after a passing ctest run, so a row that disappeared without the table being
 # updated fails the gate instead of making the suite greener. A preset with
 # "sanitize" in its name uses the [sanitize] section. With --exclude-label the
-# matching *-quick section is used (sanitize-quick or sanitize-quick-arm64).
+# matching *-quick section is used (sanitize-quick or sanitize-quick-arm64);
+# the value is a CTest label regex passed verbatim to `ctest -LE`, for example
+# `extended|arm64-extended`.
 set -eu
 
-preset="${1:?usage: assert-rows.sh <preset> [--exclude-label <label>]}"
+preset="${1:?usage: assert-rows.sh <preset> [--exclude-label <label-regex>]}"
 shift
 exclude_label=""
 while [ $# -gt 0 ]; do

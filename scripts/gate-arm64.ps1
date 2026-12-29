@@ -11,10 +11,14 @@
     Routine mode (default) uses a persistent `~/repos/kr-arm64-routine`
     worktree on each host so ignored build trees stay incremental across runs,
     and enables ccache when it is installed. It runs:
-      * bitwhiz:  linux-sanitize --exclude-label extended
+      * bitwhiz:  linux-sanitize --exclude-label "extended|arm64-extended"
       * bitsplit: linux-gcc-debug, linux-clang-debug
-    -Full runs all four presets in fresh disposable worktrees and without the
-    extended-test exclusion, as the nightly/milestone clean ARM64 gate.
+    Routine sanitize is the representative ARM64 smoke set: it excludes the
+    x64-measured `extended` rows and the ARM64-measured `arm64-extended` rows
+    listed in scripts/arm64-extended-tests.txt, while a small named set of
+    representative slow kr232/kr216 rows stays in the run. -Full runs all four
+    presets in fresh disposable worktrees with no label exclusion (full
+    sanitize), as the nightly/milestone clean ARM64 gate.
 
     Default (split) mode, Carnation site (the current location):
       * bitwhiz:  sanitizer
@@ -44,8 +48,9 @@
 
 .PARAMETER Full
     Run the full four-preset clean ARM64 matrix (fresh worktrees, full
-    sanitizer including the extended label). Without it the routine fast gate
-    reuses persistent worktrees and skips extended tests in linux-sanitize.
+    sanitizer including every extended row). Without it the routine fast gate
+    reuses persistent worktrees and runs the representative sanitize smoke set
+    (excludes extended|arm64-extended) in linux-sanitize.
 
 .PARAMETER Site
     Physical site pair: carnation (default; bitwhiz/bitsplit) or surprise
@@ -184,6 +189,9 @@ Write-Host "gate-arm64: revision $sha ($short), site $Site, mode $Mode, profile 
 foreach ($spec in $specs) {
     Write-Host "  $($spec.Host): $($spec.Presets -join ', ')  log=$(Join-Path $EvidenceDir "$($spec.Host).log")  worktree=~/repos/$workName"
 }
+if (-not $Full) {
+    Write-Host '  routine linux-sanitize label filter: --exclude-label "extended|arm64-extended" (ARM64 list: scripts/arm64-extended-tests.txt)'
+}
 Write-Host "  evidence: $EvidenceDir"
 if ($PlanOnly) {
     Write-Host 'gate-arm64: plan only; no SSH contacted, no files written'
@@ -287,7 +295,7 @@ for preset in @@PRESETS@@; do
     start=$(date +%s)
     extra_arg=""
     if [ "$preset" = "linux-sanitize" ] && [ "$quick_sanitize" = "1" ]; then
-        extra_arg="--exclude-label extended"
+        extra_arg="--exclude-label extended|arm64-extended"
     fi
     bash scripts/gate-linux.sh --preset "$preset" --no-collect --in-place $extra_arg $ccache_arg
     rc=$?

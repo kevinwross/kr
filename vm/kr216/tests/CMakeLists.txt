@@ -555,3 +555,23 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
 else()
     message(STATUS "guest program tests are off: pass -DKR216_BUILD_GUEST_TESTS=ON to run them")
 endif()
+
+# Rows measured at >=60 s on the ARM64 sanitizer host (bitwhiz) at 0545a83,
+# minus representative rows kept in the routine smoke run. The shared list is
+# read here so the kr216 guest rows get the same ARM64-only routine label as
+# the krc fixture rows; full/nightly gates include every row.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(KR_ARM64_EXTENDED_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/arm64-extended-tests.txt")
+    if(EXISTS "${KR_ARM64_EXTENDED_FILE}")
+        file(STRINGS "${KR_ARM64_EXTENDED_FILE}" KR_ARM64_EXTENDED_TESTS)
+        foreach(_kr_arm64_extended_test IN LISTS KR_ARM64_EXTENDED_TESTS)
+            if(_kr_arm64_extended_test MATCHES "^kr216_")
+                if(TEST ${_kr_arm64_extended_test})
+                    set_property(TEST ${_kr_arm64_extended_test} APPEND PROPERTY LABELS "arm64-extended")
+                else()
+                    message(WARNING "arm64-extended list names unknown kr216 test '${_kr_arm64_extended_test}'")
+                endif()
+            endif()
+        endforeach()
+    endif()
+endif()

@@ -11,6 +11,18 @@
 # `krdbg_kr232_source_eol`). A Linux x64 section takes precedence over
 # [default] when present.
 #
+# [sanitize-quick] is Linux x64 sanitize excluding the x64-measured `extended`
+# label (scripts/x64-extended-tests.txt; 104 rows at 2026-12-29, leaving 1734).
+# [sanitize-quick-arm64] is the routine ARM64 sanitize smoke set: additionally
+# excludes the ARM64-measured `arm64-extended` list in
+# scripts/arm64-extended-tests.txt (186 rows; the same 74 rows that joined
+# `extended` left it, so the union is still 290 and the section stays 1545).
+# Both lists label rows >=60 s on their platform's sanitize cost data except
+# the same 17 named kept representatives in scripts/extended-tests-policy.json,
+# and both are maintained by scripts/update-extended-tests.ps1. No x64 gate
+# filters `extended`. -Full and nightly gates use the full [sanitize] /
+# [sanitize-arm64] sections and include every row.
+#
 # Counts at 2026-12-27 include the 2026-12 review additions: the compiler Low
 # sweep rows (determinism, LNK tool rows), the RT-01/02/03 VM rows (per-target
 # limits, kernel pointer guard, runtime printf/stdio/math/exit/heap rows), plus
@@ -52,7 +64,7 @@ other	4
 total	1838
 
 [sanitize-quick]
-krc_	1504
+krc_	1430
 krld_	2
 krcm_	11
 kr216_	105
@@ -60,7 +72,7 @@ kr232_	53
 kr32_	87
 krdbg_	42
 other	4
-total	1808
+total	1734
 
 [arm64]
 krc_	1528
@@ -85,12 +97,12 @@ other	4
 total	1835
 
 [sanitize-quick-arm64]
-krc_	1504
+krc_	1300
 krld_	2
 krcm_	11
-kr216_	105
+kr216_	49
 kr232_	53
 kr32_	87
 krdbg_	39
 other	4
-total	1805
+total	1545

@@ -718,8 +718,7 @@ tests/test_instruction_help.cpp
         add_test(NAME krdbg_unit COMMAND krdbg_tests)
     endif()
     set_tests_properties(krdbg_unit PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        LABELS "extended")
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Canonical roots for the fixture-drift rows: a process working directory
 # must not contain `..` segments.
@@ -823,7 +822,7 @@ endif()
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-build-chain-gc
                     -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
         set_tests_properties(krdbg_kr232_build_chain_gc PROPERTIES
-            TIMEOUT 3600 LABELS "extended")
+            TIMEOUT 3600)
         if(TARGET krdbg_tests)
             add_test(NAME krdbg_kr232_project_gc
                 COMMAND ${CMAKE_COMMAND}
@@ -836,7 +835,7 @@ endif()
                         -DWORK=${CMAKE_BINARY_DIR}/kr232-project-gc
                         -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
             set_tests_properties(krdbg_kr232_project_gc PROPERTIES
-                TIMEOUT 1800 LABELS "extended")
+                TIMEOUT 1800)
         endif()
     endif()
 endif()
@@ -860,7 +859,7 @@ if(TARGET krdbg_tests AND TARGET krc AND TARGET krld AND TARGET kr32)
                     -DWORK=${CMAKE_BINARY_DIR}/kr32-members
                     -P "${_kr32_members_contract}")
         set_tests_properties(krdbg_kr32_members PROPERTIES
-            TIMEOUT 600 LABELS "extended")
+            TIMEOUT 600)
     endif()
 endif()
 
@@ -882,7 +881,7 @@ if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232)
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-sleep
                     -P "${_kr232_sleep_contract}")
         set_tests_properties(krdbg_kr232_sleep PROPERTIES
-            TIMEOUT 600 LABELS "extended")
+            TIMEOUT 600)
     endif()
 endif()
 
@@ -898,3 +897,22 @@ add_test(NAME platform_boundary
     COMMAND ${CMAKE_COMMAND}
         -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-platform-boundary.cmake)
+
+# Rows measured at >=60 s on the x64 sanitizer host, minus the named kept
+# representatives in scripts/extended-tests-policy.json: see
+# scripts/x64-extended-tests.txt and scripts/update-extended-tests.ps1. Only
+# this directory's krdbg_ rows are labelled here; krc/tests and vm/kr232 read
+# the same list for theirs.
+set(KR_X64_EXTENDED_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/x64-extended-tests.txt")
+if(EXISTS "${KR_X64_EXTENDED_FILE}")
+    file(STRINGS "${KR_X64_EXTENDED_FILE}" KR_X64_EXTENDED_TESTS)
+    foreach(_kr_x64_extended_test IN LISTS KR_X64_EXTENDED_TESTS)
+        if(_kr_x64_extended_test MATCHES "^krdbg_")
+            if(TEST ${_kr_x64_extended_test})
+                set_property(TEST ${_kr_x64_extended_test} APPEND PROPERTY LABELS "extended")
+            else()
+                message(WARNING "x64-extended list names unknown krdbg test '${_kr_x64_extended_test}'")
+            endif()
+        endif()
+    endforeach()
+endif()

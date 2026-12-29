@@ -8,10 +8,11 @@ toolchain collections.
 | `doctor.ps1` / `doctor.sh` | Report whether the host has the tools a gate needs; non-zero when one is missing. |
 | `gate-x64.ps1` | x64 gate entry point on the Windows dev host. `-Batch` is the fast ordinary gate (Windows Debug + Linux GCC Debug, canonical skipped); default is Windows Debug/Release; `-IncludeLinux` is the full six-row matrix. Clean builds, one suite at a time, row assertions. `-WhatIf` prints the plan. |
 | `gate-x64.sh` | Linux half of `gate-x64.ps1`, and the four-row x64 gate on a native Linux host; from a `/mnt` checkout it refreshes the ext4 mirror and re-executes there. `--plan` prints the plan. |
-| `gate-arm64.ps1` | ARM64 gate over SSH. Routine default reuses persistent `~/repos/kr-arm64-routine` worktrees: `bitwhiz` runs `linux-sanitize --exclude-label extended`, `bitsplit` runs gcc/clang debug; `-Full` runs all four in fresh worktrees with full sanitize. `-Site surprise` selects `bitsmack`/`bitscratch`. `-Mode single` and `-PlanOnly` supported. See [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). |
+| `gate-arm64.ps1` | ARM64 gate over SSH. Routine default reuses persistent `~/repos/kr-arm64-routine` worktrees: `bitwhiz` runs `linux-sanitize --exclude-label "extended\|arm64-extended"` (the ARM64-measured exclusion list is `scripts/arm64-extended-tests.txt`), `bitsplit` runs gcc/clang debug; `-Full` runs all four in fresh worktrees with full sanitize. `-Site surprise` selects `bitsmack`/`bitscratch`. `-Mode single` and `-PlanOnly` supported. See [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). |
 | `gate-windows.ps1` | Windows host gate: doctor, configure, build, test, row-count assertion. `-SkipCollect` leaves the canonical collection to the caller. |
-| `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller; `--exclude-label` filters CTest rows (with a matching `*-quick` row section); `--ccache` uses ccache when installed. |
-| `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`; `--exclude-label` selects the matching quick section. |
+| `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller; `--exclude-label` is a CTest label regex passed verbatim to `ctest -LE` (for example `extended\|arm64-extended`) and selects the matching `*-quick` row section; `--ccache` uses ccache when installed. |
+| `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`; `--exclude-label` is the same CTest label regex and selects the matching quick section. |
+| `push.ps1` | Root push helper: classifies docs-only vs code changes; code runs `gate-x64.ps1 -Batch` (`-Full`: `-IncludeLinux`), requires a PASS summary at HEAD, and pushes only on pass; `-DryRun` prints the decision without building or pushing. |
 | `release.ps1` / `release.sh` | Deterministic release archive, `SHA256SUMS` and install tree. Both fold installed/packed text to LF; the Linux script takes `--build-dir`/`--out-dir` so verification never fills `bin/`. |
 | `verify-release.ps1` / `verify-release.sh` | Build the archive twice, compare it byte for byte, then run it unpacked. Both snapshot canonical `bin/` and assert LF text assets; neither may change the collection. |
 | `parity.ps1` | Compiler byte-parity harness over the frozen corpus. |
@@ -19,6 +20,7 @@ toolchain collections.
 | `measure-code-size.py` | Measure code size against `code-size-baselines.tsv`. |
 | `measure-kr232-allocator.py` / `.ps1` | Fixed-corpus kr232 allocator measurement: instruction and byte size, emitted frames, VM steps and allocator signals; compare against a saved baseline. |
 | `refresh-canonical-bins.ps1` / `.sh` | Build, collect and verify `<repo>/bin` and `<repo>/bin/debug`; safe while a collection executable runs. |
+| `update-extended-tests.ps1` | Recompute the measured `extended` / `arm64-extended` lists and the `[sanitize-quick]` / `[sanitize-quick-arm64]` row sections from CTest cost data using `extended-tests-policy.json`. `-Check` (default) is read-only and exits 1 on drift; `-Update` rewrites only the two lists and the two quick sections and prints the reviewable added/removed names and count changes. |
 | `tests/` | Focused script tests; today the canonical-refresh test pair. |
 | `release-trial/` | Release-layout trial tooling: staging and restage runbook, promotion list, examples matrix, KDBG/SDK/DAP probes; see `release-trial/README.md`. |
 
@@ -35,7 +37,13 @@ the host named. The Q4 decision brief is
 ARM64 is a separate local gate: `scripts/gate-arm64.ps1` uses SSH to the
 `bitwhiz`/`bitsplit` Raspberry Pi builders at the current Carnation site;
 default routine mode uses persistent worktrees and excludes the `extended`
-label from `linux-sanitize`; `-Full` is the clean milestone matrix.
+and ARM64-measured `arm64-extended` labels from `linux-sanitize`. The lists
+are `scripts/x64-extended-tests.txt` (104 x64-measured rows) and
+`scripts/arm64-extended-tests.txt` (186 ARM64-measured rows); both label rows
+>=60 s on their platform's sanitize cost data except the same named kept
+representatives in `scripts/extended-tests-policy.json`, and are maintained by
+`scripts/update-extended-tests.ps1`. Routine asserts `[sanitize-quick-arm64]`
+(1545 rows); `-Full` is the clean milestone matrix and includes every row.
 `-Site surprise` selects the equivalent `bitsmack`/`bitscratch` pair on the
 separate Surprise network. Its procedure and host split are in
 [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). The x64 gate does not
@@ -158,6 +166,87 @@ in unless `-StopRunning` / `--stop-running` is given. A failed run — and
 previous contents, while the mirror refresh removes `~/mirrors/kr/bin`, so a failed or
 canonical-skipped Linux half leaves the mirror without collections until a later
 `linux-gcc-debug`/`linux-gcc-release` row or refresh fills them.
+
+## Extended-test label maintenance
+
+`scripts/update-extended-tests.ps1` recomputes the measured long-test labels
+and the two quick row-count sections from CTest cost data:
+
+- `scripts/x64-extended-tests.txt` — the x64-measured `extended` label (104
+  rows at 2026-12-29);
+- `scripts/arm64-extended-tests.txt` — the ARM64-measured `arm64-extended`
+  label (186 rows; rows left after the x64 `extended` rows are removed);
+- `scripts/row-counts.tsv` `[sanitize-quick]` (1734 rows) and
+  `[sanitize-quick-arm64]` (1545 rows).
+
+The rule is in `scripts/extended-tests-policy.json`: a row is labelled on a
+platform when its sanitize cost data shows >=60 s elapsed, except the 17 named
+kept slow representatives, which are never labelled and stay in the routine
+smoke set. The two lists are disjoint; their union is the 290 rows excluded by
+`--exclude-label "extended|arm64-extended"`. The full `[sanitize]` /
+`[sanitize-arm64]` sections and every `-Full` row are untouched, and no x64
+gate passes `--exclude-label`: `[sanitize-quick]` is a consistency section.
+
+Cost data is CTest's `Testing/Temporary/CTestCostData.txt`. Take the x64 file
+from a `linux-sanitize` build tree (for example the WSL mirror
+`~/mirrors/kr/build/linux-sanitize/Testing/Temporary/CTestCostData.txt` after
+the full x64 gate) and the ARM64 file from the bitwhiz `linux-sanitize` build
+tree; keep the snapshots with the gate evidence. `-Check` (the default) is
+read-only, prints every added/removed name and every changed quick count, and
+exits 1 on drift. `-Update` rewrites only the two lists and the two quick
+sections, prints the same reviewable diff, and refuses a slow row whose prefix
+has no per-directory CMake label loop. The label loops read the shared lists
+from `krc/tests/CMakeLists.txt` (`krc_`, `krld_`), `debugger/CMakeLists.txt`
+(`krdbg_`), `vm/kr232/CMakeLists.txt` (`kr232_`), and on ARM64
+`vm/kr216/tests/CMakeLists.txt` (`kr216_`).
+
+The current lists were recomputed on 2026-12-29 from the 1746bd8 x64
+`linux-sanitize` cost data (1838 rows; 114 >=60 s; 10 kept -> 104 `extended`)
+and the 0545a83 bitwhiz snapshot (1805 rows; 277 >=60 s; 203 after the x64
+`extended` rows are removed; 17 kept -> 186 `arm64-extended`). Snapshots and
+the before/after `-Check` logs are under `build/extended-tests-maintenance/`;
+the evidence and selection rule are in
+[`docs/arm64-build-test.md`](../docs/arm64-build-test.md#routine-arm64-sanitize-smoke-set).
+
+```powershell
+# Read-only: recompute and report drift (exit 1 when the files need updating).
+pwsh -NoProfile -File scripts/update-extended-tests.ps1 `
+    -X64CostData build/extended-tests-maintenance/x64-sanitize-1746bd8.CTestCostData.txt `
+    -Arm64CostData build/extended-tests-maintenance/arm64-sanitize-0545a83.CTestCostData.txt -Check
+
+# Rewrite the two lists and the two quick sections from the same data.
+pwsh -NoProfile -File scripts/update-extended-tests.ps1 `
+    -X64CostData build/extended-tests-maintenance/x64-sanitize-1746bd8.CTestCostData.txt `
+    -Arm64CostData build/extended-tests-maintenance/arm64-sanitize-0545a83.CTestCostData.txt -Update
+```
+
+The focused test is `pwsh -NoProfile -File scripts/tests/test-update-extended-tests.ps1`.
+
+## Push helper
+
+`scripts/push.ps1` is the root push helper; the inherited `krc/scripts/push.ps1`
+describes the pre-merge family gate and is not the root push path. It classifies
+the commits a push would publish plus uncommitted paths as documentation-only
+(Markdown, `docs/`, `.agents/`, `LICENSE`) or code. Documentation-only work needs
+no build. Code, tests, fixtures and scripts run the fast batch gate
+`pwsh -File scripts/gate-x64.ps1 -Batch` on the clean tree; `-Full` runs the full
+six-row `pwsh -File scripts/gate-x64.ps1 -IncludeLinux` gate instead. The helper
+requires the gate's `summary.txt` to record `gate-x64: PASS`, the current HEAD
+revision and a full PASS row count for every row the selected gate runs, and
+only then runs `git push` (never with `--force`). A dirty tree refuses before the
+gate because `gate-x64.ps1` requires a clean tree at HEAD.
+
+```powershell
+pwsh -File scripts/push.ps1 -DryRun          # decision + gate command only
+pwsh -File scripts/push.ps1                  # batch gate, push on PASS
+pwsh -File scripts/push.ps1 -Full           # full six-row gate, push on PASS
+pwsh -File scripts/push.ps1 -Base origin/main
+```
+
+`-LogDir <dir>` overrides the gate log directory (default
+`build/push-gate/<UTC stamp>`). `-Remote` names the remote used when the branch
+has no upstream. The decision/dry-run and gate-refusal paths are tested by
+`pwsh -File scripts/tests/test-push.ps1` without pushing.
 
 ## kr232 allocator measurement
 

@@ -528,7 +528,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DBUILT=${KR232_FIXTURE_DIR}
                     -DWORK=${PROJECT_BINARY_DIR}/fixture-drift
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232FixtureDrift.cmake)
-set_tests_properties(kr232_fixture_drift PROPERTIES LABELS "integration;extended")
+        set_tests_properties(kr232_fixture_drift PROPERTIES LABELS "integration")
 
         add_test(NAME kr232_kernel_packages
             COMMAND ${CMAKE_COMMAND}
@@ -864,4 +864,23 @@ if(KR232_BUILD_KERNEL)
         COMMENT "Building the kr232 fixtures and kernel with krc"
         VERBATIM)
     add_custom_target(kr232_fixtures ALL DEPENDS "${KR232_FIXTURE_DIR}/.stamp")
+endif()
+
+# Rows measured at >=60 s on the x64 sanitizer host, minus the named kept
+# representatives in scripts/extended-tests-policy.json: see
+# scripts/x64-extended-tests.txt and scripts/update-extended-tests.ps1. Only
+# this directory's kr232_ rows are labelled here; krc/tests and debugger read
+# the same list for theirs.
+set(KR_X64_EXTENDED_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/x64-extended-tests.txt")
+if(EXISTS "${KR_X64_EXTENDED_FILE}")
+    file(STRINGS "${KR_X64_EXTENDED_FILE}" KR_X64_EXTENDED_TESTS)
+    foreach(_kr_x64_extended_test IN LISTS KR_X64_EXTENDED_TESTS)
+        if(_kr_x64_extended_test MATCHES "^kr232_")
+            if(TEST ${_kr_x64_extended_test})
+                set_property(TEST ${_kr_x64_extended_test} APPEND PROPERTY LABELS "extended")
+            else()
+                message(WARNING "x64-extended list names unknown kr232 test '${_kr_x64_extended_test}'")
+            endif()
+        endif()
+    endforeach()
 endif()

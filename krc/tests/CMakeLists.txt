@@ -15201,36 +15201,43 @@ endif()
 # merged-root or VM-configured build, warns for a standalone configure.
 krc_report_executed_rows()
 
-# Rows measured at >=60 s in the x64 sanitizer gate (2026-12-29). Routine
-# sanitizer runs exclude this label; full/nightly gates include it.
-set(KRC_EXTENDED_TESTS
-    krc_run_startrekng_kr232_o2_script
-    krc_run_startrekng_kr232_script
-    krc_sysroot_remap_runtime_object
-    krc_run_startrekng_kr32_o2_script
-    krc_run_startrekng_kr32_script
-    krc_run_startrek_kr232
-    krc_run_kr232_shared_heap_cpp
-    krc_run_test_compiler_kr232
-    krc_run_vector_resize_emplace_insert_kr232
-    krc_run_kr232_shared_heap_family
-    krc_run_kr232_members
-    krc_run_vector_insert_erase_kr232
-    krc_run_kr232_shared_heap_reuse
-    krc_run_kr232_shared_heap_stress
-    krc_run_kr232_sleep
-    krc_run_kr232_shared_heap_free_scaling
-    krc_run_kr232_shared_heap_calloc
-    krc_run_kr232_shared_heap_gc_pruned
-    krc_run_string_mutation_search_kr232
-    krc_run_kr232_folded_addressing
-    krc_run_kr232_preserve_exception
-    krc_run_vector_at_out_of_range_kr232
-    krc_run_kr232_shared_heap_exhaustion
-    krc_run_kr232_shared_heap_guard
-)
-foreach(_kr_extended_test IN LISTS KRC_EXTENDED_TESTS)
-    if(TEST ${_kr_extended_test})
-        set_property(TEST ${_kr_extended_test} APPEND PROPERTY LABELS "extended")
+# Rows measured at >=60 s on the x64 sanitizer host, minus the named kept
+# representatives in scripts/extended-tests-policy.json. The names live in one
+# reviewable list, maintained from CTest cost data by
+# scripts/update-extended-tests.ps1; the `extended` label applies on every host
+# and full/nightly gates include every row. Only this directory's tests are
+# labelled here (krc_ and krld_); debugger and vm/kr232 read the same list for
+# their own prefixes.
+set(KR_X64_EXTENDED_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/x64-extended-tests.txt")
+if(EXISTS "${KR_X64_EXTENDED_FILE}")
+    file(STRINGS "${KR_X64_EXTENDED_FILE}" KR_X64_EXTENDED_TESTS)
+    foreach(_kr_x64_extended_test IN LISTS KR_X64_EXTENDED_TESTS)
+        if(_kr_x64_extended_test MATCHES "^(krc_|krld_)")
+            if(TEST ${_kr_x64_extended_test})
+                set_property(TEST ${_kr_x64_extended_test} APPEND PROPERTY LABELS "extended")
+            else()
+                message(WARNING "x64-extended list names unknown krc test '${_kr_x64_extended_test}'")
+            endif()
+        endif()
+    endforeach()
+endif()
+
+# Rows measured at >=60 s on the ARM64 sanitizer host (bitwhiz) at 0545a83
+# after the x64 `extended` rows are removed, minus the same named kept
+# representatives. The names live in one reviewable list so the routine gate
+# and its row-count section stay in step; `-Full` / nightly gates include every row.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(KR_ARM64_EXTENDED_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/arm64-extended-tests.txt")
+    if(EXISTS "${KR_ARM64_EXTENDED_FILE}")
+        file(STRINGS "${KR_ARM64_EXTENDED_FILE}" KR_ARM64_EXTENDED_TESTS)
+        foreach(_kr_arm64_extended_test IN LISTS KR_ARM64_EXTENDED_TESTS)
+            if(_kr_arm64_extended_test MATCHES "^(krc_|krld_)")
+                if(TEST ${_kr_arm64_extended_test})
+                    set_property(TEST ${_kr_arm64_extended_test} APPEND PROPERTY LABELS "arm64-extended")
+                else()
+                    message(WARNING "arm64-extended list names unknown krc test '${_kr_arm64_extended_test}'")
+                endif()
+            endif()
+        endforeach()
     endif()
-endforeach()
+endif()

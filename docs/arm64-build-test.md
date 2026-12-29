@@ -81,7 +81,8 @@ copies of the repository for ARM64 runs.
 From the repository root on the Windows dev host:
 
 ```powershell
-# Routine fast gate (default): persistent worktrees, sanitize excludes extended rows.
+# Routine fast gate (default): persistent worktrees; sanitize runs the representative smoke set
+# (excludes the extended and ARM64-measured arm64-extended rows).
 pwsh -File scripts/gate-arm64.ps1 -Revision origin/main
 
 # Full clean nightly/milestone matrix: all four presets, full sanitize.
@@ -101,7 +102,8 @@ The script:
 3. On the site's sanitizer host (**bitwhiz** at Carnation, **bitsmack** at
    Surprise), updates the worktree and runs
    `scripts/gate-linux.sh --preset linux-sanitize --no-collect --in-place`.
-   Routine mode adds `--exclude-label extended`; `-Full` runs the full suite.
+   Routine mode adds `--exclude-label "extended|arm64-extended"` (the routine
+   smoke set described below); `-Full` runs the full suite.
 4. On the site's other host (**bitsplit** at Carnation, **bitscratch** at
    Surprise), creates its detached worktree and runs the same command
    for `linux-gcc-debug` and `linux-clang-debug` in that order. `-Full` adds
@@ -152,16 +154,129 @@ preset. Within each preset, `scripts/gate-linux.sh` runs the doctor, configures,
 builds, runs the CTest preset, and runs `scripts/assert-rows.sh <preset>`. Row
 counts come from the `[arm64]`, `[sanitize-quick-arm64]` and (for `-Full`)
 `[sanitize-arm64]` sections of `scripts/row-counts.tsv`; always read the
-current file. Routine sanitize excludes the `extended` label (30 rows measured
-at >=60 s on the x64 sanitizer gate); the quick ARM64 section currently expects
-1805 rows. A nonzero exit, a failed ctest row, a row-count mismatch, or a
-missing result line makes the run FAIL.
+current file. Routine sanitize excludes the x64-measured `extended` label
+(104 rows) and the ARM64-measured `arm64-extended` label (186 rows; the lists
+in `scripts/x64-extended-tests.txt` and `scripts/arm64-extended-tests.txt`,
+leaving the 17 named representative slow rows in the run); the quick ARM64
+section currently expects 1545 rows. `-Full` asserts the full
+`[sanitize-arm64]` section (1835 rows) and runs every row. A nonzero exit, a
+failed ctest row, a row-count mismatch, or a missing result line makes the run
+FAIL.
 
 The ARM64 tables omit the three x64-only KR232 rendering rows
 (`krdbg_kr232_breakpoint_golden`, `krdbg_kr232_variables_golden`,
 `krdbg_kr232_source_eol`); do not expect or manually add those rows. Those same
 three rows are the pre-existing baseline failures on Windows; their omission
 from the ARM64 tables must not be used to excuse any ARM64 failure.
+
+### Routine ARM64 sanitize smoke set
+
+Routine (non-`-Full`) bitwhiz `linux-sanitize` runs a representative smoke set
+instead of all 1835 sanitize rows. It excludes the x64-measured `extended`
+label and the ARM64-measured `arm64-extended` label: at 2026-12-29 that is
+104 + 186 = 290 rows, the same union as the initial 30 + 260 snapshot. The two
+memberships are reviewable plain-text lists, `scripts/x64-extended-tests.txt`
+and `scripts/arm64-extended-tests.txt` (one ordinal-sorted test name per line,
+LF, trailing newline, no comments). The shared rule and the named kept
+representatives live in `scripts/extended-tests-policy.json`.
+
+`extended` is applied on every host by per-directory loops reading
+`scripts/x64-extended-tests.txt`: `krc/tests/CMakeLists.txt` (`krc_`, `krld_`),
+`debugger/CMakeLists.txt` (`krdbg_`) and `vm/kr232/CMakeLists.txt` (`kr232_`).
+On ARM64, `krc/tests/CMakeLists.txt` and `vm/kr216/tests/CMakeLists.txt` also
+append `arm64-extended` to the rows of `scripts/arm64-extended-tests.txt`
+(`krc_`/`krld_` and `kr216_`). A name with the directory's expected prefix
+that has no `TEST` produces a configure WARNING rather than a silent skip.
+`arm64-extended` is added only when `CMAKE_SYSTEM_PROCESSOR` is
+`aarch64`/`arm64`: CTest `-LE` is a regex search, so an x64 build must not
+carry a label that a plain `--exclude-label extended` would also match. No x64
+gate passes `--exclude-label`: the x64 suites include every `extended` row, and
+`[sanitize-quick]` (1734 rows) is a consistency section rather than a gate
+count.
+
+Routine command (from `scripts/gate-arm64.ps1`):
+
+```text
+gate-linux.sh --preset linux-sanitize --no-collect --in-place --exclude-label "extended|arm64-extended"
+```
+
+which runs `ctest --preset linux-sanitize -LE "extended|arm64-extended"` and
+`assert-rows.sh linux-sanitize --exclude-label "extended|arm64-extended"`;
+the non-empty filter selects the `[sanitize-quick-arm64]` section.
+
+**Measured before (routine evidence at `0545a83`).** The first routine run
+reported bitwhiz `linux-sanitize` PASS 1805/1805 in 6177 s (ctest real
+5206.46 s; the other 970 s was that run's cold persistent-worktree build).
+Per-test durations in `build/gate-arm64/0545a83/bitwhiz.log` (sum 41,618.4 s
+at jobs=8; snapshot cost data kept at
+`build/gate-arm64/0545a83/CTestCostData-0545a83.txt` from
+`~/repos/kr-arm64-routine/build/linux-sanitize/Testing/Temporary/CTestCostData.txt`)
+showed that 277 of the 1805 quick rows were >=60 s on ARM64 and accounted
+for 34,410.2 s (83% of the duration sum): 215 `krc_*` fixture rows (typically
+~200 s for kr232 and ~70–130 s for kr216) and 62 `kr216_*` guest/runtime rows
+(~67–91 s). The initial x64-measured `extended` list (30 rows) did not cover
+any of them.
+
+**Rule used for both lists.** Label a row on a platform when that platform's
+sanitize cost data shows >=60 s elapsed, except the 17 named representative
+slow rows below, which are never labelled and stay in the routine run. The x64
+list is every x64-sanitize row >=60 s other than the 17 kept; the ARM64 list is
+every row left after the x64 `extended` rows are removed that is >=60 s on
+ARM64, again other than the 17 kept. A row slow on both platforms is in
+`extended` only, so the lists are disjoint.
+
+**Provenance of the current lists (2026-12-29).** x64: the `linux-sanitize`
+cost data of the 1746bd8 full six-row gate (`build/gate-x64/20261229T080936Z/`;
+copied from `~/mirrors/kr/build/linux-sanitize/Testing/Temporary/CTestCostData.txt`
+to `build/extended-tests-maintenance/x64-sanitize-1746bd8.CTestCostData.txt`,
+sha256 `e4c9022e01053d0f484e4a56d7cc1922c6eeb4a78504e6cd349bfec4f6895bbc`):
+1838 rows, 114 >=60 s, 10 of them kept -> **104 `extended`** (98 `krc_*`, 5
+`krdbg_*`, 1 `kr232_*`). ARM64: `build/gate-arm64/0545a83/CTestCostData-0545a83.txt`
+(sha256 `e83981b28e8f2bfbd956059aa93bc73a82ec2222d9e8819aab3934fc058aa307`):
+1805 rows after the initial 30-row `extended` exclusion, 277 >=60 s, 203 left
+after the 104-row x64 `extended` exclusion, 17 kept -> **186
+`arm64-extended`** (130 `krc_*`, 56 `kr216_*`). The initial 260-row list had
+204 `krc_*` and 56 `kr216_*` (sum 31,397.8 s); the 17 kept rows sum 3012.4 s.
+The recompute moved 74 rows from `arm64-extended` to `extended`; the union
+stayed 290, so `[sanitize-quick-arm64]` stayed 1545 and `[sanitize-quick]`
+became 1734 (1808 minus the 74 new `extended` rows; `krc_` 1504 -> 1430).
+
+The lists and both quick sections are maintained from the cost data by
+`scripts/update-extended-tests.ps1` (see [`scripts/README.md`](../scripts/README.md)):
+`-Check` recomputes everything and exits 1 on any added/removed name or changed
+quick count; `-Update` rewrites only the two lists and the two quick sections,
+never the full sections. The 2026-12-29 run logs, including the before/after
+`-Check`, are under `build/extended-tests-maintenance/`.
+
+Kept slow representatives (17 rows; durations are from the `0545a83` bitwhiz
+log). The same names are the `keptSlowRepresentatives` in
+`scripts/extended-tests-policy.json`:
+
+| area | rows (elapsed s) |
+|---|---|
+| compiler unit | `krc_tests` (97.6) |
+| kr232 exceptions | `krc_run_catch_forms_kr232` (241.6), `krc_run_no_exceptions_kr232` (219.2) |
+| kr232 link / cleanup | `krc_link_exceptions_kr232` (353.6), `krc_link_goto_cleanup_kr232` (224.3), `krc_link_without_eh_kr232` (201.6) |
+| kr232 GC | `krc_run_kr232_gc_full` (201.5), `krc_run_kr232_nogc_debug_trim` (345.0) |
+| kr232 bitfield / casts | `krc_run_kr232_conditional_bitfield_semantics` (222.4), `krc_run_kr232_narrow_cast_semantics` (219.4), `krc_run_kr232_bitfield_compound_semantics` (210.2) |
+| kr216 guest runtime | `kr216_guest_hello` (66.6), `kr216_guest_runtime` (79.0), `kr216_guest_cpp_exceptions` (83.0), `kr216_guest_display` (84.3), `kr216_guest_printf` (79.1), `kr216_guest_abi` (83.8) |
+
+**Measured after (focused dry-run at `0545a83`).** With only these task-39
+files applied to the persistent bitwhiz `~/repos/kr-arm64-routine` worktree
+(configure PASS, no warnings), `ctest --preset linux-sanitize -LE
+"extended|arm64-extended"` ran **1545/1545 passed**, ctest real **1238.14 s**
+(vs 5206.46 s; −76.2%). `assert-rows.sh` matched `[sanitize-quick-arm64]`:
+krc_ 1300, krld_ 2, krcm_ 11, kr216_ 49, kr232_ 53, kr32_ 87, krdbg_ 39,
+other 4, total 1545. That dry-run used the initial 260-name `arm64-extended`
+list plus the old 30-name `extended` list; the unified lists have the same
+290-row union (186 + 104), so the same filter and smoke set remain. The
+incremental 122-step build measured in the same dry-run took 458 s, giving a
+projected routine row of ~1700 s (vs 6177 s; −72.5%), below Bitsplit's ~3057 s
+debug-row total. Even adding the old ~970 s cold build would put it near
+2200 s. The full `-Full` rows are unchanged: `ctest -N` reports 1835 total
+rows; `-Full` passes no label filter and asserts `[sanitize-arm64]` (1835
+rows). Dry-run logs, cost data and final count verification are kept under
+`build/gate-arm64/task39-0545a83-dryrun/`.
 
 ### Evidence and recording
 

@@ -1,0 +1,22 @@
+{
+  "thresholdSeconds": 60,
+  "keptSlowRepresentatives": [
+    "kr216_guest_abi",
+    "kr216_guest_cpp_exceptions",
+    "kr216_guest_display",
+    "kr216_guest_hello",
+    "kr216_guest_printf",
+    "kr216_guest_runtime",
+    "krc_link_exceptions_kr232",
+    "krc_link_goto_cleanup_kr232",
+    "krc_link_without_eh_kr232",
+    "krc_run_catch_forms_kr232",
+    "krc_run_kr232_bitfield_compound_semantics",
+    "krc_run_kr232_conditional_bitfield_semantics",
+    "krc_run_kr232_gc_full",
+    "krc_run_kr232_narrow_cast_semantics",
+    "krc_run_kr232_nogc_debug_trim",
+    "krc_run_no_exceptions_kr232",
+    "krc_tests"
+  ]
+}
