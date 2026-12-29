@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-29T15:33:24-08:00 — Priority-list goal batch gate (root scripts/push.ps1)
+Revision: cd3e3223c3f2199394ea4db1fa9f997937c9c373 (cd3e322)
+
+windows-msvc-debug    PASS 1839/1839 (1384.94 s test time)
+linux-gcc-debug       PASS 1840/1840
+canonical Windows     skipped (-SkipCanonical)
+canonical Linux       skipped (-SkipCanonical)
+
+`scripts/push.ps1` classified the accumulated code commits, ran the fast batch
+gate on the clean committed tip, verified PASS evidence at HEAD, then pushed.
+Gate logs: `build/push-gate/20261229T224638Z/`. The ARM64 routine smoke-set
+filter was also configured and counted independently at bitwhiz: 1835 total,
+1545 filtered, `extended` 104 + `arm64-extended` 186 (1545/1545 focused dry-run
+passed in 1238.14 s ctest before this merge). This gate record is a docs-only
+commit after the verified revision.
+
 2026-12-29T09:02:27-08:00 — ARM64 routine gate (new persistent-worktree quick path)
 Revision: 0545a83f550c53eb1ac24b4473bfd94c0cbb96d8 (0545a83)
 
