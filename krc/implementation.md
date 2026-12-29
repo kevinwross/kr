@@ -495,6 +495,29 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-29T00:09:36-08:00 — Loopback HTTP debugger checkpoint, x64 clean gate
+Revision: 1746bd89b52edc498bb1c2bab863e097814a7edc (1746bd8)
+
+windows-msvc-debug    PASS 1839/1839
+windows-msvc-release  PASS 1839/1839
+linux-gcc-debug       PASS 1840/1840
+linux-clang-debug     PASS 1840/1840
+linux-sanitize        PASS 1838/1838
+linux-gcc-release     PASS 1840/1840
+canonical Windows     skipped (--skip-canonical)
+canonical Linux       skipped (--skip-canonical)
+ARM64                 not run (outside the x64 gate)
+
+Rows: the two commits cover guest stdio normalization and the loopback HTTP debugger
+with fault context and line-mode I/O. All six rows ran clean from build trees deleted
+by `scripts/gate-x64.ps1 -IncludeLinux -SkipCanonical`; logs are in
+`build/gate-x64/20261229T080936Z/`. A first gate attempt at `a75d17e` failed
+`linux-gcc-debug` at compile time: GCC's `-Werror=missing-field-initializers`
+rejected the two-argument `StopResult` and `StopInfo` aggregate initializers after
+their new optional fault members. Explicit constructors were added, the HTTP commit
+was amended to `1746bd8`, and the complete gate was rerun. Sanitize has two fewer
+rows as usual. This gate record is a docs-only commit after the verified revision.
+
 2026-12-22T19:53:28-08:00 — 2026-12 code-review remediation, x64 clean gate
 Revision: 5c8cdc0ae6b8d87426701a6cb05a2cc48ab4d669 (5c8cdc0)
 
