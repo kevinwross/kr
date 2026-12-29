@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "cleanup_debug_fixture.h"
 #include "dap_json.h"
 #include "fake_debug_info.h"
 #include "fake_target.h"
@@ -28,11 +29,13 @@ using krdbg::dap::ServerConfig;
 struct Scene {
     std::unique_ptr<DebugSession> session;
 
-    Scene() {
-        auto fake = std::make_unique<FakeTarget>();
+    Scene() : Scene(std::make_unique<FakeTarget>(),
+                    krdbg::make_fake_debug_info()) {}
+    Scene(std::unique_ptr<krdbg::IDebugTarget> target,
+          krdbg::DebugInfo info) {
         session = std::make_unique<DebugSession>(
-            std::move(fake),
-            std::optional<krdbg::DebugInfo>{krdbg::make_fake_debug_info()},
+            std::move(target),
+            std::optional<krdbg::DebugInfo>{std::move(info)},
             std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
     }
 };
@@ -317,6 +320,31 @@ KRDBG_TEST(dap_step_in_and_step_out) {
     // Stepping out of the outermost frame stops rather than running on.
     CHECK(has(outcome.output, "\"reason\":\"pause\""));
     CHECK(has(outcome.output, "no caller frame"));
+}
+
+KRDBG_TEST(dap_next_steps_over_cleanup_entries_without_double_stop) {
+    Scene scene(std::make_unique<krdbg::test::CleanupTarget>(),
+                krdbg::test::make_cleanup_debug_info());
+    ServerConfig config;
+    config.preloaded = true;
+    std::string transcript = request(1, "initialize");
+    transcript += request(2, "configurationDone");
+    transcript += request(3, "stackTrace", "{\"threadId\":1}");
+    transcript += request(4, "next", "{\"threadId\":1}");
+    transcript += request(5, "stackTrace", "{\"threadId\":1}");
+    transcript += request(6, "next", "{\"threadId\":1}");
+    transcript += request(7, "stackTrace", "{\"threadId\":1}");
+    transcript += request(8, "disconnect", "{\"terminateDebuggee\":false}");
+    const Outcome outcome = run_server(scene, config, transcript);
+    CHECK_EQ(outcome.status, 0);
+    CHECK(frames_are_valid(outcome.output));
+    CHECK(has(outcome.output, "\"command\":\"next\""));
+    // Entry line 3, closing-brace cleanup line 4, return cleanup line 5: each
+    // appears once. The second `next` leaves the same-line cleanup records of
+    // line 4 and lands on line 5 instead of double-stopping.
+    CHECK_EQ(count_occurrences(outcome.output, "\"line\":3"), 1U);
+    CHECK_EQ(count_occurrences(outcome.output, "\"line\":4"), 1U);
+    CHECK_EQ(count_occurrences(outcome.output, "\"line\":5"), 1U);
 }
 
 KRDBG_TEST(dap_halt_sends_exited_and_terminated) {

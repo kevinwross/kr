@@ -209,7 +209,8 @@ void add_debug_line(const std::string& label, const ir::DebugLocation& loc) {
         bridge_ += "S " + id + " " + loc.file + '\0';
     }
     bridge_ += "L " + label + " " + id + " " + std::to_string(loc.line) + " " +
-               std::to_string(loc.column) + '\0';
+               std::to_string(loc.column) + (loc.breakable ? " 1" : " 0") +
+               '\0';
 }
 ```
 
@@ -228,6 +229,11 @@ Normal scope-exit cleanup is breakable and is attributed to its closing brace;
 a function `return` keeps its normal cleanup entry on the return line. This is
 what lets a breakpoint on `return` or `}` stop before the first destructor runs
 instead of selecting an exception landing pad.
+
+KR32 and KR216 emit the fifth field on every generated `L` record (`1` for
+normal statements, definition lines and normal cleanup entries; `0` only from
+exception-cleanup landing pads). A hand-written bridge record may omit it and
+is treated as breakable.
 
 Two kinds of record are required:
 

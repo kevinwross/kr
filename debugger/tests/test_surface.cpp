@@ -1,5 +1,6 @@
 #include "test_framework.h"
 
+#include "cleanup_debug_fixture.h"
 #include "test_scene.h"
 
 #include <algorithm>
@@ -2101,6 +2102,26 @@ KRDBG_TEST(surface_source_focus_keys_step_by_line) {
     if (before != nullptr && after != nullptr) {
         CHECK(before->source != after->source || before->line != after->line);
     }
+}
+
+KRDBG_TEST(surface_source_step_stops_at_cleanup_entry_once) {
+    krdbg::test::TestScene scene(
+        true, false, false, true, true, false, true,
+        krdbg::test::make_cleanup_debug_info(),
+        krdbg::test::kCleanupStatement);
+    CHECK_EQ(scene.session->pc(), krdbg::test::kCleanupStatement);
+    const krdbg::Rect source = scene.surface->layout().source;
+    CHECK(scene.click(center_x(source), center_y(source)));
+
+    // F10 is a source-line step. It stops at the closing-brace cleanup entry
+    // once, then skips that line's remaining cleanup records and stops at the
+    // return cleanup entry instead of double-stopping on line 4.
+    CHECK(scene.send_key(krdbg::platform::key::F10));
+    CHECK_EQ(scene.session->pc(), krdbg::test::kClosingBraceEntry);
+    CHECK_EQ(scene.session->line_at(scene.session->pc())->line, 4U);
+    CHECK(scene.send_key(krdbg::platform::key::F10));
+    CHECK_EQ(scene.session->pc(), krdbg::test::kReturnEntry);
+    CHECK_EQ(scene.session->line_at(scene.session->pc())->line, 5U);
 }
 
 // Ctrl-V reaches the clipboard through the character too; the event carries no

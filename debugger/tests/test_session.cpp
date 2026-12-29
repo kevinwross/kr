@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "cleanup_debug_fixture.h"
 #include "fake_debug_info.h"
 #include "fake_target.h"
 #include "krdbg/session.h"
@@ -743,6 +744,68 @@ KRDBG_TEST(session_line_breakpoint_skips_non_breakable_cleanup_records) {
             CHECK_EQ(breakpoints.front().addresses[0], 0x1008U);
         }
     }
+}
+
+KRDBG_TEST(session_cleanup_entry_line_stepping_stops_once) {
+    auto target = std::make_unique<krdbg::test::CleanupTarget>();
+    krdbg::test::CleanupTarget* raw = target.get();
+    const std::unique_ptr<DebugSession> session = std::make_unique<DebugSession>(
+        std::move(target),
+        std::optional<krdbg::DebugInfo>{krdbg::test::make_cleanup_debug_info()},
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
+
+    // Non-breakable exception-cleanup rows remain source information but the
+    // resolver picks the normal cleanup entries for the brace and return lines.
+    const krdbg::LineInfo* pad =
+        session->line_at(krdbg::test::kExceptionPadBrace);
+    CHECK(pad != nullptr);
+    if (pad != nullptr) {
+        CHECK_EQ(pad->line, 4U);
+        CHECK(!pad->breakable);
+    }
+    const BreakpointId brace =
+        session->add_line_breakpoint("cleanup.cpp", 4);
+    const BreakpointId ret = session->add_line_breakpoint("cleanup.cpp", 5);
+    const std::vector<krdbg::BreakpointView> resolved =
+        session->breakpoints();
+    CHECK_EQ(resolved.size(), 2U);
+    if (resolved.size() == 2U) {
+        CHECK_EQ(resolved[0].address, krdbg::test::kClosingBraceEntry);
+        CHECK_EQ(resolved[1].address, krdbg::test::kReturnEntry);
+    }
+    session->remove_breakpoint(brace);
+    session->remove_breakpoint(ret);
+
+    // Stepping over the statement before the closing brace stops at the brace
+    // cleanup entry; a second step leaves the same-line cleanup instructions
+    // (and the destructor call) once, without a same-line double stop.
+    raw->set_pc(krdbg::test::kCleanupStatement);
+    StopResult result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(raw->pc(), krdbg::test::kClosingBraceEntry);
+    CHECK_EQ(session->line_at(raw->pc())->line, 4U);
+    result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(raw->pc(), krdbg::test::kReturnEntry);
+    CHECK_EQ(session->line_at(raw->pc())->line, 5U);
+    // The return cleanup entry is also crossed once: the destructor is skipped
+    // and the step lands in the caller instead of stopping again on line 5.
+    result = session->step(StepMode::LineOver);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(raw->pc(), krdbg::test::kCallerAfterReturn);
+    CHECK_EQ(session->line_at(raw->pc())->line, 2U);
+
+    // Line-in also stops at the brace cleanup entry once; the next line-in
+    // enters the destructor at its own source line.
+    raw->set_pc(krdbg::test::kCleanupStatement);
+    result = session->step(StepMode::LineIn);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(raw->pc(), krdbg::test::kClosingBraceEntry);
+    CHECK_EQ(session->line_at(raw->pc())->line, 4U);
+    result = session->step(StepMode::LineIn);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(raw->pc(), krdbg::test::kDestructorEntry);
+    CHECK_EQ(session->line_at(raw->pc())->line, 7U);
 }
 
 KRDBG_TEST(session_call_stack_and_frame_selection) {

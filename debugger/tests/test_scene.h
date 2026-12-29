@@ -1069,7 +1069,9 @@ public:
     explicit TestScene(bool loaded, bool running = false,
                        bool kernel_supported = false, bool has_com = true,
                        bool has_video = true, bool has_display = false,
-                       bool auto_continue = true)
+                       bool auto_continue = true,
+                       std::optional<krdbg::DebugInfo> debug_info = std::nullopt,
+                       std::uint64_t start_pc = 0)
         : host(kernel_supported) {
         // The scenes assert on interaction, so each tick advances the same small
         // slice they were written against; the application's default is larger.
@@ -1078,9 +1080,14 @@ public:
         host.values.values["ui.auto_continue"] = auto_continue;
         host.values.origins["ui.auto_continue"] = krdbg::SettingOrigin::Default;
         auto target = std::make_unique<FakeTarget>(has_com, has_video, has_display);
+        if (start_pc != 0) {
+            target->set_pc(start_pc);
+        }
         fake_target = target.get();
         session = std::make_unique<DebugSession>(
-            std::move(target), std::optional<DebugInfo>{make_fake_debug_info()},
+            std::move(target),
+            std::optional<DebugInfo>{debug_info ? std::move(*debug_info)
+                                                : make_fake_debug_info()},
             std::function<bool(IDebugTarget&, std::string&)>{});
         surface = std::make_unique<DebuggerSurface>(*session, host);
         surface->resize(1440, 900);

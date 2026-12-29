@@ -713,6 +713,119 @@ TEST_CASE("kr216 bridge line labels all exist in the emitted assembly") {
           std::string::npos);
 }
 
+TEST_CASE("kr216 keeps the closing-brace and return cleanup line entries") {
+    const std::string_view text =
+        "void may_throw() {}\n"                // 1
+        "volatile int sink;\n"                 // 2
+        "struct Track {\n"                     // 3
+        "    int value;\n"                     // 4
+        "    Track() : value(42) {}\n"         // 5
+        "    ~Track() { sink = value; }\n"     // 6
+        "};\n"                                 // 7
+        "int main() {\n"                       // 8
+        "    {\n"                              // 9
+        "        Track t;\n"                   // 10
+        "        may_throw();\n"               // 11
+        "    }\n"                              // 12
+        "    return 0;\n"                      // 13
+        "}\n";                                 // 14
+    krc::toolchain::Options options = kr216_options(true, 0);
+    // Keep the linked-image assertion independent of the EH runtime; the
+    // exceptions-enabled compile below checks the non-breakable pad records.
+    options.exceptions = false;
+    const auto built = krc::toolchain::build(
+        std::vector<krc::toolchain::Source>{source("cleanup.cpp", text)},
+        options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    std::uint32_t source_id = 0;
+    bool found_source = false;
+    for (const auto& entry : image.sources) {
+        if (entry.path.find("cleanup.cpp") != std::string::npos) {
+            source_id = entry.id;
+            found_source = true;
+            break;
+        }
+    }
+    REQUIRE(found_source);
+    bool closing_brace_breakable = false;
+    bool return_breakable = false;
+    for (const auto& line : image.lines) {
+        if (line.source != source_id) {
+            continue;
+        }
+        if (line.line == 12 && line.breakable) {
+            closing_brace_breakable = true;
+        }
+        if (line.line == 13 && line.breakable) {
+            return_breakable = true;
+        }
+    }
+    CHECK(closing_brace_breakable);
+    CHECK(return_breakable);
+}
+
+TEST_CASE("kr216 marks exception-cleanup bridge line records non-breakable") {
+    const std::string_view text =
+        "void may_throw() {}\n"                // 1
+        "volatile int sink;\n"                 // 2
+        "struct Track {\n"                     // 3
+        "    int value;\n"                     // 4
+        "    Track() : value(42) {}\n"         // 5
+        "    ~Track() { sink = value; }\n"     // 6
+        "};\n"                                 // 7
+        "int main() {\n"                       // 8
+        "    {\n"                              // 9
+        "        Track t;\n"                   // 10
+        "        may_throw();\n"               // 11
+        "    }\n"                              // 12
+        "    return 0;\n"                      // 13
+        "}\n";                                 // 14
+    const auto compiled =
+        krc::toolchain::compile(source("cleanup.cpp", text),
+                                kr216_options(true, 0));
+    REQUIRE_MESSAGE(compiled.ok, compiled.error);
+
+    bool saw_nonbreakable = false;
+    bool saw_breakable_brace = false;
+    bool saw_breakable_return = false;
+    for (const std::string& record : bridge_records(compiled.debug_info)) {
+        if (record.rfind("L ", 0) != 0) {
+            continue;
+        }
+        std::istringstream stream(record);
+        std::string tag;
+        std::string label;
+        std::uint32_t source_id = 0;
+        std::uint32_t line = 0;
+        std::uint32_t column = 0;
+        std::string breakable;
+        stream >> tag >> label >> source_id >> line >> column >> breakable;
+        CHECK_EQ(tag, std::string("L"));
+        CHECK(!label.empty());
+        (void)source_id;
+        // Generated KR216 L records always carry the optional fifth field now;
+        // an old reader that stops after the column still reads them.
+        const bool has_explicit_flag =
+            breakable == "0" || breakable == "1";
+        CHECK(has_explicit_flag);
+        const bool is_breakable = breakable != "0";
+        if (!is_breakable) {
+            saw_nonbreakable = true;
+        }
+        if (line == 12 && is_breakable) {
+            saw_breakable_brace = true;
+        }
+        if (line == 13 && is_breakable) {
+            saw_breakable_return = true;
+        }
+    }
+    CHECK(saw_nonbreakable);
+    CHECK(saw_breakable_brace);
+    CHECK(saw_breakable_return);
+}
+
 TEST_CASE("kr216 assembly input carries no fabricated debug records") {
     // The direct-bridge style keeps the debug text in-process: a `.s` input (hand
     // written, or the output of `-S`) carries no bridge, so its image honestly has
