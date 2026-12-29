@@ -745,7 +745,8 @@ tests/test_instruction_help.cpp
         add_test(NAME krdbg_unit COMMAND krdbg_tests)
     endif()
     set_tests_properties(krdbg_unit PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        LABELS "extended")
 
 # Canonical roots for the fixture-drift rows: a process working directory
 # must not contain `..` segments.
@@ -849,7 +850,7 @@ endif()
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-build-chain-gc
                     -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
         set_tests_properties(krdbg_kr232_build_chain_gc PROPERTIES
-            TIMEOUT 3600)
+            TIMEOUT 3600 LABELS "extended")
         if(TARGET krdbg_tests)
             add_test(NAME krdbg_kr232_project_gc
                 COMMAND ${CMAKE_COMMAND}
@@ -862,7 +863,7 @@ endif()
                         -DWORK=${CMAKE_BINARY_DIR}/kr232-project-gc
                         -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
             set_tests_properties(krdbg_kr232_project_gc PROPERTIES
-                TIMEOUT 1800)
+                TIMEOUT 1800 LABELS "extended")
         endif()
     endif()
 endif()
@@ -886,7 +887,7 @@ if(TARGET krdbg_tests AND TARGET krc AND TARGET krld AND TARGET kr32)
                     -DWORK=${CMAKE_BINARY_DIR}/kr32-members
                     -P "${_kr32_members_contract}")
         set_tests_properties(krdbg_kr32_members PROPERTIES
-            TIMEOUT 600)
+            TIMEOUT 600 LABELS "extended")
     endif()
 endif()
 
@@ -908,7 +909,7 @@ if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232)
                     -DWORK=${CMAKE_BINARY_DIR}/kr232-sleep
                     -P "${_kr232_sleep_contract}")
         set_tests_properties(krdbg_kr232_sleep PROPERTIES
-            TIMEOUT 600)
+            TIMEOUT 600 LABELS "extended")
     endif()
 endif()
 

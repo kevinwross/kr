@@ -15199,3 +15199,37 @@ endif()
 # Report the executed-row total; errors if a VM-backed row was dropped from a
 # merged-root or VM-configured build, warns for a standalone configure.
 krc_report_executed_rows()
+
+# Rows measured at >=60 s in the x64 sanitizer gate (2026-12-29). Routine
+# sanitizer runs exclude this label; full/nightly gates include it.
+set(KRC_EXTENDED_TESTS
+    krc_run_startrekng_kr232_o2_script
+    krc_run_startrekng_kr232_script
+    krc_sysroot_remap_runtime_object
+    krc_run_startrekng_kr32_o2_script
+    krc_run_startrekng_kr32_script
+    krc_run_startrek_kr232
+    krc_run_kr232_shared_heap_cpp
+    krc_run_test_compiler_kr232
+    krc_run_vector_resize_emplace_insert_kr232
+    krc_run_kr232_shared_heap_family
+    krc_run_kr232_members
+    krc_run_vector_insert_erase_kr232
+    krc_run_kr232_shared_heap_reuse
+    krc_run_kr232_shared_heap_stress
+    krc_run_kr232_sleep
+    krc_run_kr232_shared_heap_free_scaling
+    krc_run_kr232_shared_heap_calloc
+    krc_run_kr232_shared_heap_gc_pruned
+    krc_run_string_mutation_search_kr232
+    krc_run_kr232_folded_addressing
+    krc_run_kr232_preserve_exception
+    krc_run_vector_at_out_of_range_kr232
+    krc_run_kr232_shared_heap_exhaustion
+    krc_run_kr232_shared_heap_guard
+)
+foreach(_kr_extended_test IN LISTS KRC_EXTENDED_TESTS)
+    if(TEST ${_kr_extended_test})
+        set_property(TEST ${_kr_extended_test} APPEND PROPERTY LABELS "extended")
+    endif()
+endforeach()

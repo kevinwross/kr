@@ -7,12 +7,15 @@
     every row passes at a clean, unchanged tip.
 
 .DESCRIPTION
-    Run from Developer PowerShell for VS 18 on the Windows x64 dev host. By
-    default the gate runs only Windows Debug and Release. Pass -IncludeLinux to
-    add the four Linux rows (scripts/gate-x64.sh in WSL, which refreshes the ext4
-    mirror at ~/mirrors/kr and builds there). Every row runs its full suite and
-    its row-count assertion from scripts/row-counts.tsv through the existing
-    gate scripts; rows run one at a time.
+    Run from Developer PowerShell for VS 18 on the Windows x64 dev host. The
+    ordinary batch gate is `-Batch`: Windows Debug and Linux GCC Debug only, with
+    canonical refresh skipped. By default (no switches) the gate runs Windows
+    Debug and Release. Pass -IncludeLinux to add the four Linux rows
+    (scripts/gate-x64.sh in WSL, which refreshes the ext4 mirror at
+    ~/mirrors/kr and builds there). The full six-row matrix is the nightly /
+    milestone gate. Every row runs its full suite and its row-count assertion
+    from scripts/row-counts.tsv through the existing gate scripts; rows run one
+    at a time.
 
     The gate refuses before deleting or building anything unless the tree is
     clean, HEAD is readable, the host tools and scripts are present and (with
@@ -47,6 +50,10 @@
     Add the four Linux rows (gcc-debug, clang-debug, sanitize, gcc-release) and
     the Linux canonical refresh. Without it the gate is Windows Debug/Release
     only; the Linux rows remain available for when the full matrix is wanted.
+
+.PARAMETER Batch
+    Fast batch gate: Windows Debug plus Linux GCC Debug only, with
+    -SkipCanonical implied. Use -IncludeLinux for the full six-row matrix.
 
 .PARAMETER StopRunning
     Pass -StopRunning / --stop-running to the canonical refresh: stop only
@@ -86,6 +93,7 @@ param(
     [switch]$WhatIf,
     [switch]$SkipCanonical,
     [switch]$IncludeLinux,
+    [switch]$Batch,
     [switch]$StopRunning,
     [string]$LogDir = ''
 )
@@ -94,16 +102,30 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $isWindowsHost = $IsWindows -or $env:OS -eq 'Windows_NT'
 if (-not $isWindowsHost) {
-    throw 'gate-x64: run scripts/gate-x64.sh on a Linux x64 host; scripts/gate-x64.ps1 orchestrates the Windows rows and the WSL Linux rows'
+throw 'gate-x64: run scripts/gate-x64.sh on a Linux x64 host; scripts/gate-x64.ps1 orchestrates the Windows rows and the WSL Linux rows'
+}
+
+if ($Batch -and $IncludeLinux) {
+    throw 'gate-x64: -Batch and -IncludeLinux are mutually exclusive; use -Batch for the fast gate or -IncludeLinux for the full matrix'
+}
+if ($Batch) {
+    $IncludeLinux = $true
+    $SkipCanonical = $true
 }
 
 $script:Root = $root
-$script:WindowsPresets = @('windows-msvc-debug', 'windows-msvc-release')
-$script:LinuxPresets = if ($IncludeLinux) {
+$script:WindowsPresets = @(if ($Batch) {
+    @('windows-msvc-debug')
+} else {
+    @('windows-msvc-debug', 'windows-msvc-release')
+})
+$script:LinuxPresets = @(if ($Batch) {
+    @('linux-gcc-debug')
+} elseif ($IncludeLinux) {
     @('linux-gcc-debug', 'linux-clang-debug', 'linux-sanitize', 'linux-gcc-release')
 } else {
     @()
-}
+})
 $script:AllPresets = $script:WindowsPresets + $script:LinuxPresets
 $script:ExpectedRows = @{}
 foreach ($preset in $script:AllPresets) { $script:ExpectedRows[$preset] = $null }
@@ -298,7 +320,9 @@ function Invoke-NativeLogged {
 
 function Write-PlanOutput {
     Write-Host ''
-    $planScope = if ($IncludeLinux) { 'Windows + WSL Linux' } else { 'Windows only; pass -IncludeLinux for the four Linux rows' }
+    $planScope = if ($Batch) { 'batch: Windows Debug + Linux GCC Debug (canonical skipped)' }
+                 elseif ($IncludeLinux) { 'Windows + WSL Linux (full matrix)' }
+                 else { 'Windows only; pass -IncludeLinux for the four Linux rows' }
     Write-Plan "== x64 gate plan ($planScope; ARM64 handled separately)"
     $head = if ($script:State) { $script:State.Head } else { '' }
     $short = if ($script:State) { $script:State.Short } else { '' }
@@ -310,7 +334,7 @@ function Write-PlanOutput {
     }
     if ($IncludeLinux -and $script:WslRoot) {
         $mirror = if ($script:MirrorRoot) { $script:MirrorRoot } else { '~/mirrors/kr' }
-        Write-Plan "  WSL: refresh the ext4 mirror at $mirror and delete its four Linux build trees (see the Linux plan above)"
+        Write-Plan "  WSL: refresh the ext4 mirror at $mirror and delete the selected Linux build trees (see the Linux plan above)"
     }
     Write-Plan 'Windows rows (one at a time: doctor, configure, build, full suite, row-count assertion):'
     foreach ($preset in $script:WindowsPresets) {
@@ -535,6 +559,7 @@ try {
     if ($runLinuxPlan -and $WhatIf) {
         $planArgs = @('--plan', '--revision', $script:State.Head)
         if ($script:RunDirWsl) { $planArgs += @('--log-dir', $script:RunDirWsl) }
+        if ($Batch) { $planArgs += '--batch' }
         if ($SkipCanonical) { $planArgs += '--skip-canonical' }
         if ($StopRunning) { $planArgs += '--stop-running' }
         $planCommand = "cd $(ConvertTo-ShQuote $script:WslRoot) && bash scripts/gate-x64.sh " +
@@ -559,6 +584,7 @@ try {
         if ($runDirReady) {
             $planArgs = @('--plan', '--revision', $script:State.Head)
             if ($script:RunDirWsl) { $planArgs += @('--log-dir', $script:RunDirWsl) }
+            if ($Batch) { $planArgs += '--batch' }
             if ($SkipCanonical) { $planArgs += '--skip-canonical' }
             if ($StopRunning) { $planArgs += '--stop-running' }
             $planCommand = "cd $(ConvertTo-ShQuote $script:WslRoot) && bash scripts/gate-x64.sh " +
@@ -665,6 +691,7 @@ try {
     Write-Gate '== Linux x64 rows (WSL, ext4 mirror) and mirror canonical refresh'
     $linuxLog = Join-Path $script:RunDir 'linux.log'
     $linuxArgs = @('--revision', $script:State.Head, '--log-dir', $script:RunDirWsl)
+    if ($Batch) { $linuxArgs += '--batch' }
     if ($SkipCanonical) { $linuxArgs += '--skip-canonical' }
     if ($StopRunning) { $linuxArgs += '--stop-running' }
     $linuxCommand = "cd $(ConvertTo-ShQuote $script:WslRoot) && bash scripts/gate-x64.sh " +

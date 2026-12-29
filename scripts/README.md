@@ -6,12 +6,12 @@ toolchain collections.
 | Script | Purpose |
 |---|---|
 | `doctor.ps1` / `doctor.sh` | Report whether the host has the tools a gate needs; non-zero when one is missing. |
-| `gate-x64.ps1` | x64 gate entry point on the Windows dev host: Windows Debug/Release by default, plus the four Linux rows when `-IncludeLinux` is passed; clean builds, one suite at a time, row assertions, canonical refresh only at the end. `-WhatIf` prints the plan. |
+| `gate-x64.ps1` | x64 gate entry point on the Windows dev host. `-Batch` is the fast ordinary gate (Windows Debug + Linux GCC Debug, canonical skipped); default is Windows Debug/Release; `-IncludeLinux` is the full six-row matrix. Clean builds, one suite at a time, row assertions. `-WhatIf` prints the plan. |
 | `gate-x64.sh` | Linux half of `gate-x64.ps1`, and the four-row x64 gate on a native Linux host; from a `/mnt` checkout it refreshes the ext4 mirror and re-executes there. `--plan` prints the plan. |
-| `gate-arm64.ps1` | ARM64 gate over SSH: fresh detached worktrees at one pushed SHA on the current Carnation pair `bitwhiz` (sanitize) and `bitsplit` (gcc/clang debug, gcc release); `-Site surprise` selects `bitsmack`/`bitscratch` on the separate Surprise network. Temporary builds, local logs/summary, automatic worktree cleanup. `-Mode single` runs all four on one host; `-PlanOnly` previews. See [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). |
+| `gate-arm64.ps1` | ARM64 gate over SSH. Routine default reuses persistent `~/repos/kr-arm64-routine` worktrees: `bitwhiz` runs `linux-sanitize --exclude-label extended`, `bitsplit` runs gcc/clang debug; `-Full` runs all four in fresh worktrees with full sanitize. `-Site surprise` selects `bitsmack`/`bitscratch`. `-Mode single` and `-PlanOnly` supported. See [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). |
 | `gate-windows.ps1` | Windows host gate: doctor, configure, build, test, row-count assertion. `-SkipCollect` leaves the canonical collection to the caller. |
-| `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller. |
-| `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`. |
+| `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller; `--exclude-label` filters CTest rows (with a matching `*-quick` row section); `--ccache` uses ccache when installed. |
+| `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`; `--exclude-label` selects the matching quick section. |
 | `release.ps1` / `release.sh` | Deterministic release archive, `SHA256SUMS` and install tree. Both fold installed/packed text to LF; the Linux script takes `--build-dir`/`--out-dir` so verification never fills `bin/`. |
 | `verify-release.ps1` / `verify-release.sh` | Build the archive twice, compare it byte for byte, then run it unpacked. Both snapshot canonical `bin/` and assert LF text assets; neither may change the collection. |
 | `parity.ps1` | Compiler byte-parity harness over the frozen corpus. |
@@ -25,14 +25,17 @@ toolchain collections.
 ## Family gate, pre-merge imports and CI
 
 The root scripts in the table above are the merged tree's gate entry points.
-`scripts/gate-x64.ps1` is the local x64 family gate (`-IncludeLinux` adds the
-four Linux rows; `scripts/gate-x64.sh` is its Linux half and the native Linux
-x64 entry point). There is **no remote CI** configured and no
+The ordinary x64 batch gate is `scripts/gate-x64.ps1 -Batch` (Windows Debug +
+Linux GCC Debug, canonical refresh skipped). `scripts/gate-x64.ps1 -IncludeLinux`
+is the nightly/milestone full six-row matrix; `scripts/gate-x64.sh` is its Linux
+half and the native Linux x64 entry point. There is **no remote CI** configured and no
 `check-family.ps1` in this tree or its history; every gate is a local run on
 the host named. The Q4 decision brief is
 [`docs/q4-family-gate-decision-brief.md`](../docs/q4-family-gate-decision-brief.md).
 ARM64 is a separate local gate: `scripts/gate-arm64.ps1` uses SSH to the
 `bitwhiz`/`bitsplit` Raspberry Pi builders at the current Carnation site;
+default routine mode uses persistent worktrees and excludes the `extended`
+label from `linux-sanitize`; `-Full` is the clean milestone matrix.
 `-Site surprise` selects the equivalent `bitsmack`/`bitscratch` pair on the
 separate Surprise network. Its procedure and host split are in
 [`docs/arm64-build-test.md`](../docs/arm64-build-test.md). The x64 gate does not
@@ -48,9 +51,10 @@ reviewed script or build document with its status and current replacement.
 ## x64 gate
 
 `scripts/gate-x64.ps1` is the x64 gate entry point on the Windows dev host (Developer
-PowerShell for VS 18, with WSL available). By default it runs **Windows Debug and
-Release only**, one suite at a time; `-IncludeLinux` adds the four Linux rows for the
-full six-row matrix:
+PowerShell for VS 18, with WSL available). The ordinary batch gate is `-Batch`:
+**Windows Debug + Linux GCC Debug only**, one suite at a time, with canonical
+refresh skipped. By default it runs Windows Debug and Release only; `-IncludeLinux`
+runs the full six-row nightly/milestone matrix:
 
 | Row | Preset | Runner |
 |---|---|---|
@@ -71,6 +75,9 @@ Rows never overlap in time.
 # plan, changes nothing. Exits non-zero when a real run would refuse preflight.
 pwsh -File scripts/gate-x64.ps1 -WhatIf
 
+# Fast batch gate: Windows Debug + Linux GCC Debug, no canonical refresh.
+pwsh -File scripts/gate-x64.ps1 -Batch
+
 # Windows Debug + Release at a clean committed tip; refreshes the Windows canonical
 # collections at the end. This is the default gate while the Linux matrix is deferred.
 pwsh -File scripts/gate-x64.ps1
@@ -89,6 +96,9 @@ bash scripts/gate-x64.sh
 
 # Plan only for the Linux half; from a /mnt checkout it predicts the mirror refresh.
 bash scripts/gate-x64.sh --plan
+
+# Native Linux fast batch row only (no canonical refresh).
+bash scripts/gate-x64.sh --batch
 ```
 
 Preconditions and order:

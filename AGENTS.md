@@ -29,20 +29,29 @@ the skipped count; configure the merged root for those rows.
 ## Cadence (`migration.md` §7.1a)
 
 - **Inner loop:** Windows x64 Debug only, the touched target and the touched rows.
-- **Batch gate:** Windows Debug + WSL Debug, full suites; Release at milestones. The
-  local x64 gate is `scripts/gate-x64.ps1` (`-IncludeLinux` adds the four Linux rows;
-  `scripts/gate-x64.sh` is its Linux half). There is no remote CI and no
-  `check-family.ps1` in this tree; every gate is a local run.
+- **Batch gate:** the ordinary push gate is `scripts/gate-x64.ps1 -Batch`
+  (Windows Debug + Linux GCC Debug, full suites, canonical refresh skipped; its
+  Linux half is `scripts/gate-x64.sh --batch`). Keep the full six-row matrix
+  `scripts/gate-x64.ps1 -IncludeLinux` for nightly/milestone gates and releases.
+  There is no remote CI and no `check-family.ps1` in this tree; every gate is a
+  local run.
 - The suite runs at the presets' `jobs: 8`; builds use `-j 30`; one build directory per
   agent.
 - **Linux builds run from the ext4 mirror** (`~/mirrors/<repo>`), never from `/mnt/c`.
 - **ARM64 gate:** the Raspberry Pi builders are driven by `scripts/gate-arm64.ps1`;
   the current Carnation pair is `bitwhiz` (sanitize) and `bitsplit`
-  (gcc-debug/clang-debug/gcc-release), with `-Site surprise` selecting the
-  equivalent `bitsmack`/`bitscratch` pair on the separate Surprise network. The
-  complete procedure, single-host fallback and evidence rules are in
-  [`docs/arm64-build-test.md`](docs/arm64-build-test.md). The x64 gate does not
-  include ARM64.
+  (gcc-debug/clang-debug), with `-Site surprise` selecting the equivalent
+  `bitsmack`/`bitscratch` pair on the separate Surprise network. Routine mode
+  reuses persistent `~/repos/kr-arm64-routine` worktrees (incremental build trees;
+  ccache is used when installed) and excludes the `extended` label from
+  `linux-sanitize`; `-Full` runs the full four-preset clean matrix in fresh
+  worktrees for nightly/milestone evidence. The complete procedure, single-host
+  fallback and evidence rules are in [`docs/arm64-build-test.md`](docs/arm64-build-test.md).
+  The x64 gate does not include ARM64.
+- **Extended tests:** `CMakeLists.txt` marks measured long rows with the `extended`
+  label. Routine ARM64 sanitize uses `gate-linux.sh --exclude-label extended` and
+  asserts the `[sanitize-quick]` / `[sanitize-quick-arm64]` counts; the full nightly
+  matrix and `gate-arm64.ps1 -Full` include every row.
 - **The default presets fill canonical collections** through the root `kr_bin` target:
   Release puts `krc`, `krld`, `kr32`, `kr216`, `kr232` in `<repo>/bin`; Debug puts
   them in `<repo>/bin/debug`. The clang and sanitizer check builds set

@@ -47,8 +47,11 @@ sequentially if the other host at that site is unavailable. The presets are
 arch-neutral, so no different preset is needed on ARM64.
 
 Each builder has a main checkout at `~/repos/kr` with an `origin` remote. Leave
-that checkout's branch and working tree alone. The gate creates a fresh
-detached worktree at the tested SHA and removes it after the run.
+that checkout's branch and working tree alone. Routine gates reuse one
+detached `~/repos/kr-arm64-routine` worktree per host at the tested SHA, so its
+ignored build trees stay incremental between runs. The gate enables ccache when
+it is installed on the host. `-Full` is the clean nightly/milestone gate and
+uses a fresh disposable worktree.
 
 Quick checks:
 
@@ -68,17 +71,21 @@ commit from GitHub; the runner fetches `origin` on each host. If a host cannot
 reach origin, copy the commit first (for example with a git bundle) and make
 it reachable in `~/repos/kr` before running.
 
-The previous cleaned-up directories `~/repos/kr-arm64-*` and
-`~/repos/kr-final-gate-*` are not part of the normal procedure. Do not create
-long-lived copies of the repository for ARM64 runs.
+The dedicated `~/repos/kr-arm64-routine` worktree is the normal reusable
+build tree. Other old `~/repos/kr-arm64-gate-*` / `~/repos/kr-final-gate-*`
+worktrees are not part of the normal procedure. Do not create ad-hoc long-lived
+copies of the repository for ARM64 runs.
 
 ## 2. Recommended: automated two-host gate
 
 From the repository root on the Windows dev host:
 
 ```powershell
-# Current Carnation pair (default).
+# Routine fast gate (default): persistent worktrees, sanitize excludes extended rows.
 pwsh -File scripts/gate-arm64.ps1 -Revision origin/main
+
+# Full clean nightly/milestone matrix: all four presets, full sanitize.
+pwsh -File scripts/gate-arm64.ps1 -Revision origin/main -Full
 
 # Surprise fallback pair; reach that network first.
 pwsh -File scripts/gate-arm64.ps1 -Site surprise -Revision origin/main
@@ -87,20 +94,24 @@ pwsh -File scripts/gate-arm64.ps1 -Site surprise -Revision origin/main
 The script:
 
 1. Fetches `origin` and resolves `-Revision` to a full 40-character commit SHA.
-2. Generates a temporary worktree name
-   `~/repos/kr-arm64-gate-<short-sha>-<UTC-stamp>-<pid>` on the Pis.
+2. Routine mode reuses `~/repos/kr-arm64-routine` on each Pi, resets it to the
+   tested SHA while keeping ignored build trees, and enables ccache when
+   installed. `-Full` instead generates a temporary
+   `~/repos/kr-arm64-gate-<short-sha>-<UTC-stamp>-<pid>` worktree.
 3. On the site's sanitizer host (**bitwhiz** at Carnation, **bitsmack** at
-   Surprise), creates the detached worktree and runs
+   Surprise), updates the worktree and runs
    `scripts/gate-linux.sh --preset linux-sanitize --no-collect --in-place`.
+   Routine mode adds `--exclude-label extended`; `-Full` runs the full suite.
 4. On the site's other host (**bitsplit** at Carnation, **bitscratch** at
    Surprise), creates its detached worktree and runs the same command
-   for `linux-gcc-debug`, `linux-clang-debug`, and `linux-gcc-release` in
-   that order.
+   for `linux-gcc-debug` and `linux-clang-debug` in that order. `-Full` adds
+   `linux-gcc-release`.
 5. Writes local logs to
    `build/gate-arm64/<short-sha>/<sanitizer-host>.log` and
    `<other-host>.log`, plus `summary.txt` in the same directory.
-6. Removes both remote worktrees (and their build trees) on exit, including
-   on failure, then reports PASS/FAIL.
+6. `-Full` removes both remote worktrees (and their build trees) on exit,
+   including on failure. Routine mode keeps its incremental worktrees, then
+   reports PASS/FAIL.
 
 The commit must be **pushed**: the selected Pis fetch from `origin` independently. The
 working tree on the dev host does not need to be clean to run the gate, but
@@ -116,13 +127,13 @@ pwsh -File scripts/gate-arm64.ps1 -PlanOnly -Revision origin/main
 pwsh -File scripts/gate-arm64.ps1 -PlanOnly -Site surprise -Revision origin/main
 
 # Single-host fallback: run all four presets sequentially on one Pi.
-pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitsplit
-pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitwhiz
-pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitscratch -Site surprise
-pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitsmack -Site surprise
+pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitsplit -Full
+pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitwhiz -Full
+pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitscratch -Site surprise -Full
+pwsh -File scripts/gate-arm64.ps1 -Mode single -SingleHost bitsmack -Site surprise -Full
 
 # Keep a failed worktree for remote inspection; remove it manually afterwards.
-pwsh -File scripts/gate-arm64.ps1 -Revision origin/main -KeepWorktrees
+pwsh -File scripts/gate-arm64.ps1 -Revision origin/main -Full -KeepWorktrees
 
 # Put evidence somewhere other than build/gate-arm64/<short-sha>.
 pwsh -File scripts/gate-arm64.ps1 -Revision origin/main -EvidenceDir build/gate-arm64/my-run
@@ -130,20 +141,21 @@ pwsh -File scripts/gate-arm64.ps1 -Revision origin/main -EvidenceDir build/gate-
 
 `-SkipFetch` skips the local fetch and resolves `-Revision` from already-known
 local objects. The Pis still fetch. Do not use `-KeepWorktrees` for normal runs;
-it exists only to debug a failing row. The runner does not delete old worktrees
-from interrupted runs automatically; inspect and remove them manually (Section
-4).
+it exists only to debug a failing `-Full` row. The runner does not delete old
+full-run worktrees from interrupted runs automatically; inspect and remove them
+manually (Section 4). Routine `~/repos/kr-arm64-routine` is intentionally kept.
 
 ### What PASS means
 
 Each host prints `ARM64-PRESET-RESULT ... status=PASS` for every expected
-preset. Within each preset, `scripts/gate-linux.sh` runs the doctor, configures
-from a clean build tree, builds, runs the full CTest preset, and runs
-`scripts/assert-rows.sh <preset>`. Row counts come from the `[arm64]` and
-`[sanitize-arm64]` sections of `scripts/row-counts.tsv` (currently
-1837 and 1835 rows respectively; always read the current file). A nonzero
-exit, a failed ctest row, a row-count mismatch, or a missing result line makes
-the run FAIL.
+preset. Within each preset, `scripts/gate-linux.sh` runs the doctor, configures,
+builds, runs the CTest preset, and runs `scripts/assert-rows.sh <preset>`. Row
+counts come from the `[arm64]`, `[sanitize-quick-arm64]` and (for `-Full`)
+`[sanitize-arm64]` sections of `scripts/row-counts.tsv`; always read the
+current file. Routine sanitize excludes the `extended` label (30 rows measured
+at >=60 s on the x64 sanitizer gate); the quick ARM64 section currently expects
+1805 rows. A nonzero exit, a failed ctest row, a row-count mismatch, or a
+missing result line makes the run FAIL.
 
 The ARM64 tables omit the three x64-only KR232 rendering rows
 (`krdbg_kr232_breakpoint_golden`, `krdbg_kr232_variables_golden`,
@@ -271,5 +283,7 @@ Remove old `~/repos/kr-arm64-*` / `~/repos/kr-final-gate-*` worktrees only with
   separate networks. The Surprise fallback is not reachable merely because the
   aliases exist; use it only from the Surprise network or a working route, and
   select it with `-Site surprise`.
-- Do not leave old worktrees or build directories on the Pis. The normal
-  runner deletes its own worktree; cleanup of interrupted runs is manual.
+- Do not leave old full-run worktrees or build directories on the Pis. `-Full`
+  deletes its own worktree; cleanup of interrupted full runs is manual. The
+  routine `~/repos/kr-arm64-routine` worktree and its ignored build trees are
+  intentionally persistent.

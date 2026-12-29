@@ -4,14 +4,21 @@
     Run the merged tree's ARM64 gate on the Raspberry Pi builders.
 
 .DESCRIPTION
-    Creates a fresh detached git worktree at one pushed SHA on each selected
-    host, runs the Linux presets through scripts/gate-linux.sh, writes the
-    per-host logs and a summary under build/gate-arm64/<short-sha>/, and
-    removes the remote worktrees (and their build trees) on exit.
+    Runs the Linux presets at one pushed SHA on each selected host through
+    scripts/gate-linux.sh and writes per-host logs and a summary under
+    build/gate-arm64/<short-sha>/.
+
+    Routine mode (default) uses a persistent `~/repos/kr-arm64-routine`
+    worktree on each host so ignored build trees stay incremental across runs,
+    and enables ccache when it is installed. It runs:
+      * bitwhiz:  linux-sanitize --exclude-label extended
+      * bitsplit: linux-gcc-debug, linux-clang-debug
+    -Full runs all four presets in fresh disposable worktrees and without the
+    extended-test exclusion, as the nightly/milestone clean ARM64 gate.
 
     Default (split) mode, Carnation site (the current location):
-      * bitwhiz:  linux-sanitize
-      * bitsplit: linux-gcc-debug, linux-clang-debug, linux-gcc-release
+      * bitwhiz:  sanitizer
+      * bitsplit: gcc/clang debug (+ gcc-release only with -Full)
 
     The Surprise, AZ site has the equivalent pair bitsmack/bitscratch on a
     separate network. Pass -Site surprise to select that pair with the same
@@ -19,14 +26,14 @@
     three presets. The two sites are not on the same network; a session may
     need to be at Surprise or otherwise have a route to that network.
 
-    -Mode single -SingleHost bitwhiz|bitsplit runs all four presets
-    sequentially on one host.
+    -Mode single -SingleHost bitwhiz|bitsplit runs the routine presets
+    sequentially on one host; -Mode single -Full runs all four.
 
     The hosts must be reachable through the SSH aliases `bitwhiz` and
     `bitsplit` (Carnation) or `bitsmack` and `bitscratch` (Surprise), and each
     must already have a `~/repos/kr` checkout with an `origin` remote. The
-    checkout's branch/working tree is left alone; every run uses a temporary
-    worktree. No remote CI is involved.
+    checkout's branch/working tree is left alone; every run uses a separate
+    worktree. Routine worktrees are reused; -Full creates a clean temporary one.
 
 .PARAMETER Revision
     Commit to test. Default origin/main (fetched locally unless -SkipFetch).
@@ -34,6 +41,11 @@
 
 .PARAMETER Mode
     split (default) for the two-host arrangement, single for one host.
+
+.PARAMETER Full
+    Run the full four-preset clean ARM64 matrix (fresh worktrees, full
+    sanitizer including the extended label). Without it the routine fast gate
+    reuses persistent worktrees and skips extended tests in linux-sanitize.
 
 .PARAMETER Site
     Physical site pair: carnation (default; bitwhiz/bitsplit) or surprise
@@ -81,7 +93,8 @@ param(
     [string]$EvidenceDir = '',
     [switch]$KeepWorktrees,
     [switch]$SkipFetch,
-    [switch]$PlanOnly
+    [switch]$PlanOnly,
+    [switch]$Full
 )
 
 $ErrorActionPreference = 'Stop'
@@ -121,9 +134,14 @@ if ([string]::IsNullOrWhiteSpace($EvidenceDir)) {
 
 $allPresets = @('linux-gcc-debug', 'linux-clang-debug', 'linux-gcc-release', 'linux-sanitize')
 if ($Mode -eq 'single') {
+    $presets = if ($Full) {
+        $allPresets
+    } else {
+        @('linux-gcc-debug', 'linux-clang-debug', 'linux-sanitize')
+    }
     $specs = @([pscustomobject]@{
         Host = $SingleHost
-        Presets = $allPresets
+        Presets = $presets
     })
 } else {
     if ($Site -eq 'surprise') {
@@ -133,20 +151,36 @@ if ($Mode -eq 'single') {
         $sanitizeHost = 'bitwhiz'
         $otherHost = 'bitsplit'
     }
-    $specs = @(
-        [pscustomobject]@{
-            Host = $sanitizeHost
-            Presets = @('linux-sanitize')
-        },
-        [pscustomobject]@{
-            Host = $otherHost
-            Presets = @('linux-gcc-debug', 'linux-clang-debug', 'linux-gcc-release')
-        }
-    )
+    if ($Full) {
+        $specs = @(
+            [pscustomobject]@{
+                Host = $sanitizeHost
+                Presets = @('linux-sanitize')
+            },
+            [pscustomobject]@{
+                Host = $otherHost
+                Presets = @('linux-gcc-debug', 'linux-clang-debug', 'linux-gcc-release')
+            }
+        )
+    } else {
+        $specs = @(
+            [pscustomobject]@{
+                Host = $sanitizeHost
+                Presets = @('linux-sanitize')
+            },
+            [pscustomobject]@{
+                Host = $otherHost
+                Presets = @('linux-gcc-debug', 'linux-clang-debug')
+            }
+        )
+    }
 }
 
-$workName = "kr-arm64-gate-$short-$runId"
-Write-Host "gate-arm64: revision $sha ($short), site $Site, mode $Mode, run $runId"
+$persistent = -not $Full
+$quickSanitize = if ($Full) { '0' } else { '1' }
+$workName = if ($persistent) { 'kr-arm64-routine' } else { "kr-arm64-gate-$short-$runId" }
+$profile = if ($Full) { 'full' } else { 'routine' }
+Write-Host "gate-arm64: revision $sha ($short), site $Site, mode $Mode, profile $profile, run $runId"
 foreach ($spec in $specs) {
     Write-Host "  $($spec.Host): $($spec.Presets -join ', ')  log=$(Join-Path $EvidenceDir "$($spec.Host).log")  worktree=~/repos/$workName"
 }
@@ -156,7 +190,7 @@ if ($PlanOnly) {
     exit 0
 }
 
-if ($KeepWorktrees) {
+if ($KeepWorktrees -and $Full) {
     Write-Host 'gate-arm64: -KeepWorktrees set; remote worktrees will remain for inspection'
 }
 
@@ -168,6 +202,8 @@ set -u
 main="$HOME/repos/kr"
 work="$HOME/repos/@@WORKNAME@@"
 cleanup_enabled=@@CLEANUP@@
+reuse_enabled=@@REUSE@@
+quick_sanitize=@@QUICK_SANITIZE@@
 created=0
 cleanup() {
     rc=$?
@@ -206,16 +242,26 @@ if ! git -C "$main" cat-file -e "@@SHA@@^{commit}" 2>/dev/null; then
     exit 2
 fi
 if [ -e "$work" ]; then
-    echo "gate-arm64: worktree path already exists: $work"
-    echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
-    exit 2
+    if [ "$reuse_enabled" != "1" ] || ! git -C "$work" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "gate-arm64: worktree path already exists: $work"
+        echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
+        exit 2
+    fi
+    echo "gate-arm64: reusing persistent worktree $work"
+    if ! git -C "$work" checkout --quiet --detach --force "@@SHA@@"; then
+        echo "gate-arm64: could not update persistent worktree $work"
+        echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
+        exit 2
+    fi
+    git -C "$work" clean -ffdq >/dev/null 2>&1 || true
+else
+    if ! git -C "$main" worktree add --detach "$work" "@@SHA@@" >/dev/null; then
+        echo "gate-arm64: could not create worktree $work"
+        echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
+        exit 2
+    fi
+    created=1
 fi
-if ! git -C "$main" worktree add --detach "$work" "@@SHA@@" >/dev/null; then
-    echo "gate-arm64: could not create worktree $work"
-    echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
-    exit 2
-fi
-created=1
 cd "$work" || {
     echo "gate-arm64: could not enter $work"
     echo "ARM64-HOST-EXIT host=@@HOST@@ code=2"
@@ -223,11 +269,27 @@ cd "$work" || {
 }
 echo "gate-arm64: worktree $work"
 
+ccache_arg=""
+if command -v ccache >/dev/null 2>&1; then
+    export CCACHE_DIR="$HOME/.cache/kr-ccache"
+    export CCACHE_BASEDIR="$HOME/repos"
+    export CCACHE_NOHASHDIR=1
+    mkdir -p "$CCACHE_DIR"
+    ccache_arg="--ccache"
+    echo "gate-arm64: ccache enabled at $CCACHE_DIR"
+else
+    echo "gate-arm64: ccache not installed; using the persistent build trees only"
+fi
+
 overall=0
 for preset in @@PRESETS@@; do
     echo "ARM64-PRESET-START host=@@HOST@@ preset=$preset sha=@@SHA@@"
     start=$(date +%s)
-    bash scripts/gate-linux.sh --preset "$preset" --no-collect --in-place
+    extra_arg=""
+    if [ "$preset" = "linux-sanitize" ] && [ "$quick_sanitize" = "1" ]; then
+        extra_arg="--exclude-label extended"
+    fi
+    bash scripts/gate-linux.sh --preset "$preset" --no-collect --in-place $extra_arg $ccache_arg
     rc=$?
     end=$(date +%s)
     elapsed=$((end - start))
@@ -240,7 +302,11 @@ for preset in @@PRESETS@@; do
 done
 
 if [ "$cleanup_enabled" = "0" ]; then
-    echo "gate-arm64: keeping worktree $work for inspection"
+    if [ "$reuse_enabled" = "1" ]; then
+        echo "gate-arm64: keeping persistent worktree $work"
+    else
+        echo "gate-arm64: keeping worktree $work for inspection"
+    fi
 else
     echo "gate-arm64: removing worktree $work"
 fi
@@ -253,10 +319,13 @@ exit "$overall"
 
 $jobs = @()
 foreach ($spec in $specs) {
-    $cleanup = if ($KeepWorktrees) { '0' } else { '1' }
+    $cleanup = if ($persistent -or $KeepWorktrees) { '0' } else { '1' }
+    $reuse = if ($persistent) { '1' } else { '0' }
     $remote = ($remoteTemplate.
         Replace('@@WORKNAME@@', $workName).
         Replace('@@CLEANUP@@', $cleanup).
+        Replace('@@REUSE@@', $reuse).
+        Replace('@@QUICK_SANITIZE@@', $quickSanitize).
         Replace('@@HOST@@', $spec.Host).
         Replace('@@SHA@@', $sha).
         Replace('@@PRESETS@@', ($spec.Presets -join ' '))) -replace "`r`n", "`n" -replace "`r", "`n"
@@ -295,6 +364,7 @@ $summary.Add("ARM64 gate summary")
 $summary.Add("Revision: $sha")
 $summary.Add("Site: $Site")
 $summary.Add("Mode: $Mode")
+$summary.Add("Profile: $profile")
 $summary.Add("Run: $runId")
 $summary.Add("Evidence: $EvidenceDir")
 $summary.Add("")
@@ -337,7 +407,10 @@ foreach ($entry in $jobs) {
     }
     $summary.Add("  log: $log")
 }
-if ($KeepWorktrees) {
+if ($persistent) {
+    $summary.Add("")
+    $summary.Add("Persistent routine worktree: ~/repos/$workName on each host (ignored build trees are retained; next routine run reuses it)")
+} elseif ($KeepWorktrees) {
     $summary.Add("")
     $summary.Add("Remote worktree kept: ~/repos/$workName on each host (remove manually after inspection)")
 }

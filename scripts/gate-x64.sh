@@ -8,7 +8,7 @@
 # (see docs/arm64-build-test.md); no ARM64 step runs here.
 #
 # Usage: scripts/gate-x64.sh [--plan] [--revision SHA] [--skip-canonical]
-#                            [--stop-running] [--log-dir DIR]
+#                            [--stop-running] [--log-dir DIR] [--batch]
 #
 # --plan prints every action and changes nothing; it exits non-zero when a real
 # run would refuse before the first build. --revision asserts HEAD is that
@@ -32,6 +32,7 @@ REVISION=""
 SKIP_CANONICAL=0
 STOP_RUNNING=0
 LOG_DIR=""
+BATCH=0
 ORIGINAL_ARGS=("$@")
 
 usage() {
@@ -48,6 +49,7 @@ while [ $# -gt 0 ]; do
             ;;
         --revision=*) REVISION="${1#--revision=}" ;;
         --skip-canonical) SKIP_CANONICAL=1 ;;
+        --batch) BATCH=1 ;;
         --stop-running) STOP_RUNNING=1 ;;
         --log-dir)
             shift
@@ -61,7 +63,12 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-PRESETS="linux-gcc-debug linux-clang-debug linux-sanitize linux-gcc-release"
+if [ "$BATCH" = "1" ]; then
+    PRESETS="linux-gcc-debug"
+    SKIP_CANONICAL=1
+else
+    PRESETS="linux-gcc-debug linux-clang-debug linux-sanitize linux-gcc-release"
+fi
 SOURCE_IS_MNT=0
 case "$ROOT" in
     /mnt/*) SOURCE_IS_MNT=1 ;;

@@ -528,7 +528,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DBUILT=${KR232_FIXTURE_DIR}
                     -DWORK=${PROJECT_BINARY_DIR}/fixture-drift
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232FixtureDrift.cmake)
-        set_tests_properties(kr232_fixture_drift PROPERTIES LABELS "integration")
+set_tests_properties(kr232_fixture_drift PROPERTIES LABELS "integration;extended")
 
         add_test(NAME kr232_kernel_packages
             COMMAND ${CMAKE_COMMAND}

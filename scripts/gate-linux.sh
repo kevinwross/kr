@@ -3,6 +3,7 @@
 #
 # Usage: scripts/gate-linux.sh [--preset <name>]... [--skip-tests] [--sanitize]
 #                             [--no-collect] [--in-place]
+#                             [--exclude-label <label>] [--ccache]
 #
 # Default: linux-gcc-debug (the batch-gate Linux row). A batch gate runs Windows
 # Debug and this row; a milestone gate adds linux-gcc-release and linux-sanitize.
@@ -59,6 +60,8 @@ PRESETS="linux-gcc-debug"
 SKIP_TESTS=0
 SKIP_DOCTOR=0
 NO_COLLECT=0
+EXCLUDE_LABEL=""
+USE_CCACHE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --preset) shift; PRESETS="${1:-}";;
@@ -68,6 +71,16 @@ while [ $# -gt 0 ]; do
         --sanitize) PRESETS="$PRESETS linux-sanitize";;
         --no-collect) NO_COLLECT=1;;
         --in-place) ;;
+        --exclude-label)
+            shift
+            EXCLUDE_LABEL="${1:-}"
+            [ -n "$EXCLUDE_LABEL" ] || {
+                echo "gate-linux: --exclude-label needs a value" >&2
+                exit 2
+            }
+            ;;
+        --exclude-label=*) EXCLUDE_LABEL="${1#--exclude-label=}" ;;
+        --ccache) USE_CCACHE=1 ;;
         *) echo "gate-linux: unknown option '$1'" >&2; exit 2;;
     esac
     shift
@@ -83,13 +96,19 @@ fi
 FAILED=0
 for preset in $PRESETS; do
     echo "== preset $preset"
+    if [ "$USE_CCACHE" = "1" ] && ! command -v ccache >/dev/null 2>&1; then
+        echo "gate-linux: --ccache requested but ccache is not on PATH" >&2
+        FAILED=1
+        continue
+    fi
+    set -- --preset "$preset"
     if [ "$NO_COLLECT" = "1" ]; then
-        if ! cmake --preset "$preset" -DKR_BIN_COLLECT=OFF >&2; then
-            echo "gate-linux: configure failed for $preset" >&2
-            FAILED=1
-            continue
-        fi
-    elif ! cmake --preset "$preset" >&2; then
+        set -- "$@" -DKR_BIN_COLLECT=OFF
+    fi
+    if [ "$USE_CCACHE" = "1" ]; then
+        set -- "$@" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    fi
+    if ! cmake "$@" >&2; then
         echo "gate-linux: configure failed for $preset" >&2
         FAILED=1
         continue
@@ -129,15 +148,28 @@ for preset in $PRESETS; do
         fi
     fi
     if [ "$SKIP_TESTS" = "0" ]; then
-        if ! ctest --preset "$preset"; then
-            echo "gate-linux: tests failed for $preset" >&2
-            FAILED=1
-            continue
-        fi
-        if ! sh "$ROOT/scripts/assert-rows.sh" "$preset"; then
-            echo "gate-linux: row counts differ from scripts/row-counts.tsv" >&2
-            FAILED=1
-            continue
+        if [ -n "$EXCLUDE_LABEL" ]; then
+            if ! ctest --preset "$preset" -LE "$EXCLUDE_LABEL"; then
+                echo "gate-linux: tests failed for $preset" >&2
+                FAILED=1
+                continue
+            fi
+            if ! sh "$ROOT/scripts/assert-rows.sh" "$preset" --exclude-label "$EXCLUDE_LABEL"; then
+                echo "gate-linux: row counts differ from scripts/row-counts.tsv (quick section)" >&2
+                FAILED=1
+                continue
+            fi
+        else
+            if ! ctest --preset "$preset"; then
+                echo "gate-linux: tests failed for $preset" >&2
+                FAILED=1
+                continue
+            fi
+            if ! sh "$ROOT/scripts/assert-rows.sh" "$preset"; then
+                echo "gate-linux: row counts differ from scripts/row-counts.tsv" >&2
+                FAILED=1
+                continue
+            fi
         fi
     fi
     echo "gate-linux: $preset PASS"

@@ -1,15 +1,36 @@
 #!/bin/sh
 # Asserts the suite's row counts against scripts/row-counts.tsv.
 #
-#   assert-rows.sh <preset>
+#   assert-rows.sh <preset> [--exclude-label <label>]
 #
 # Prints the table and exits non-zero on the first mismatch. The gates call it
 # after a passing ctest run, so a row that disappeared without the table being
 # updated fails the gate instead of making the suite greener. A preset with
-# "sanitize" in its name uses the [sanitize] section.
+# "sanitize" in its name uses the [sanitize] section. With --exclude-label the
+# matching *-quick section is used (sanitize-quick or sanitize-quick-arm64).
 set -eu
 
-preset="${1:?usage: assert-rows.sh <preset>}"
+preset="${1:?usage: assert-rows.sh <preset> [--exclude-label <label>]}"
+shift
+exclude_label=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --exclude-label)
+            shift
+            exclude_label="${1:-}"
+            [ -n "$exclude_label" ] || {
+                echo "assert-rows: --exclude-label needs a value" >&2
+                exit 2
+            }
+            ;;
+        --exclude-label=*) exclude_label="${1#--exclude-label=}" ;;
+        *)
+            echo "assert-rows: unknown option '$1'" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 root="$(cd "$(dirname "$0")/.." && pwd)"
 table="$root/scripts/row-counts.tsv"
 
@@ -17,6 +38,9 @@ case "$preset" in
     *sanitize*) section="sanitize" ;;
     *) section="default" ;;
 esac
+if [ -n "$exclude_label" ]; then
+    section="$section-quick"
+fi
 # Linux x64 has one Linux-only SDL row, so its own default section takes
 # precedence. The ARM64 suite omits the two x64-only path/font goldens; its
 # table is the same except for those rows. A missing arch section falls back
@@ -40,7 +64,11 @@ case "$machine" in
         ;;
 esac
 
-rows="$(ctest --preset "$preset" -N 2>/dev/null | sed -n 's/^ *Test *#[0-9][0-9]*: //p' | sed 's/ \.*$//')"
+if [ -n "$exclude_label" ]; then
+    rows="$(ctest --preset "$preset" -LE "$exclude_label" -N 2>/dev/null | sed -n 's/^ *Test *#[0-9][0-9]*: //p' | sed 's/ \.*$//')"
+else
+    rows="$(ctest --preset "$preset" -N 2>/dev/null | sed -n 's/^ *Test *#[0-9][0-9]*: //p' | sed 's/ \.*$//')"
+fi
 total="$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')"
 
 entries="$(awk -v section="[$section]" '
