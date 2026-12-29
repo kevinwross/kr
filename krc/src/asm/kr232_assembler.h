@@ -24,6 +24,9 @@ struct DebugLine {
     std::string file;
     // The `Program` section index this instruction belongs to.
     std::uint32_t section = 0;
+    // False for exception-cleanup code attributed to a source line only for
+    // stack display; line breakpoints ignore such a row.
+    bool breakable = true;
 };
 
 struct AssembledProgram {

@@ -2234,6 +2234,7 @@ std::unique_ptr<AstNode> Parser::parse_compound_statement() {
             }
         }
     }
+    body->end_location = peek().location;
     expect("}", "to close compound statement");
     local_scopes_.pop_back();
     return body;

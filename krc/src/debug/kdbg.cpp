@@ -53,7 +53,7 @@ enum class Record : std::uint16_t {
     VariableIndirect = 19,
 };
 
-constexpr std::uint16_t kSupportedMinor = 2;
+constexpr std::uint16_t kSupportedMinor = 3;
 
 std::uint32_t crc32(std::span<const std::uint8_t> data) {
     std::uint32_t crc = 0xFFFFFFFFu;
@@ -284,6 +284,9 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
         record(payloads[0], Record::Source, data);
     }
     const bool wide = image.pointer_width == 8;
+    const bool line_flags = std::any_of(
+        image.lines.begin(), image.lines.end(),
+        [](const KdbgLine& line) { return !line.breakable; });
     for (const auto& line : image.lines) {
         std::vector<std::uint8_t> data;
         if (wide) {
@@ -294,6 +297,9 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
         put_u32(data, line.source);
         put_u32(data, line.line);
         put_u32(data, line.column);
+        if (line_flags) {
+            put_u32(data, line.breakable ? 0u : 1u);
+        }
         record(payloads[1], wide ? Record::Line64 : Record::Line, data);
     }
     for (const auto& function : image.functions) {
@@ -466,10 +472,13 @@ std::vector<std::uint8_t> encode_kdbg(const KdbgImage& image) {
     // left the default; an older reader then skips the unknown tag (or reports
     // "newer KDBG" when it requires a record it does not implement) rather than
     // misreading it.
-    const std::uint16_t payload_minor =
-        image.indirect_variables.empty()
-            ? image.minor_version
-            : std::max<std::uint16_t>(image.minor_version, 2);
+    std::uint16_t payload_minor = image.minor_version;
+    if (!image.indirect_variables.empty()) {
+        payload_minor = std::max<std::uint16_t>(payload_minor, 2);
+    }
+    if (line_flags) {
+        payload_minor = std::max<std::uint16_t>(payload_minor, 3);
+    }
     set_u16(output, 6, payload_minor);
     set_u32(output, 8, kHeaderSize);
     set_u32(output, 12, 0);
@@ -591,14 +600,28 @@ bool decode_kdbg(std::span<const std::uint8_t> data, KdbgImage& image, std::stri
                 break;
             case Record::Line:
                 if (payload.size() >= 16) {
-                    image.lines.push_back({read_u32(payload, 0), read_u32(payload, 4),
-                                           read_u32(payload, 8), read_u32(payload, 12)});
+                    KdbgLine line;
+                    line.address = read_u32(payload, 0);
+                    line.source = read_u32(payload, 4);
+                    line.line = read_u32(payload, 8);
+                    line.column = read_u32(payload, 12);
+                    if (payload.size() >= 20) {
+                        line.breakable = (read_u32(payload, 16) & 1u) == 0;
+                    }
+                    image.lines.push_back(std::move(line));
                 }
                 break;
             case Record::Line64:
                 if (payload.size() >= 20) {
-                    image.lines.push_back({read_u64(payload, 0), read_u32(payload, 8),
-                                           read_u32(payload, 12), read_u32(payload, 16)});
+                    KdbgLine line;
+                    line.address = read_u64(payload, 0);
+                    line.source = read_u32(payload, 8);
+                    line.line = read_u32(payload, 12);
+                    line.column = read_u32(payload, 16);
+                    if (payload.size() >= 24) {
+                        line.breakable = (read_u32(payload, 20) & 1u) == 0;
+                    }
+                    image.lines.push_back(std::move(line));
                 }
                 break;
             case Record::Function:
@@ -849,7 +872,11 @@ std::string dump_kdbg_text(const KdbgImage& image) {
     // never printed, so nothing could assert that a source line maps to an address.
     for (const auto& line : image.lines) {
         out << "line 0x" << std::hex << line.address << std::dec << " source="
-            << line.source << " line=" << line.line << " column=" << line.column << '\n';
+            << line.source << " line=" << line.line << " column=" << line.column;
+        if (!line.breakable) {
+            out << " breakable=0";
+        }
+        out << '\n';
     }
     for (const auto& function : image.functions) {
         out << "function " << function.name << " 0x" << std::hex << function.start

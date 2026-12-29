@@ -722,6 +722,29 @@ KRDBG_TEST(session_line_breakpoint_arms_every_cloned_location) {
     CHECK_EQ(raw->pc(), 0x1028U);
 }
 
+KRDBG_TEST(session_line_breakpoint_skips_non_breakable_cleanup_records) {
+    auto target = std::make_unique<FakeTarget>();
+    krdbg::DebugInfo info = krdbg::make_fake_debug_info();
+    // An earlier record for the same line in main comes from an exception-cleanup
+    // copy. It remains source information but must not become the breakpoint.
+    info.lines.insert(info.lines.begin(),
+                      krdbg::LineInfo{0x1000, 1, 6, 0, false});
+    const std::unique_ptr<DebugSession> session = std::make_unique<DebugSession>(
+        std::move(target), std::optional<krdbg::DebugInfo>{info},
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
+    const BreakpointId id = session->add_line_breakpoint("main.c", 6);
+    CHECK(id != krdbg::kInvalidBreakpoint);
+    const std::vector<krdbg::BreakpointView> breakpoints = session->breakpoints();
+    CHECK_EQ(breakpoints.size(), 1U);
+    if (!breakpoints.empty()) {
+        CHECK_EQ(breakpoints.front().address, 0x1008U);
+        CHECK_EQ(breakpoints.front().addresses.size(), 1U);
+        if (!breakpoints.front().addresses.empty()) {
+            CHECK_EQ(breakpoints.front().addresses[0], 0x1008U);
+        }
+    }
+}
+
 KRDBG_TEST(session_call_stack_and_frame_selection) {
     Scene scene;
     CHECK(scene.target_->set_pc(0x1008));

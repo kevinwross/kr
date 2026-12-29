@@ -171,6 +171,7 @@ std::unique_ptr<AstNode> clone_ast(const AstNode& node) {
         pending.pop_back();
         current.target->kind = current.source->kind;
         current.target->location = current.source->location;
+        current.target->end_location = current.source->end_location;
         current.target->text = current.source->text;
         current.target->labels = current.source->labels;
         current.target->children.resize(current.source->children.size());

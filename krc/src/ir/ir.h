@@ -213,6 +213,9 @@ struct DebugLocation {
     std::string file;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    // False for compiler-synthesized exception cleanup: the row remains source
+    // information for stack views, but it is not a statement breakpoint site.
+    bool breakable = true;
 
     [[nodiscard]] bool valid() const { return !file.empty() && line != 0; }
 };
@@ -480,6 +483,10 @@ public:
 
     void set_insert_point(BasicBlock* block);
     void set_debug_location(DebugLocation location);
+    [[nodiscard]] bool debug_breakable() const { return current_debug_.breakable; }
+    void set_debug_breakable(bool breakable) {
+        current_debug_.breakable = breakable;
+    }
     void reset_value_names();
     [[nodiscard]] BasicBlock* insert_block() const { return block_; }
 

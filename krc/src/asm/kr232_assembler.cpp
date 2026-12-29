@@ -233,6 +233,7 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     // number, which is the source line for an assembly input.
     std::uint32_t debug_line = 0;
     bool debug_line_seen = false;
+    bool debug_line_breakable = true;
 
     std::size_t line_number = 0;
     // One line record for the instruction at `offset`. A directive in force names
@@ -249,7 +250,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                                       : static_cast<std::uint32_t>(line_number),
                       debug_line_seen ? current_source : 1u,
                       std::string(file_name),
-                      current_section});
+                      current_section,
+                      debug_line_seen ? debug_line_breakable : true});
     };
     std::size_t cursor = 0;
     while (cursor <= source.size()) {
@@ -386,10 +388,14 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                 debug_line = static_cast<std::uint32_t>(
                     std::strtoul(rest.c_str(), nullptr, 10));
                 current_source = 1;
+                debug_line_breakable = true;
             } else {
                 const std::string path = rest.substr(0, space);
-                debug_line = static_cast<std::uint32_t>(std::strtoul(
-                    trim(rest.substr(space + 1)).c_str(), nullptr, 10));
+                std::istringstream spec(trim(rest.substr(space + 1)));
+                spec >> debug_line;
+                int breakable = 1;
+                spec >> breakable;
+                debug_line_breakable = breakable != 0;
                 if (path.empty() || path == file_name) {
                     current_source = 1;
                 } else {
@@ -913,7 +919,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     for (std::size_t i = 0; i < out.lines.size(); ++i) {
         const DebugLine& line = out.lines[i];
         emit("L " + label_prefix + std::to_string(i) + " " +
-             std::to_string(line.source) + " " + std::to_string(line.line) + " 0");
+             std::to_string(line.source) + " " + std::to_string(line.line) +
+             " 0 " + (line.breakable ? "1" : "0"));
     }
     // Bridge label names are per-object: the linker resolves every label through
     // one name-keyed map where the first definition wins, so two translation

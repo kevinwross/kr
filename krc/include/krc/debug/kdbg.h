@@ -29,6 +29,9 @@ struct KdbgLine {
     std::uint32_t source = 0;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    // v1.3: false for compiler-synthesized exception cleanup. Such a row still
+    // maps addresses to source for stack display, but is not a breakpoint site.
+    bool breakable = true;
 };
 
 struct KdbgFunction {

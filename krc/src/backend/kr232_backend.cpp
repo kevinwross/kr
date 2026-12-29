@@ -4217,11 +4217,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         out << ".L" << name << ".begin:\n";
         std::string current_debug_file;
         std::uint32_t current_debug_line = 0;
+        bool current_debug_breakable = true;
         if (function->definition.valid()) {
             current_debug_file = function->definition.file;
             current_debug_line = function->definition.line;
+            current_debug_breakable = function->definition.breakable;
             out << ".debug_line " << current_debug_file << " "
-                << current_debug_line << "\n";
+                << current_debug_line;
+            if (!current_debug_breakable) {
+                out << " 0";
+            }
+            out << "\n";
         } else {
             // A synthesized function may have no definition location. Its prologue
             // has no source line, so say so explicitly instead of letting the
@@ -5707,11 +5713,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 // header, not to the translation unit the assembly is named for.
                 if (instruction->debug.valid() &&
                     (instruction->debug.line != current_debug_line ||
-                     instruction->debug.file != current_debug_file)) {
+                     instruction->debug.file != current_debug_file ||
+                     instruction->debug.breakable != current_debug_breakable)) {
                     current_debug_file = instruction->debug.file;
                     current_debug_line = instruction->debug.line;
+                    current_debug_breakable = instruction->debug.breakable;
                     out << ".debug_line " << current_debug_file << " "
-                        << current_debug_line << "\n";
+                        << current_debug_line;
+                    if (!current_debug_breakable) {
+                        out << " 0";
+                    }
+                    out << "\n";
                 }
                 const auto operand = [&](std::size_t index, unsigned reg) {
                     materialize(index < instruction->operands.size()

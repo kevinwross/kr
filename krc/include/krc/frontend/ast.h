@@ -86,6 +86,9 @@ enum class AstKind {
 struct AstNode {
     AstKind kind = AstKind::NullStatement;
     SourceLocation location;
+    // Closing delimiter for hosts whose end is a real source position (the `}`
+    // of a compound statement). Other node kinds leave it invalid.
+    SourceLocation end_location;
     std::string text;
     std::vector<std::string> labels;
     std::vector<std::unique_ptr<AstNode>> children;

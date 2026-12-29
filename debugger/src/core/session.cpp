@@ -272,7 +272,8 @@ struct DebugSession::Impl {
         bool seen_functionless = false;
         for (const LineInfo& line : debug.lines) {
             if (line.source != source->id ||
-                line.line != static_cast<std::uint32_t>(breakpoint.line)) {
+                line.line != static_cast<std::uint32_t>(breakpoint.line) ||
+                !line.breakable) {
                 continue;
             }
             const FunctionInfo* function =

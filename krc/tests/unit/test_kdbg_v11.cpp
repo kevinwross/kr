@@ -262,7 +262,7 @@ TEST_CASE("A v1 reader skips a v1.1 payload without an error") {
 
 TEST_CASE("A newer minor is reported rather than guessed") {
     krc::debug::KdbgImage image;
-    image.minor_version = 3;
+    image.minor_version = 4;
     const auto bytes = krc::debug::encode_kdbg(image);
     krc::debug::KdbgImage decoded;
     std::string error;

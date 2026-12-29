@@ -131,7 +131,9 @@ TEST_CASE("kr232 .debug_line drives L records and 0 suppresses them") {
         ".debug_line 0\n"
         "  ld r2, #3\n"
         ".debug_line other.cpp 42\n"
-        "  ld r2, #4\n";
+        "  ld r2, #4\n"
+        ".debug_line other.cpp 43 0\n"
+        "  ld r2, #5\n";
     krc::toolchain::Options options;
     options.target = krc::toolchain::Target::Kr232;
     options.source_name = "fixture.s";
@@ -144,20 +146,31 @@ TEST_CASE("kr232 .debug_line drives L records and 0 suppresses them") {
     REQUIRE_MESSAGE(linked.ok, linked.error);
     const krc::debug::KdbgImage image = decode(linked.image);
 
-    // Three records: statement 1 falls back to its assembly line, statement 2
-    // takes line 7, the `.debug_line 0` statement has no record, and the fourth
-    // names the other file's line 42.
-    REQUIRE_EQ(image.lines.size(), static_cast<std::size_t>(3));
+    // Four records: statement 1 falls back to its assembly line, statement 2
+    // takes line 7, the `.debug_line 0` statement has no record, and the last
+    // two name the other file's line 42 (normal) and line 43 (cleanup).
+    REQUIRE_EQ(image.lines.size(), static_cast<std::size_t>(4));
+    CHECK_EQ(image.minor_version, 3);
     bool saw_line_7 = false;
     bool saw_line_42 = false;
     bool saw_line_6 = false;
+    bool saw_breakable_42 = false;
+    bool saw_cleanup_43 = false;
     for (const auto& record : image.lines) {
         saw_line_7 = saw_line_7 || record.line == 7;
         saw_line_42 = saw_line_42 || record.line == 42;
         saw_line_6 = saw_line_6 || record.line == 6;
+        if (record.line == 42) {
+            saw_breakable_42 = record.breakable;
+        }
+        if (record.line == 43) {
+            saw_cleanup_43 = !record.breakable;
+        }
     }
     CHECK(saw_line_7);
     CHECK(saw_line_42);
+    CHECK(saw_breakable_42);
+    CHECK(saw_cleanup_43);
     // The suppressed instruction sat between other.cpp's line-42 statement and
     // main's `ld r2, #1`; no assembly line 6 may leak into the table.
     CHECK_FALSE(saw_line_6);
@@ -734,4 +747,85 @@ TEST_CASE("kr232 records a by-value aggregate parameter as an indirect variable"
     // pointer, not the record bytes.
     const krc::debug::KdbgVariable* direct = find_variable(image, "sum_vec", "v");
     CHECK(direct == nullptr);
+}
+
+TEST_CASE("kr232 keeps the closing-brace cleanup entry") {
+    const std::string_view text =
+        "void may_throw() {}\n"                // 1
+        "volatile int sink;\n"                 // 2
+        "struct Track {\n"                     // 3
+        "    int value;\n"                     // 4
+        "    Track() : value(42) {}\n"         // 5
+        "    ~Track() { sink = value; }\n"     // 6
+        "};\n"                                 // 7
+        "int main() {\n"                       // 8
+        "    {\n"                              // 9
+        "        Track t;\n"                   // 10
+        "        may_throw();\n"               // 11
+        "    }\n"                              // 12
+        "    return 0;\n"                      // 13
+        "}\n";                                 // 14
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr232;
+    options.cxx = true;
+    options.optimize = 0;
+    // Keep the linked-image assertion independent of the EH runtime; the
+    // exceptions-enabled assembly below checks the cleanup directives.
+    options.exceptions = false;
+    const auto built =
+        krc::toolchain::build(one_unit("cleanup.cpp", text), options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    std::uint32_t source_id = 0;
+    for (const auto& source : image.sources) {
+        if (source.path.find("cleanup.cpp") != std::string::npos) {
+            source_id = source.id;
+            break;
+        }
+    }
+    REQUIRE(source_id != 0);
+    bool closing_brace_breakable = false;
+    bool return_breakable = false;
+    for (const auto& line : image.lines) {
+        if (line.source != source_id) {
+            continue;
+        }
+        if (line.line == 12 && line.breakable) {
+            closing_brace_breakable = true;
+        }
+        if (line.line == 13 && line.breakable) {
+            return_breakable = true;
+        }
+    }
+    CHECK(closing_brace_breakable);
+    CHECK(return_breakable);
+}
+
+TEST_CASE("kr232 marks exception-cleanup debug-line directives non-breakable") {
+    const std::string_view text =
+        "void may_throw() {}\n"                // 1
+        "volatile int sink;\n"                 // 2
+        "struct Track {\n"                     // 3
+        "    int value;\n"                     // 4
+        "    Track() : value(42) {}\n"         // 5
+        "    ~Track() { sink = value; }\n"     // 6
+        "};\n"                                 // 7
+        "int main() {\n"                       // 8
+        "    {\n"                              // 9
+        "        Track t;\n"                   // 10
+        "        may_throw();\n"               // 11
+        "    }\n"                              // 12
+        "    return 0;\n"                      // 13
+        "}\n";                                 // 14
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr232;
+    options.cxx = true;
+    options.optimize = 0;
+    const auto compiled = krc::toolchain::compile(source("cleanup.cpp", text), options);
+    REQUIRE_MESSAGE(compiled.ok, compiled.error);
+    const std::string_view assembly = compiled.assembly;
+    CHECK(assembly.find("cleanup.cpp 12\n") != std::string_view::npos);
+    CHECK(assembly.find("cleanup.cpp 13\n") != std::string_view::npos);
+    CHECK(assembly.find("cleanup.cpp 13 0\n") != std::string_view::npos);
 }

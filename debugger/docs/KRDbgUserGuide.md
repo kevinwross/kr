@@ -136,6 +136,13 @@ counts and log points are not supported** anywhere; DAP reports those unverified
 Address breakpoints are UI-only (`--break-line` is the only CLI breakpoint;
 `--break <addr>` is a `vm` option `dbg` ignores).
 
+Line breakpoints use normal statement/cleanup entries, not compiler-synthesized
+exception-cleanup copies. A `return` line with local destructors stops at the
+normal return cleanup entry before the destructors run; a closing `}` with
+scope-local destructors stops at the normal scope-exit cleanup entry on that
+brace line. Locals are still live at both stops. Exception-unwinding cleanup
+rows remain available as source information for stack display.
+
 RUN TO LINE on a line with no executable address does not run the instruction
 guard: the program stays where it is and the status line reports `not resolved:
 no executable address for <file>:<line>`. A temporary breakpoint is never left

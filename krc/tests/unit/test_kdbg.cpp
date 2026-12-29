@@ -109,6 +109,38 @@ TEST_CASE("KDBG round-trips sources, functions, variables, and types") {
     CHECK(json.find("\"Pair\"") != std::string::npos);
 }
 
+TEST_CASE("KDBG v1.3 carries non-breakable line flags") {
+    krc::debug::KdbgImage image;
+    image.sources.push_back({0, "cleanup.cpp"});
+    image.lines.push_back({0x1000, 0, 13, 0, false});
+    image.lines.push_back({0x1004, 0, 11, 0, true});
+    const auto bytes = krc::debug::encode_kdbg(image);
+
+    krc::debug::KdbgImage decoded;
+    std::string error;
+    REQUIRE_MESSAGE(krc::debug::decode_kdbg(bytes, decoded, error), error);
+    CHECK_EQ(decoded.minor_version, 3);
+    REQUIRE_EQ(decoded.lines.size(), static_cast<std::size_t>(2));
+    CHECK_FALSE(decoded.lines[0].breakable);
+    CHECK(decoded.lines[1].breakable);
+    const auto text = krc::debug::dump_kdbg_text(decoded);
+    CHECK(text.find("line 0x1000 source=0 line=13 column=0 breakable=0") !=
+          std::string::npos);
+    CHECK(text.find("line 0x1004 source=0 line=11 column=0\n") !=
+          std::string::npos);
+
+    krc::debug::KdbgImage plain;
+    plain.sources.push_back({0, "plain.cpp"});
+    plain.lines.push_back({0x2000, 0, 7, 0});
+    const auto plain_bytes = krc::debug::encode_kdbg(plain);
+    krc::debug::KdbgImage plain_decoded;
+    REQUIRE_MESSAGE(
+        krc::debug::decode_kdbg(plain_bytes, plain_decoded, error), error);
+    CHECK_EQ(plain_decoded.minor_version, 1);
+    REQUIRE_EQ(plain_decoded.lines.size(), static_cast<std::size_t>(1));
+    CHECK(plain_decoded.lines[0].breakable);
+}
+
 TEST_CASE("KDBG rejects a corrupted checksum") {
     krc::debug::KdbgImage image;
     image.sources.push_back({0, "hello.c"});

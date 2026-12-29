@@ -166,6 +166,7 @@ void translate(const krc::debug::KdbgImage& image, DebugInfo& out) {
         info.source = line.source;
         info.line = line.line;
         info.function = function_at(out, line.address);
+        info.breakable = line.breakable;
         out.lines.push_back(info);
     }
     std::stable_sort(out.lines.begin(), out.lines.end(),

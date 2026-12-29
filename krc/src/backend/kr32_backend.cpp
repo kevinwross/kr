@@ -2910,7 +2910,8 @@ void Kr32Backend::add_debug_line(const std::string& label,
     }
     debug_info_ += "L " + label + " " + std::to_string(source->second) + " " +
                    std::to_string(location.line) + " " +
-                   std::to_string(location.column) + std::string(1, '\0');
+                   std::to_string(location.column) +
+                   (location.breakable ? " 1" : " 0") + std::string(1, '\0');
 }
 
 void Kr32Backend::emit_function(std::string& out, const ir::Function& function,

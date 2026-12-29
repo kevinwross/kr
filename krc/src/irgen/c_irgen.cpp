@@ -2290,6 +2290,19 @@ void CIRGen::emit_compound(const frontend::AstNode& compound) {
     if (builder_.insert_block()->terminated()) {
         local_cleanups_.resize(mark);
     } else {
+        // A scope exit with live locals is a real source stop: the closing brace
+        // is where the user expects to inspect them before the destructor calls
+        // run. Attribute the cleanup sequence's entry to that brace.
+        if (local_cleanups_.size() > mark && compound.end_location.valid()) {
+            const auto line =
+                diagnostics_.source_manager().line_column(compound.end_location);
+            ir::DebugLocation location;
+            location.file = diagnostics_.source_manager().recorded_file_name(
+                compound.end_location);
+            location.line = line.line;
+            location.column = line.column;
+            builder_.set_debug_location(std::move(location));
+        }
         emit_cleanups_to(mark);
     }
     cleanup_marks_.pop_back();
@@ -2381,6 +2394,12 @@ void CIRGen::emit_cleanup_pads() {
         catch_copy_pads_.clear();
         return;
     }
+    // Every instruction in these blocks is compiler-synthesized exception
+    // handling. Keep its source map for stack display, but do not offer it as a
+    // line-breakpoint entry: the normal statement or its normal exit cleanup is
+    // the location a user sets a breakpoint on.
+    const bool previous_breakable = builder_.debug_breakable();
+    builder_.set_debug_breakable(false);
     // A pad that no terminator unwinds into is dead: it has no predecessors, so
     // nothing in the function dominates it and its destructor calls would use
     // values from the entry block. It still needs a terminator.
@@ -2466,6 +2485,7 @@ void CIRGen::emit_cleanup_pads() {
     emit_catch_copy_pads(targeted);
     catch_copy_pads_.clear();
     emit_noexcept_pad();
+    builder_.set_debug_breakable(previous_breakable);
 }
 
 void CIRGen::emit_catch_exit_pads(

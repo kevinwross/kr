@@ -215,10 +215,19 @@ void add_debug_line(const std::string& label, const ir::DebugLocation& loc) {
 
 ### 2.2 `L` — source line
 
-Bridge: `L <label> <source-id> <line> <column>`. KDBG: `Line` tag 2 (or
+Bridge: `L <label> <source-id> <line> <column> [<breakable>]`. KDBG: `Line` tag 2 (or
 `Line64` tag 15 when pointer width is 8). krdbg keeps address, source and line;
 column is dropped (`KD/src/kdbg/kdbg.cpp:126-138`), but the token must be
 present — write `0` if the front end has no column.
+
+The optional fifth field defaults to `1`; `0` marks compiler-synthesized
+exception-cleanup code. KDBG stores it as the optional trailing flags `u32`
+(bit 0 set = non-breakable, minor `3`). The debugger keeps those rows for
+`find_line` and stack display but skips them when resolving a line breakpoint.
+Normal scope-exit cleanup is breakable and is attributed to its closing brace;
+a function `return` keeps its normal cleanup entry on the return line. This is
+what lets a breakpoint on `return` or `}` stop before the first destructor runs
+instead of selecting an exception landing pad.
 
 Two kinds of record are required:
 
@@ -1227,7 +1236,7 @@ Work in this order; each step has a check that does not need the debugger.
 
 | Phase | Work | Files/classes | Check |
 |---|---|---|---|
-| 1. Metadata | Confirm IR carries what the records need: `DebugLocation definition` on `ir::Function` (ADR 0061), `debug_name` for C++ display names, `DebugLocation{file,line,column}` on instructions | `KC/src/irgen/c_irgen.cpp`, `KC/include/krc/ir/ir.h` | IR dump shows file/line on statements and a definition location |
+| 1. Metadata | Confirm IR carries what the records need: `DebugLocation definition` on `ir::Function` (ADR 0061), `debug_name` for C++ display names, `DebugLocation{file,line,column,breakable}` on instructions | `KC/src/irgen/c_irgen.cpp`, `KC/include/krc/ir/ir.h` | IR dump shows file/line on statements and a definition location |
 | 2. Backend records (style A) or directives (style B) | types first, then `S`/`L`/`F`/`K`, `V`/`W`, `G`, labels | `KC/src/backend/<vm>_backend.cpp` (class `Kr<n>Backend`: `add_debug_type`, `add_debug_line`, `emit_function`, `emit`), `KC/include/krc/backend/<vm>_backend.h` | `krc --dump-symbols` on a linked image shows the record counts you expect |
 | 3. Assembler (style B only) | parse the new directives, forward the records; synthesise `S`/`L`/`F`/`G` from the text; unique label prefix; line-mapping policy | `KC/src/asm/<vm>_assembler.cpp`, `.h` | assembler unit test: a `.debug_line N` yields line N; a non-`.globl` `.debug_global` yields `G`; a `static` function yields `F` |
 | 4. Toolchain wiring | append the bridge for style A; pass the recorded source name and do **not** double-append for style B | `KC/src/toolchain/toolchain.cpp:169-181`, `:238-322` (`to_target_id`/`assemble_impl` branch), `:734-780` (backend branch) | `krc -c` then `krld` then `--dump-symbols` shows one source and no duplicate records |

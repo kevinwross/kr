@@ -1555,6 +1555,10 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             std::string label;
             debug::KdbgLine line;
             stream >> label >> line.source >> line.line >> line.column;
+            int breakable = 1;
+            if (stream >> breakable) {
+                line.breakable = breakable != 0;
+            }
             const auto found = symbols.find(label);
             if (found != symbols.end()) {
                 line.address = found->second;
@@ -1828,6 +1832,7 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
         bool have_line = false;
         std::uint32_t last_source = 0;
         std::uint32_t last_line = 0;
+        bool last_breakable = true;
         for (const debug::KdbgLine& line : kdbg.lines) {
             std::size_t containing = static_cast<std::size_t>(-1);
             std::uint64_t best_begin = 0;
@@ -1849,12 +1854,13 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
                 have_line = false;
             }
             if (have_line && line.source == last_source &&
-                line.line == last_line) {
+                line.line == last_line && line.breakable == last_breakable) {
                 continue;
             }
             coalesced.push_back(line);
             last_source = line.source;
             last_line = line.line;
+            last_breakable = line.breakable;
             have_line = true;
         }
         kdbg.lines = std::move(coalesced);

@@ -67,6 +67,15 @@ struct LineInfo {
     std::uint32_t source = 0;    // SourceFile::id
     std::uint32_t line = 0;
     std::uint32_t function = kInvalidFunction;  // FunctionInfo index
+    // False for compiler-synthesized exception-cleanup rows: they still label
+    // the source for stack views but are not line-breakpoint candidates.
+    bool breakable = true;
+
+    LineInfo() = default;
+    LineInfo(std::uint64_t addr, std::uint32_t src, std::uint32_t source_line,
+             std::uint32_t function_index, bool is_breakable = true)
+        : address(addr), source(src), line(source_line), function(function_index),
+          breakable(is_breakable) {}
 };
 
 struct FunctionInfo {

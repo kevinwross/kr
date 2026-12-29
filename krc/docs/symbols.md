@@ -3,7 +3,8 @@
 **Status:** KDBG v1 frozen for the M4 subset; **v1.1 adds records additively**
 (major `1`, minor `1`) and does not change a v1 record's shape; **v1.2 adds the
 indirect variable record** (minor `2`, [ADR 0067](decisions/0067-kdbg-indirect-variable.md))
-without changing a v1.1 record's shape. Images carry one
+without changing a v1.1 record's shape; **v1.3 adds an optional trailing flags
+word to line records** (minor `3`). Images carry one
 `.kdbg` debug section built from the textual `.debug_info` bridge. Every VM
 backend emits the bridge: KR32 for its GUI/DAP debugger, KR16 so a `.kr16` can
 carry `.kdbg` at all, KR216 from its backend, and KR232 from its assembler. The
@@ -22,7 +23,7 @@ contract. See [ADR 0009](decisions/0009-kdbg-v1-freeze.md) and
 |---|---|
 | 0 | `KDBG` magic |
 | 4 | major version (`1`) |
-| 6 | minor version (`2` in v1.2; `1` is v1.1; `0` is v1) |
+| 6 | minor version (`3` in v1.3; `2` in v1.2; `1` is v1.1; `0` is v1) |
 | 8 | header size (`64`) |
 | 12 | flags |
 | 16 | target ID |
@@ -57,7 +58,7 @@ unknown tags and reject out-of-bounds or checksum failures.
 | Section | Records |
 |---|---|
 | `.kdbg_src` | `Source`: id, path offset |
-| `.kdbg_line` | `Line`: address, source id, line, column |
+| `.kdbg_line` | `Line`: address, source id, line, column; v1.3 also an optional flags word (bit 0 set means non-breakable) |
 | `.kdbg_func` | `Function`: name, start, end, frame size, result type |
 | `.kdbg_sym` | `Symbol`: name, address, size, type |
 | `.kdbg_var` | `Variable`: function, name, frame offset, type, size; v1.2 also `VariableIndirect`: the same fields, where the offset names a slot holding the object's address |
@@ -96,7 +97,7 @@ the assembly text, not from IR debug locations:
 | Directive | Bridge record | Meaning |
 |---|---|---|
 | `.debug_function <display> <symbol> <frame> <result-type>` | `F` | Every lowered function, internal linkage included. `display` is the source name (ADR 0030), `symbol` the linked symbol the V/K/W records name. |
-| `.debug_line <path> <line>` / `.debug_line <line>` / `.debug_line 0` | `L` | The source file and line the following instructions belong to; `0` means "no source line", so no record is written until the next directive. With no directive, a hand-written `.s` falls back to its own line numbers. |
+| `.debug_line <path> <line> [breakable]` / `.debug_line <line>` / `.debug_line 0` | `L` | The source file and line the following instructions belong to; `0` means "no source line", so no record is written until the next directive. The optional `breakable` is `1` (default) or `0` for exception cleanup; the `L` record's optional fifth field carries it. With no directive, a hand-written `.s` falls back to its own line numbers. |
 | `.debug_var <function> <name> <offset> <type> <size>` | `V` | A parameter or named local's frame home. `function` is the symbol. |
 | `.debug_var_indirect <function> <name> <offset> <type> <size>` | `I` | v1.2: a variable whose frame slot holds the address of the object; `type`/`size` describe the object. The same environment as `V`. |
 | `.debug_varinfo <function> <name> <kind> <scope> <flags>` | `W` | The kind (`param`, `local`, `static`), function scope and flags. |
@@ -210,7 +211,7 @@ format; new sections have new section types.
 | `.kdbg_type` | 6 | 12 | `Base` | type `u32`, base `u32` |
 | `.kdbg_type` | 6 | 13 | `ArrayType` | type `u32`, element `u32`, count `u32` |
 | `.kdbg_type` | 6 | 14 | `TypeRef` | type `u32`, target `u32` |
-| `.kdbg_line` | 2 | 15 | `Line64` | address `u64`, source `u32`, line `u32`, column `u32` |
+| `.kdbg_line` | 2 | 15 | `Line64` | address `u64`, source `u32`, line `u32`, column `u32`; v1.3 optional flags `u32` |
 | `.kdbg_func` | 3 | 16 | `Function64` | name `u32`, start `u64`, end `u64`, frame `u32`, type `u32` |
 | `.kdbg_sym` | 4 | 17 | `Symbol64` | name `u32`, address `u64`, size `u64`, type `u32` |
 | `.kdbg_loc` | 8 | 18 | `Location64` | function `u32`, name `u32`, register `u16`, fp `u8`, reserved `u8`, start `u64`, end `u64` |
@@ -298,6 +299,32 @@ store the debugger depends on. The payload's minor is `2` when at least one such
 record is present and stays `1` otherwise, so a consumer requiring only v1.1
 records is not told "newer KDBG" for an image that has none of the new records.
 
+### v1.3 additions
+
+v1.3 is **additive in reader behavior**: minor becomes `3` when at least one
+line record is non-breakable, and `Line`/`Line64` may carry a trailing `u32`
+flags word after `column`. A payload without that word (including every v1–v1.2
+payload) is read as breakable. Bit `0` set means the row is **non-breakable**;
+all other bits are reserved and written as zero. An earlier reader ignores the
+trailing bytes because its v1 record checks read only the original prefix.
+
+The bridge's `L` record gains an optional fifth numeric field:
+`L <label> <source-id> <line> <column> <breakable>`; omitted means `1`. The
+backends emit it for every generated record, and the KR232 assembler forwards
+its `.debug_line ... [breakable]` state into it. Hand-written L records without
+the field remain valid.
+
+The compiler sets `breakable=0` on IR debug locations emitted while it is
+generating exception-cleanup landing pads (`emit_cleanup_pads`); the normal
+statement and normal return/scope-exit cleanup keep `breakable=1`. A closing
+brace with live locals attributes the start of its normal cleanup sequence to
+the `}` source line, so the `L`/KDBG row exists at that line. The debugger's line
+breakpoint resolver skips non-breakable rows before its existing first-record-
+per-function choice: a `return` line selects its normal cleanup entry, and a
+closing-brace line with destructors selects the cleanup entry before the first
+destructor runs. `breakable=0` rows remain in the table for `find_line` and
+stack display.
+
 ### JSON dump schema
 
 `krc --dump-symbols --json` prints one object. v1 keys keep their names and
@@ -332,12 +359,13 @@ that stops in the wrong place. A debugger showing a stopped frame therefore repo
 the next line that still has code.
 
 On a `--gc-sections` link, redundant per-instruction line records inside one
-contiguous run of the same `(source, line)` in one function are coalesced to the
-run's first address. Line lookup uses the nearest record at or before the pc,
-stepping compares `(source, line)` keys, and a line breakpoint arms once per
-function, so the observable line table is unchanged; a line that reappears in a
-later run keeps that run's first address. No-GC links keep every producer line
-record. The same GC link drops source records with no retained line, type records
+contiguous run of the same `(source, line, breakable)` in one function are
+coalesced to the run's first address. Line lookup uses the nearest record at or
+before the pc, stepping compares `(source, line)` keys, and a line breakpoint
+arms once per function after skipping non-breakable rows, so the observable line
+table is unchanged; a line that reappears in a later run keeps that run's first
+address. No-GC links keep every producer line record. The same GC link drops
+source records with no retained line, type records
 not reachable from retained functions, variables or globals, and local static
 `G` records whose data no retained relocation references; exported globals and
 all records of retained functions stay. With GC off the `.kdbg` payload is the
